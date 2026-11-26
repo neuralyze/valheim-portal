@@ -52,6 +52,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reuses navigation components for identical crops. Disconnected snapped
   endpoints skip path search. Crop boundaries, route order, and the full
   swept-hull gate are unchanged.
+- Exhausted road-contact searches pass the first ranked recoverable refusal
+  to route guidance instead of letting the last contact hide it. Contact order
+  and physical acceptance checks are unchanged.
 - Writer-water continuation can advance through the original eligible
   bank-contact combinations after the existing repairs still refuse a
   candidate. It preserves first-contact/profile ordering, immutable landing

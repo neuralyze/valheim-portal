@@ -2745,6 +2745,7 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
     attempts = []
     first_refusal = None
     last_owned_refusal = None
+    first_guidable_refusal = None
     original_endpoints = None
     original_contacts = None
     required_banks = {}
@@ -2826,6 +2827,9 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                     raise ValueError(owned["why"])
                 last_owned_refusal = _OwnProfileRefusal(owned["why"], candidate=(result, state))
                 first_refusal = first_refusal or last_owned_refusal
+                if (first_guidable_refusal is None
+                        and _refused_adjacency_candidate(last_owned_refusal) is not None):
+                    first_guidable_refusal = last_owned_refusal
                 queue_banks(result, ends, owned)
                 continue
             if required_banks:
@@ -2873,6 +2877,9 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
             if fixed_pts is not None:
                 raise
             first_refusal = first_refusal or exc
+            if (first_guidable_refusal is None
+                    and _refused_adjacency_candidate(exc) is not None):
+                first_guidable_refusal = exc
             if exc.candidate is not None and exc.candidate[0].get("abutments"):
                 queue_banks(exc.candidate[0], ends, {
                     "gate": "pad_arrival", "why": str(exc)})
@@ -2966,9 +2973,12 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
             joint.clear()
             joint.update(state)
         return result
+    # Keep the earliest usable witness in the same contact order as the
+    # unguided search. A later refusal must not hide a movable alignment.
+    cause = first_guidable_refusal or last_owned_refusal or first_refusal
     raise ValueError(
         f"{edge['id']}: eligible terminal attachment search exhausted after "
-        f"{len(attempts)} full-line refusal(s); {first_refusal}") from (last_owned_refusal or first_refusal)
+        f"{len(attempts)} full-line refusal(s); {first_refusal}") from cause
 
 
 def _build_with_chord_clearance(fld, edge: dict, corr: routemod.Corridor, pois: list,

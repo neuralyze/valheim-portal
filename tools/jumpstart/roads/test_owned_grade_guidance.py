@@ -1,6 +1,8 @@
 """Native searched candidates retain grade-propagated owner conflicts as costs."""
 import copy
 import unittest
+from contextlib import ExitStack
+from unittest.mock import patch
 
 import numpy as np
 
@@ -302,6 +304,55 @@ class OwnedGradeGuidanceTests(unittest.TestCase):
         for name, values in before.items():
             np.testing.assert_array_equal(getattr(corr, name), values)
         self.assertIsNone(corr.guidance)
+
+    def test_exhausted_contacts_keep_earliest_recoverable_geometry(self):
+        corr, primary, prefix, before, rejected = self.fixture()
+        _, other, _, _, _ = self.fixture(movable=False)
+        edge = dict(id='owned-grade', a='a', b='b', cls='trunk', pri=1, width_m=6.)
+        contact = dict(xz=(-72., -48.), bank_path=prefix.tolist())
+        bank = dict(node='a', end='a', level_y=54.)
+
+        def native_contact(*args, joint, extra_guidance, _search_ends, **kwargs):
+            build = primary if _search_ends else other
+            try:
+                record, fitted = build(extra_guidance)
+            except ValueError as exc:
+                record, fitted = exc.__cause__.candidate
+            record['abutments'] = [bank]
+            joint.update(fitted)
+            return record
+
+        with ExitStack() as stack:
+            for owner, name, value in (
+                (N.specmod, 'NODES', {'a': dict(kind='abutment', xz=prefix[0]),
+                                     'b': dict(kind='installation')}),
+                (N, '_PLAN_PAD_KEEPOUTS', None),
+                (N, '_bank_approach_contacts', lambda *args: [contact]),
+                (N, '_bank_profile_contacts', lambda *args: []),
+                (N, '_build_with_chord_clearance', native_contact),
+            ):
+                stack.enter_context(patch.object(owner, name, value))
+
+            def build(guidance):
+                joint = {}
+                record = N.build_segment(None, edge, corr, [], census=None,
+                                         joint=joint, extra_guidance=guidance)
+                return record, joint
+
+            result, joint = N.adjacency_reroute(corr, build)
+
+        original, _, _ = rejected[0]
+        self.assertNotEqual(result['nodes'], original['nodes'])
+        self.assertEqual(result['nodes'][-1], original['nodes'][-1])
+        np.testing.assert_array_equal(np.asarray(result['nodes'])[:4], prefix)
+        np.testing.assert_array_equal(result['profile_y'][:4], 54.)
+        y = np.asarray(result['profile_y'])
+        self.assertTrue(np.all(y >= joint['lo'] - 1e-9))
+        self.assertTrue(np.all(y <= joint['hi'] + 1e-9))
+        self.assertTrue(np.all(abs(np.diff(y)) <= joint['rung'] * np.diff(joint['s']) + 1e-9))
+        self.assertIsNone(N.self_adjacency_rejection(result))
+        for name, values in before.items():
+            np.testing.assert_array_equal(getattr(corr, name), values)
 
 
 if __name__ == '__main__':
