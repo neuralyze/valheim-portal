@@ -1,8 +1,12 @@
 """Paired coast/boat search over explicitly requested seed-derived fine fields."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from functools import lru_cache
 import heapq
 import math
+import os
 
 import numpy as np
 from scipy import ndimage
@@ -57,34 +61,86 @@ def _source_reach(graph, anchor, xs, zs):
     return reached
 
 
-def _water_route(field, start, goal, vessel, *, radius_m=None):
-    """Measured-water A* proposal; the shared swept-hull gate is final authority.
-
-    Search has the requested fine rectangle's actual bounds. The proposal is
-    conservative across 4m blocks and never interpolates missing survey space.
-    Turn/connector feasibility is measured afterward, not inferred from this mask.
-    """
+def _water_clearance(field, vessel, radius_m):
+    """Build a conservative four-metre mask on this exact measured crop."""
     from settlements import waterfront as WF
     need = WF.VESSELS[vessel]["draught_m"] + WF.KEEL_CLEARANCE_M + WF.BERTH_MARGIN_FLOOR_M
-    wet = np.isfinite(field.heights) & (30.0 - field.heights >= need)
+    wet = np.empty(field.heights.shape, dtype=bool)
     if radius_m is not None:
         xs2 = field.world_x(np.arange(field.n)) ** 2
-        for first in range(0, field.n, 256):
-            last = min(first+256, field.n)
+    for first in range(0, field.n, 256):
+        last = min(first + 256, field.n)
+        heights = field.heights[first:last]
+        wet[first:last] = np.isfinite(heights) & (30.0 - heights >= need)
+        if radius_m is not None:
             zs2 = field.world_z(np.arange(first, last)) ** 2
             wet[first:last] &= xs2[None, :] + zs2[:, None] <= radius_m**2
-    clearance = ndimage.distance_transform_edt(wet)
     beam = WF.VESSELS[vessel]["hull_w"] / 2 + 0.75
-    ok = ndimage.minimum_filter(clearance, size=5, mode="constant", cval=0)[::4, ::4] >= beam
+    return _beam_mask(wet, beam)
+
+
+def _beam_mask(wet, beam):
+    """Threshold the distance field without storing a fine-grid distance array."""
+    height, width = wet.shape
+    coarse_h, coarse_w = (height + 3) // 4, (width + 3) // 4
+    out = np.zeros((coarse_h, coarse_w), dtype=bool)
+    # A five-sample minimum with constant zero rejects the outer two cells.
+    stop_i, stop_j = (height + 1) // 4, (width + 1) // 4
+    if stop_i <= 1 or stop_j <= 1:
+        return out
+    if wet.all():
+        # SciPy's all-foreground EDT has one virtual feature at (-1, 0).
+        # The minimum in each 5x5 window is at offset (-2, -2).
+        rows = np.arange(1, stop_i, dtype=np.float64) * 4 - 1
+        cols = np.arange(1, stop_j, dtype=np.float64) * 4 - 2
+        for i, row in enumerate(rows, 1):
+            out[i, 1:stop_j] = np.sqrt(row * row + cols * cols) >= beam
+        return out
+
+    tile = 512
+    halo = math.ceil(beam) + 2  # threshold radius plus the five-sample minimum
+
+    def row_band(i):
+        ir = min(i + tile, height)
+        a, b = max(0, i - halo), min(height, ir + halo)
+        for j in range(0, width, tile):
+            jr = min(j + tile, width)
+            c, d = max(0, j - halo), min(width, jr + halo)
+            patch = wet[a:b, c:d]
+            target = out[i // 4:(ir + 3) // 4, j // 4:(jr + 3) // 4]
+            if patch.all():
+                target.fill(True)
+            elif patch.any():
+                near = ndimage.distance_transform_edt(patch) >= beam
+                valid = ndimage.minimum_filter(near, size=5, mode="constant", cval=0)
+                target[:] = valid[i-a:ir-a:4, j-c:jr-c:4]
+
+    bands = range(0, height, tile)
+    available = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+    workers = min(4, available or 1, len(bands)) if wet.size >= 4_000_000 else 1
+    if workers == 1:
+        for i in bands:
+            row_band(i)
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for _ in pool.map(row_band, bands):
+                pass
+    out[0, :] = out[:, 0] = False
+    out[stop_i:, :] = out[:, stop_j:] = False
+    return out
+
+
+def _water_route(field, components, start, goal):
+    """Propose a measured-water path; the swept-hull gate still decides."""
     step = 4.0
-    n, m = ok.shape
+    n, m = components.shape
 
     def snap(point):
         i = int(round((point[1] - field.z0) / step))
         j = int(round((point[0] - field.x0) / step))
         r = 24  # the existing 96m terminal/hull survey envelope
-        rows, cols = np.nonzero(ok[max(0, i-r):min(n, i+r+1),
-                                  max(0, j-r):min(m, j+r+1)])
+        rows, cols = np.nonzero(components[max(0, i-r):min(n, i+r+1),
+                                          max(0, j-r):min(m, j+r+1)])
         if not len(rows):
             raise ValueError(f"no measured navigable full-beam route cell within 96m of boat {point}")
         rows += max(0, i-r); cols += max(0, j-r)
@@ -92,6 +148,10 @@ def _water_route(field, start, goal, vessel, *, radius_m=None):
         return int(rows[k]), int(cols[k])
 
     source, target = snap(start), snap(goal)
+    # Every allowed diagonal has an equivalent two-step cardinal walk
+    # (both orthogonal neighbours must be wet). Labels can reject, not route.
+    if components[source] != components[target]:
+        raise _no_water_route(field, start, goal)
     q = [(0.0, 0.0, source)]
     distances = {source: 0.0}; previous = {}
     while q:
@@ -108,9 +168,9 @@ def _water_route(field, start, goal, vessel, *, radius_m=None):
         for di, dj in ((-1, 0), (1, 0), (0, -1), (0, 1),
                        (-1, -1), (-1, 1), (1, -1), (1, 1)):
             ni, nj = i+di, j+dj
-            if not (0 <= ni < n and 0 <= nj < m and ok[ni, nj]):
+            if not (0 <= ni < n and 0 <= nj < m and components[ni, nj]):
                 continue
-            if di and dj and not (ok[i, nj] and ok[ni, j]):
+            if di and dj and not (components[i, nj] and components[ni, j]):
                 continue
             candidate = distance + step * (math.sqrt(2) if di and dj else 1)
             nxt = ni, nj
@@ -118,7 +178,11 @@ def _water_route(field, start, goal, vessel, *, radius_m=None):
                 distances[nxt] = candidate; previous[nxt] = node
                 heuristic = step * math.hypot(ni-target[0], nj-target[1])
                 heapq.heappush(q, (candidate+heuristic, candidate, nxt))
-    raise ValueError(f"no measured water route between {start} and {goal} inside complete requested {field.id}")
+    raise _no_water_route(field, start, goal)
+
+
+def _no_water_route(field, start, goal):
+    return ValueError(f"no measured water route between {start} and {goal} inside complete requested {field.id}")
 
 
 def _endpoint_plan(site, seed, world):
@@ -148,6 +212,7 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
         raise SystemExit("REFUSING ferry-east-isle: this seed's whole-world component survey has no eastern disconnected landmass meeting the existing major-landmass area floor; required east travel remains physically unmet (no tiny-rock or portal substitute)")
     source_req = dict(next(r for r in S.REQUIREMENTS if r["node"] == "ferry-east"))
     failures = []
+    propose_water_route = _water_router(complete.field, S.VESSEL, radius_m=complete.radius_m)
     for requirement in search:
         fid = requirement["search_patch"]
         if fid not in fields:
@@ -217,8 +282,7 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
                     proposals = [[start, goal]]
                     for pass_index in (0, 1):
                         try:
-                            route = proposals[0] if pass_index == 0 else water_route(
-                                complete.field, start, goal, S.VESSEL, radius_m=complete.radius_m)
+                            route = proposals[0] if pass_index == 0 else propose_water_route(start, goal)
                             pair = dict(id="ferry-east-isle", a=source["id"], b=far["id"],
                                         sea_route=route)
                             proof = NT.measure_passage(pair, plans, fields,
@@ -321,27 +385,41 @@ def selftest():
 
 
 def water_route(field, start, goal, vessel, *, radius_m=None):
-    """Grow the water search on already COMPLETE measured coverage as needed.
+    """Propose one route on already complete measured coverage."""
+    return _water_router(field, vessel, radius_m=radius_m)(start, goal)
 
-    Crops are zero-copy integer views of the same measured world, not newly
-    asserted patches or boundaries capable of certifying land disconnection.
+
+def _water_router(field, vessel, *, radius_m):
+    """Reuse exact crop masks within one solve on immutable measured terrain.
+
+    Keep crop origin and extent in the key: both the sampling phase and the
+    conservative edge filter change across crops. Keep only the coarse
+    component grid, never fine distance arrays or endpoint verdicts.
     """
-    from dataclasses import replace
-    padding = 128.0
-    while True:
-        j0 = max(0, int(math.floor((min(start[0], goal[0])-padding-field.x0))))
-        i0 = max(0, int(math.floor((min(start[1], goal[1])-padding-field.z0))))
-        j1 = min(field.n-1, int(math.ceil((max(start[0], goal[0])+padding-field.x0))))
-        i1 = min(field.n-1, int(math.ceil((max(start[1], goal[1])+padding-field.z0))))
-        n = min(field.n, max(j1-j0+1, i1-i0+1))
-        j0, i0 = min(j0, field.n-n), min(i0, field.n-n)
+    @lru_cache(maxsize=8)
+    def crop(i0, j0, n):
         view = replace(field, cx=field.x0+j0+(n-1)/2,
             cz=field.z0+i0+(n-1)/2, half=n/2, n=n,
             heights=field.heights[i0:i0+n, j0:j0+n],
             biomes=field.biomes[i0:i0+n, j0:j0+n])
-        try:
-            return _water_route(view, start, goal, vessel, radius_m=radius_m)
-        except ValueError:
-            if n == field.n:
-                raise
-            padding *= 2
+        components, _ = ndimage.label(_water_clearance(view, vessel, radius_m))
+        return view, components
+
+    def propose(start, goal):
+        padding = 128.0
+        while True:
+            j0 = max(0, int(math.floor((min(start[0], goal[0])-padding-field.x0))))
+            i0 = max(0, int(math.floor((min(start[1], goal[1])-padding-field.z0))))
+            j1 = min(field.n-1, int(math.ceil((max(start[0], goal[0])+padding-field.x0))))
+            i1 = min(field.n-1, int(math.ceil((max(start[1], goal[1])+padding-field.z0))))
+            n = min(field.n, max(j1-j0+1, i1-i0+1))
+            j0, i0 = min(j0, field.n-n), min(i0, field.n-n)
+            try:
+                view, components = crop(i0, j0, n)
+                return _water_route(view, components, start, goal)
+            except ValueError:
+                if n == field.n:
+                    raise
+                padding *= 2
+
+    return propose

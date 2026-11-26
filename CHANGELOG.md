@@ -48,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   arrival spur. An ordinary source may use its recorded reachable resnap only
   when the spur still meets the same pad; explicit handoffs and landing datums
   do not move, and a native writer still requires the pad arrival reading.
+- Ferry pairing shares measured clearance work across bounded tiles and
+  reuses navigation components for identical crops. Disconnected snapped
+  endpoints skip path search. Crop boundaries, route order, and the full
+  swept-hull gate are unchanged.
 - Writer-water continuation can advance through the original eligible
   bank-contact combinations after the existing repairs still refuse a
   candidate. It preserves first-contact/profile ordering, immutable landing
