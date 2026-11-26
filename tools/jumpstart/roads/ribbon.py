@@ -12006,50 +12006,41 @@ def main() -> int:
     # written.  The router could not have known: it planned against the
     # generator dump, which is mod-free by construction.
     #
-    # So the plan has to arrive carrying a verdict from a reading of THIS
-    # world's ground, and it is re-checked here rather than trusted, because
-    # the two failure modes have different dates: coverage is a fact about the
-    # route, freshness is a fact about the zones, and a zone regenerated after
-    # the census holds objects the census never saw.
+    # Check the survey around the final alignment, not its plan-time label.
+    # Coverage and ledger freshness must refer to the same band.
     cen_rec = seg.get("census") or {}
     cen_live = None
+    cov = fresh = None
     if args.census:
-        cen_live = censusmod.Census.load(Path(args.census))
-        cov = censusmod.coverage_gate([(n[0], n[1]) for n in seg["nodes"]],
-                                      cen_live)
-        # THE POPULATION IS THIS SEGMENT'S OWN ZONES, not the whole census.
-        # Unscoped, the replayed Ulfsland census is STALE in 232 of its 551
-        # zones and would refuse every segment in the network, including the
-        # ones whose ground nobody has touched since it was read.  The zones
-        # come from the census cells this centreline actually lies in, which is
-        # the same set the coverage gate just tested.
-        my_cells = censusmod.cells_for_band(
-            [(n[0], n[1]) for n in seg["nodes"]], 0.0)
-        my_zones = censusmod.zones_for_cells(my_cells)
+        cen_live = censusmod.require(Path(args.census), world=WORLD, seed=SEED)
+        nodes = [(n[0], n[1]) for n in seg["nodes"]]
+        band = censusmod.cells_for_band(nodes, cen_live.band_half_m)
+        unread = [cell for cell in band if not cen_live.has_cell(cell)]
+        cov = {
+            "verdict": "UNCENSUSED" if unread else "COVERED",
+            "band_half_m": cen_live.band_half_m,
+            "band_cells": len(band),
+            "unread_cells": len(unread),
+        }
+        if unread:
+            raise SystemExit(
+                f"REFUSING BEFORE THE WRITE: {len(unread)} of {len(band)} "
+                f"survey band cells within {cen_live.band_half_m:g} m of "
+                f"the routed road were unread (first: {unread[:3]}). "
+                "Re-survey this alignment and re-plan.")
         fresh = censusmod.freshness_gate(
             cen_live, JUMPSTART / "ledger" / "runs" / str(WORLD),
-            zones=my_zones)
-        print(f"census gate: {cov['verdict']} "
-              f"({cov['stations_uncensused']}/{cov['stations']} stations on "
-              f"unread ground, {len(cen_live.bodies)} bodies over "
-              f"{len(cen_live.cells)} cells) / freshness {fresh['verdict']} "
+            zones=censusmod.zones_for_cells(band))
+        print(f"census gate: {len(band)} band cells covered / "
+              f"freshness {fresh['verdict']} "
               f"({fresh['stale_count']}/{fresh['zones_checked']} of THIS "
-              f"segment's zones generated after the census)")
+              f"segment's survey zones generated after the census)")
         near = poimod.near_centreline(cen_live.pois(),
-                                      [(n[0], n[1]) for n in seg["nodes"]],
-                                      seg["width_m"] / 2.0)
+                                      nodes, seg["width_m"] / 2.0)
         for r in near[:6]:
             print(f"   census body {r['name']} at {r['xz']} centreline "
                   f"{r['centreline_dist_m']} m, hard {r['hard_m']} m, "
                   f"violates={r['violates_hard']}")
-        if cov["verdict"] != "COVERED":
-            raise SystemExit(
-                f"REFUSING BEFORE THE WRITE: {cov['stations_uncensused']} of "
-                f"{cov['stations']} stations stand on ground this census never "
-                f"read (first at {cov['first_uncensused'][:3]}). Paving unread "
-                f"ground is how 42 standing bodies ended up under a "
-                f"carriageway. Re-run `precensus.py survey` over this line and "
-                f"re-plan.")
         if fresh["verdict"] == "STALE" and not args.census_waiver:
             raise SystemExit(
                 f"REFUSING BEFORE THE WRITE: {fresh['stale_count']} of "
@@ -12057,23 +12048,13 @@ def main() -> int:
                 f"this census was taken (e.g. {fresh['stale'][:2]}), so it is a "
                 f"reading of a different world. Re-survey, or pass "
                 f"--census-waiver with a reason.")
-    elif cen_rec.get("verdict") == "COVERED":
-        print(f"census gate: plan carries COVERED from "
-              f"{cen_rec.get('measured_utc')} "
-              f"({cen_rec.get('stations_uncensused')}/"
-              f"{cen_rec.get('stations')} stations unread at plan time). Pass "
-              f"--census to re-check it here against the live ledger.")
     elif not args.census_waiver:
         raise SystemExit(
-            f"REFUSING BEFORE THE WRITE: this plan carries no census verdict "
-            f"(census={cen_rec or 'absent'}). A road planned without a reading "
-            f"of the ground it crosses is the state every Ulfsland road was "
-            f"written in: 42 of the 48 bodies that block a walker were already "
-            f"standing when their road was written, and the router could not "
-            f"see one of them. Produce one with `precensus.py survey` and "
-            f"re-plan with `network.py plan --census`, or -- if this is a "
-            f"repair of a road that is ALREADY on the ground -- pass "
-            f"--census-waiver '<reason>' and the reason goes in the ledger.")
+            "REFUSING BEFORE THE WRITE: this road requires --census to "
+            "verify its routed survey band against the live ledger. "
+            "A plan-time verdict is not a substitute. Re-survey and "
+            "re-plan, or for a documented repair of an existing road "
+            "pass --census-waiver '<reason>' to record the exception.")
     if args.census_waiver:
         print(f"census gate WAIVED: {args.census_waiver}")
 
@@ -13903,10 +13884,8 @@ def main() -> int:
                       "plan_verdict": cen_rec or None,
                       "artefact": args.census,
                       "rechecked_here": bool(args.census),
-                      "coverage": (None if cen_live is None else
-                                   censusmod.coverage_gate(
-                                       [(n[0], n[1]) for n in seg["nodes"]],
-                                       cen_live)),
+                      "coverage": cov,
+                      "freshness": fresh,
                       "bodies": (None if cen_live is None
                                  else len(cen_live.bodies)),
                       "waiver": args.census_waiver,

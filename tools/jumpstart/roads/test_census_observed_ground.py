@@ -1,6 +1,9 @@
-"""A clustered census must not lose the ground under individual objects."""
-from pathlib import Path
+"""Ground survey checks for planning and the road writer."""
+from contextlib import ExitStack, redirect_stdout
+import io
 import json
+from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -117,6 +120,74 @@ class ObservedGroundTests(unittest.TestCase):
         self.assertEqual(guarded["verdict"], "REFUSED")
         self.assertGreater(guarded["steps"], 0)
         self.assertEqual(guarded["drained"], 0)
+
+
+class RoadWriterCensusTests(unittest.TestCase):
+    def run_writer(self, *, unread=False, regenerated_zone=None, include_census=True):
+        import junction
+
+        class ReachedJunction(Exception):
+            pass
+
+        nodes = [(40., 8.), (42., 8.)]
+        cells = C.cells_for_band(nodes, 16.)
+        if unread:
+            cells.remove((1, 0))
+        census = C.Census("FIX", "FIX", "2026-01-01T00:00:00Z", "fixture",
+                          16., cells, [], observed_objects=[])
+        self.assertEqual(C.coverage_gate(nodes, census)["verdict"], "COVERED")
+        record = dict(id="census-road", nodes=nodes, is_bridge=[False, False],
+                      width_m=6., profile_y=[40., 40.],
+                      census={"verdict": "COVERED"})
+        with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+            root = Path(temp)
+            road = root / "segments.json"
+            road.write_text(json.dumps({"segments": [record]}))
+            observed = root / "survey.json"
+            observed.write_text(json.dumps(census.to_json()))
+            run = root / "ledger/runs/FIX"
+            run.mkdir(parents=True)
+            if regenerated_zone:
+                event = dict(op="zones_generate", seq=1, ts="2026-02-01T00:00:00Z",
+                             params={"zones": [regenerated_zone]})
+                (run / "ledger.jsonl").write_text(json.dumps(event) + "\n")
+            argv = ["ribbon.py", "build", "--validate", "--segment", record["id"],
+                    "--segments", str(road), "--actor", "test"]
+            if include_census:
+                argv += ["--census", str(observed)]
+            stack.enter_context(redirect_stdout(io.StringIO()))
+            # Isolate the census gate from independent profile/POI inputs and
+            # stop before the next write precondition. No runtime is contacted.
+            for owner, name, kwargs in (
+                (R, "JUMPSTART", {"new": root}),
+                (R, "SEED", {"new": "FIX"}),
+                (R, "WORLD", {"new": "FIX"}),
+                (R.worldseed, "apply", {"return_value": ("FIX", "FIX")}),
+                (R.profilerefit, "require_native_profile", {"return_value": {}}),
+                (R.poimod, "load", {"return_value": []}),
+                (R.poimod, "load_mod_keepout", {"return_value": []}),
+                (junction, "population_files", {"side_effect": ReachedJunction}),
+                (sys, "argv", {"new": argv}),
+            ):
+                stack.enter_context(patch.object(owner, name, **kwargs))
+            try:
+                R.main()
+            except ReachedJunction:
+                return True
+        self.fail("writer exited without judging the census")
+
+    def test_unread_band_cell_refuses_even_with_every_station_covered(self):
+        with self.assertRaisesRegex(SystemExit, r"1 of \d+.*band cells.*\(1, 0\)"):
+            self.run_writer(unread=True)
+
+    def test_stale_band_zone_refuses_but_unrelated_zone_does_not(self):
+        with self.assertRaisesRegex(SystemExit, "generated AFTER"):
+            self.run_writer(regenerated_zone=(0, 0))
+        self.assertTrue(self.run_writer(regenerated_zone=(9, 9)))
+
+    def test_old_centerline_label_without_census_does_not_authorize_write(self):
+        with self.assertRaisesRegex(SystemExit, "requires --census"):
+            self.run_writer(include_census=False)
 
 
 if __name__ == "__main__":
