@@ -145,8 +145,11 @@ class GeneratedSampler:
         corners[:, 2] = lower + (0, 1)
         corners[:, 3] = lower + (1, 1)
         active = np.flatnonzero(weights.ravel())
-        unique, inverse = np.unique(corners.reshape(-1, 2)[active], axis=0,
-                                    return_inverse=True)
+        # Each finite float64 pair is one complex128 key; this is a view,
+        # not coordinate arithmetic. Avoid NumPy's structured axis sort.
+        keys = corners.view(np.complex128).ravel()
+        unique_keys, inverse = np.unique(keys[active], return_inverse=True)
+        unique = unique_keys.view(np.float64).reshape(-1, 2)
         ranks = self._corner_ranks(unique)
         if np.any(ranks == len(self._entries)):
             return self._scalar_points(points)
