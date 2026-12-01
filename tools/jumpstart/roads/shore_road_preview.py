@@ -399,7 +399,8 @@ class NativeShorePreview:
                         return None
                     record, joint = kernel.water_route(
                         field, corridor, record, joint,
-                        build=build, refusal=rejection)
+                        build=build, refusal=rejection,
+                        _read_water=kernel._preview_water_reader())
                     if field.coverage_failure is not None:
                         raise field.coverage_failure
                 finally:

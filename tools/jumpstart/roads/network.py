@@ -29,6 +29,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+from collections import OrderedDict
+from functools import partial
 import copy
 import math
 import sys
@@ -1846,7 +1848,7 @@ def writer_keepouts(zones) -> list[tuple[float, float, float]]:
     return ribbonmod.poi_standoff_discs(list(zones))
 
 
-def _writer_water_once(seg: dict, fld, keepouts=None) -> dict:
+def _writer_water_once(seg: dict, fld, keepouts=None, *, measure=None) -> dict:
     """WOULD THE WRITER REFUSE THIS PLAN ON WATER OR A KEEP-OUT -- asked of
     the writer.
 
@@ -1869,7 +1871,6 @@ def _writer_water_once(seg: dict, fld, keepouts=None) -> dict:
                 "keepout_steps": 0, "pad_steps": 0, "arrival_failures": [],
                 "_seeds": [], "_drops": {}, "_feet": {}, "_keepout": []}
     import ribbon as ribbonmod                             # noqa: PLC0415
-    J = routemod._junction()
     zones = ribbonmod.segment_zones(seg["nodes"], seg["is_bridge"],
                                     seg["width_m"])
     pads = (_PLAN_PAD_KEEPOUTS() if _PLAN_PAD_KEEPOUTS is not None else
@@ -1880,8 +1881,15 @@ def _writer_water_once(seg: dict, fld, keepouts=None) -> dict:
     src = keepouts if keepouts is not None else _PLAN_KEEPOUTS
     discs = ([tuple(map(float, d)) for d in src(list(zones))]
              if src is not None and _WALKED_KEEPOUT_MODE == "poi" else [])
+    judge = _measure_writer_water if measure is None else measure
+    return judge(seg, patches, zones, pads, discs, _PLAN_PLACED_OBJECTS)
+
+
+def _measure_writer_water(seg, patches, zones, pads, discs, placed):
+    import ribbon as ribbonmod                             # noqa: PLC0415
+    J = routemod._junction()
     comps, st = ribbonmod.stamp(seg, patches, list(zones), pads,
-                                placed_objects=_PLAN_PLACED_OBJECTS,
+                                placed_objects=placed,
                                 poi_keepouts=discs)
     def ground(x, z):
         return ribbonmod.appliedmod.generated_at(patches, float(x), float(z))
@@ -2033,18 +2041,70 @@ COLLAR_CHOICE_DEPENDS_ON = ("the_leg_with_and_without_its_collar",)
 _COLLAR_CHOICE_MODE = "best"    # best | on
 
 
-def writer_water(seg: dict, fld, keepouts=None) -> dict:
+def writer_water(seg: dict, fld, keepouts=None, *, _once=None) -> dict:
     """`_writer_water_once`, asked with the pad collar and -- for a leg the
     collar leaves refused -- without it (COLLAR_CHOICE_DEPENDS_ON).  The
     verdict carries `collar`: whether the arm it judged took the collar."""
+    once = _writer_water_once if _once is None else _once
     took = bool(seg.get("connection_collar", True))
-    ww = _writer_water_once(seg, fld, keepouts)
+    ww = once(seg, fld, keepouts)
     ww["collar"] = took
     if (_COLLAR_CHOICE_MODE != "best" or not took or _water_score(ww) == 0):
         return ww
-    off = _writer_water_once({**seg, "connection_collar": False}, fld, keepouts)
+    off = once({**seg, "connection_collar": False}, fld, keepouts)
     off["collar"] = False
     return off if _water_score(off) < _water_score(ww) else ww
+
+
+def _preview_water_reader():
+    """One contact's retries can share identical measured writer inputs.
+
+    Always resolve the terrain and keep-out providers first. Search metadata
+    is not a writer input, but changed compiler samples, arrivals or body
+    constraints must never inherit a verdict from another attempt.
+    """
+    import ribbon                                            # noqa: PLC0415
+    from heights import Patch                                # noqa: PLC0415
+
+    results = OrderedDict()
+    context_before = None
+
+    def exact_array(values, dtype):
+        arr = np.asarray(values, dtype=dtype)
+        return arr.shape, arr.tobytes()
+
+    def measure(seg, patches, zones, pads, discs, placed):
+        nonlocal context_before
+        args = seg, patches, zones, pads, discs, placed
+        if (type(pads) is not ribbon.PadKeepOut
+                or any(type(patch) is not Patch for patch in patches.values())):
+            return _measure_writer_water(*args)
+        context = (pads.rects, pads.unlaid, pads.discs, pads.by_id, pads.levelled,
+                   pads.routing_claims, placed, _ARRIVAL_REFUSAL_MODE)
+        if context != context_before:
+            results.clear()
+            context_before = copy.deepcopy(context)
+
+        terrain = tuple((name, patch.n,
+                         hashlib.sha256(np.ascontiguousarray(
+                             patch.heights, dtype=np.float64)).digest())
+                        for name, patch in patches.items())
+        caps = seg.get("terminal_caps")
+        key = (seg["id"], exact_array(seg["nodes"], np.float64),
+               exact_array(seg["profile_y"], np.float64),
+               exact_array(seg["is_bridge"], np.bool_), seg["width_m"],
+               seg.get("max_cf_m"), bool(seg.get("connection_collar", True)),
+               None if caps is None else tuple(caps), tuple(zones), terrain, tuple(discs))
+        if key in results:
+            results.move_to_end(key)
+            return copy.deepcopy(results[key])
+        value = _measure_writer_water(*args)
+        results[key] = copy.deepcopy(value)
+        if len(results) > 32:
+            results.popitem(last=False)
+        return value
+
+    return partial(writer_water, _once=partial(_writer_water_once, measure=measure))
 
 
 def _water_score(ww: dict) -> int:
@@ -4839,7 +4899,7 @@ def adjacency_reroute(corr: routemod.Corridor, one, *,
 
 
 def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
-                build, refusal) -> tuple[dict, dict]:
+                build, refusal, _read_water=None) -> tuple[dict, dict]:
     """Route this leg so the writer need not refuse its batter into water.
 
     ASKED OF THE WRITER FIRST (`writer_water`).  A leg the writer would lay
@@ -4871,7 +4931,8 @@ def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
     (`plan_refusal`, in `main`)."""
     grade, reach, _lattice = writer_batter()
     half = routemod.footprint_half_m(float(seg["width_m"]))
-    ww0 = writer_water(seg, fld)
+    read_water = writer_water if _read_water is None else _read_water
+    ww0 = read_water(seg, fld)
     cur_seg = seg
     best = {"seg": seg, "joint": joint, "ww": ww0, "by": "as routed",
             "kw": {}}
@@ -4942,7 +5003,7 @@ def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
                           "length_m": cand["length_m"]})
             last_refused = cand, why
             return None
-        cw = writer_water(cand, fld)
+        cw = read_water(cand, fld)
         tried.append({"by": by, "steps": cw["steps"],
                       "drained": cw["drained"], "worst_m": cw["worst_m"],
                       "length_m": cand["length_m"]})
@@ -5051,7 +5112,7 @@ def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
     #    (TERMINAL_CROSSING_TRIM_DEPENDS_ON).
     t_rec, t_j, t_ww, t_kw, t_note = trim_terminal_crossing(
         best["seg"], best["kw"], best["ww"], build=build, refusal=refusal,
-        water=lambda cand: writer_water(cand, fld))
+        water=lambda cand: read_water(cand, fld))
     if t_rec is not None:
         tried.append({"by": f"{best['by']} + terminal trim",
                       "steps": t_ww["steps"], "drained": t_ww["drained"],

@@ -76,6 +76,28 @@ class NativeShoreWriterTests(unittest.TestCase):
         self.assertEqual(record['residual_infeasible'], [])
         np.testing.assert_array_equal(graph.corr.forbid, physical)
 
+    def test_repeated_writer_input_does_not_hide_a_new_integer_inlet(self):
+        graph, surface, source = mixed_channel_fixture(inland_channel=False)
+        record = native_call(NativeShorePreview(), graph, surface, source)['native_approach']
+        kernel = self.preview()._prepare()
+        kernel._PLAN_PATCHES = kernel.writer_patches
+        kernel._PLAN_KEEPOUTS = kernel.writer_keepouts
+        field = graph.corr.fld
+        read = kernel._preview_water_reader()
+        import ribbon
+
+        with patch.object(ribbon, 'stamp', wraps=ribbon.stamp) as stamp:
+            first = read(record, field)
+            self.assertEqual(kernel.final_verdict(first), 'CLEAR')
+            duplicate = read({**record, 'search_contacts': {'retry': True}}, field)
+            self.assertEqual(first, duplicate)
+            self.assertEqual(stamp.call_count, 1)
+
+            kernel._PLAN_PATCHES = self.preview(inlet=True)._prepare().writer_patches
+            changed = read(record, field)
+            self.assertEqual(kernel.final_verdict(changed), 'REFUSED')
+            self.assertEqual(changed, kernel.writer_water(record, field))
+
     def test_initial_native_build_restores_a_cold_import_path(self):
         graph, surface, source = mixed_channel_fixture(inland_channel=False)
         preview = NativeShorePreview()
