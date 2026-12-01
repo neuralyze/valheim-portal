@@ -259,12 +259,19 @@ def load(*, required=True):
     if doc.get("semantic_anchors") != expected:
         raise SystemExit(f"REFUSING {path}: generated semantic anchors changed; rerun shore producer")
     sites = doc.get("sites") or []
-    if len(sites) != len(REQUIREMENTS) + 1 or {s.get("node") for s in sites} != ({r["node"] for r in REQUIREMENTS} | {"ferry-terminal-eastisle"}):
+    classes = {r["node"]: r["cls"] for r in REQUIREMENTS}
+    classes[FERRY_REQUIREMENT["b"]] = classes["ferry-east"]
+    if len(sites) != len(classes) or {s.get("node") for s in sites} != set(classes):
         raise SystemExit(f"REFUSING {path}: missing, duplicate or extra named waterfront requirements")
     require_pairs(sites)
+    from road_requirements import ground_grade_refusal, measure_ground_grade
     try:
         for site in sites:
             deck_level(site)
+            record = site["road_preview"].get("native_approach") or {}
+            why = ground_grade_refusal(measure_ground_grade(record), classes[site["node"]])
+            if why is not None:
+                raise ValueError(f"{site['id']}: {why}")
     except ValueError as exc:
         raise SystemExit(f"REFUSING {path}: {exc}; rerun shore producer") from exc
     if any(site.get("pile_prefab", "wood_pole_log_4") not in A.JETTY_PILE_PREFABS

@@ -1,6 +1,8 @@
 """Measured support choices survive publication and real native regeneration."""
+from hashlib import sha256
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -199,6 +201,45 @@ class ShoreFoundationConsumerTests(unittest.TestCase):
         self.assertEqual(selected["root"], list(root))
         with self.assertRaisesRegex(S.ShoreSearchRefusal, r"emitted ground grade .* > 12%"):
             solve(S.DECK_Y, source_datum=floor)
+
+    def test_load_refuses_an_old_overgrade_waterfront_publication(self):
+        # The old native Temple preview's 25% track was marked accepted
+        # despite being a trunk. Do not trust its claimed class or summary.
+        east = next(r for r in S.REQUIREMENTS if r["node"] == "ferry-east")
+        requirements = [*S.REQUIREMENTS, dict(east, node=S.FERRY_REQUIREMENT["b"],
+                                              id=S.FERRY_REQUIREMENT["b"])]
+        sites = [
+            dict(requirement, rail_from="wood_pole", rail_post_prefabs=["wood_pole"],
+                 road_preview=dict(arrival_level_y=S.DECK_Y, native_approach=dict(
+                     nodes=[[0., 0.], [2., 0.]], profile_y=[30.6, 30.7],
+                     is_bridge=[False, False], grade_max_measured=.05)))
+            for requirement in requirements
+        ]
+        next(s for s in sites if s["id"] == east["id"])["pair_requirement"] = dict(
+            S.FERRY_REQUIREMENT, status="measured", sea_route=[[0., 0.], [2., 0.]],
+            measurement={"min_depth_m": 4.})
+        temple = next(s for s in sites if s["node"] == "harbour-south")
+        temple["cls"] = "spur"
+        road = temple["road_preview"]["native_approach"]
+        road["profile_y"] = [30.6, 31.1]
+        with TemporaryDirectory() as scratch:
+            field = Path(scratch) / "field.bin"
+            field.write_bytes(b"only field identity is used by the loader")
+            publication = Path(scratch) / "waterfront.yaml"
+            doc = dict(schema_version=1, seed=S.worldseed.seed(), world=S.worldseed.world(),
+                       derived_by="roads.shores.solve_site", field=str(field),
+                       field_sha256=sha256(field.read_bytes()).hexdigest(),
+                       semantic_anchors=S._semantic_anchors({}), sites=sites)
+            with (patch.object(S, "publication_path", return_value=publication),
+                  patch.object(S.F, "require_seed"), patch.object(S, "semantic_nodes", return_value={}),
+                  patch.object(S, "_PREPARED_SCOPE", None), patch.object(S, "_PREPARED_SITES", ())):
+                publication.write_text(yaml.safe_dump(doc))
+                with self.assertRaisesRegex(SystemExit, r"harbour-temple-south: emitted ground grade 25% > 8%"):
+                    S.load()
+                temple["cls"] = "trunk"
+                road["profile_y"] = [30.6, 30.7]
+                publication.write_text(yaml.safe_dump(doc))
+                self.assertEqual(len(S.load()), len(requirements))
 
     def test_supported_stone_cannot_accept_a_boat_inside_its_pier(self):
         site, pieces, fields, surface = site_on_coast("jetty")

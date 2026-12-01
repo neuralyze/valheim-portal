@@ -124,6 +124,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Generated waterfronts reject road approaches that exceed their authored
   road grade. Unowned shore landings can try the dry-road height; the road,
   dock, ferry clearance and spawn plan all use the measured landing datum.
+- Waterfront reload remeasures the stored road profile against the authored
+  class, so older overgrade publications must be regenerated before use.
 - Settlement pad writes refuse new unsafe exterior steps or unread rim
   samples before emission. The check uses generated ground plus the actual
   predecessor compiler state and tests heights at compiler precision.

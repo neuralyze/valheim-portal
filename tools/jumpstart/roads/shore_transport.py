@@ -597,7 +597,7 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
                 kind="extremity", level_y=field.height_at(*inland_anchor))})
             far_req = dict(node="ferry-terminal-eastisle", id="ferry-terminal-eastisle",
                 anchor=far_id, kind="jetty", role="ferry_terminal_place",
-                cls="spur", width_tiles=2, survey_patch=fid,
+                cls=source_req["cls"], width_tiles=2, survey_patch=fid,
                 search_center=list(probe))
             src_req = dict(source_req)
             selected = {}
