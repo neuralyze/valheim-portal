@@ -285,10 +285,18 @@ class NativeShorePreview:
         corridor.forbid = np.logical_not(graph.ok)
         if graph.corr.forbid is not None:
             corridor.forbid |= graph.corr.forbid
-        corridor.forbid |= kernel.pad_forbid_mask(
+        pad_mask = kernel.pad_forbid_mask(
             kernel._PAD_CLAIMS, corridor.x0, corridor.z0,
             corridor.cell_m, corridor.m,
             kernel.routemod.footprint_half_m(float(width_m)))
+        corridor.forbid |= pad_mask
+        fixed = getattr(graph, "_fixed_shore_masks", None)
+        if fixed is not None and fixed[0] is graph.ok and fixed[1] is graph.corr.forbid:
+            _, _, opaque, pois, half = fixed
+            if opaque is not None:
+                pad_mask |= opaque
+        else:
+            fixed = None
         if self._known_pois:
             key = (corridor.x0, corridor.z0, corridor.cell_m, corridor.m,
                    float(width_m))
@@ -299,12 +307,17 @@ class NativeShorePreview:
                 self._known_masks[key] = hard, soft
             hard, soft = self._known_masks[key]
             corridor.forbid |= hard
+            if fixed is not None:
+                pad_mask |= hard
             arrival_forbid = getattr(corridor, "arrival_forbid", None)
             corridor.arrival_forbid = (
                 hard.copy() if arrival_forbid is None else arrival_forbid | hard)
             corridor.soft = (
                 soft.copy() if corridor.soft is None
                 else np.maximum(corridor.soft, soft))
+        if fixed is not None:
+            corridor._shore_path_masks = ((corridor.forbid, pad_mask),)
+            corridor._shore_generator_pois = pois, max(half, float(width_m) / 2.0)
         corridor.last_terminal = None
         # Keep the caller's guidance, POI/physical masks and native water/span
         # model. Only the native constructor decides whether water is bridged.
@@ -315,7 +328,7 @@ class NativeShorePreview:
         if (np.any(low < kernel.WATER_LEVEL)
                 or np.any(np.maximum(abs(low - level_y), abs(high - level_y))
                           > kernel.routemod.CUT_FILL_MAX)
-                or not kernel._bank_path_allowed(corridor, [root, entry], None)):
+                or not kernel._bank_path_allowed(corridor, [root, entry], None, shore=True)):
             return None
         ordinary_origin = None
         try:

@@ -124,6 +124,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Generated waterfronts reject road approaches that exceed their authored
   road grade. Unowned shore landings can try the dry-road height; the road,
   dock, ferry clearance and spawn plan all use the measured landing datum.
+- Fixed shore approaches use their measured clearance from generator sites.
+  Coarse route-search padding no longer hides clear dock contacts; standing
+  bodies, pads, surveyed limits, and water masks still block them.
 - Waterfront reload remeasures the stored road profile against the authored
   class, so older overgrade publications must be regenerated before use.
 - Generated trunk crossings use the wet-clearance datum for both road banks

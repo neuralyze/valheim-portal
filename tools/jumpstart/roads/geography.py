@@ -428,13 +428,20 @@ class RoadGraph:
         self.corr = corr = routemod.Corridor(
             fld, cell_m=4.0, grade_max=routemod.GRADE[cls],
             bridge_entry_cost_m=300.0, bridge_per_m_cost=15.0)
+        generator_pois = None
         if forbid is None:
             poimod = _by_path("roads_poi", _HERE / "poi.py")
+            generator_pois = poimod.load(loc)
             forbid, _soft, _t = poimod.masks(
-                poimod.load(loc), corr.x0, corr.z0, corr.cell_m, corr.m,
+                generator_pois, corr.x0, corr.z0, corr.cell_m, corr.m,
                 self.HALF_WIDTH_M[cls])
         m = corr.m
         self.ok = ok = ~forbid & ~corr.water_forbidden
+        # Record the producer's mask split, not a subtraction from a union
+        # that could erase a pad or another hard mask at an overlapping cell.
+        self._fixed_shore_masks = ((ok, corr.forbid, None, generator_pois,
+                                    self.HALF_WIDTH_M[cls])
+                                   if generator_pois is not None else None)
         idx = np.arange(m * m).reshape(m, m)
         rows, cols = [], []
         for di, dj in ((0, 1), (1, 0), (1, 1), (1, -1)):

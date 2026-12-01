@@ -4,6 +4,7 @@ import copy
 import json
 import sys
 from types import SimpleNamespace
+from tempfile import TemporaryDirectory
 import unittest
 
 import numpy as np
@@ -181,6 +182,29 @@ class NativeShorePreviewTests(unittest.TestCase):
         self.assertGreater(end["added_stations"], 0)
         self.assertEqual(record["nodes"][end["added_stations"]], reach["moved_to_xz"])
         self.assertEqual(record["nodes"][-1], [0., 0.])
+
+    def test_fixed_shore_landing_uses_exact_generator_clearance(self):
+        fixture, surface, source = mixed_channel_fixture(inland_channel=False, cell_m=4.)
+        with TemporaryDirectory() as tmp:
+            loc = Path(tmp) / "locations.json"
+            for x, should_connect in ((14.25, True), (11.5, False)):
+                loc.write_text(json.dumps({
+                    "seed": S.worldseed.seed(),
+                    "locations": [{"name": "constructed-location", "x": x,
+                                   "z": 2., "exteriorRadius": 8., "quantity": 8}],
+                }))
+                graph = S.geography.RoadGraph(fixture.corr.fld, cls="spur", loc=loc)
+                result = native_call(NativeShorePreview(), graph, surface, source)
+                if not should_connect:
+                    self.assertIsNone(result, "an actual hard-radius breach remains refused")
+                    continue
+                self.assertIsNotNone(result, "coarse A* slack is not a fixed landing obstacle")
+                from poi import Poi
+                standing = Poi("standing-body", 0., -1., 30.6, 0., True, 1)
+                blocked = native_call(NativeShorePreview(known_pois=[standing]),
+                                      graph, surface, source)
+                self.assertIsNone(blocked, "an overlapping standing-body mask stays hard")
+                self.assertEqual(result["native_approach"]["nodes"][-1], [0., 0.])
 
     def test_observed_body_rejects_owned_root_without_moving_or_unprotecting_it(self):
         import poi

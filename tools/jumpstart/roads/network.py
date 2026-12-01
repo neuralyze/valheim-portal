@@ -2621,12 +2621,14 @@ def _read_bank_contacts(seg):
 
 def _water_standoff_blocks_owned_path(seg, corr, water_forbid, hard_forbid):
     """Only an additional water heuristic may be paid across a legal owner path."""
-    for contact in (_read_bank_contacts(seg) or {}).values():
+    for end, contact in (_read_bank_contacts(seg) or {}).items():
         if not isinstance(contact, dict):
             continue
         path = contact.get("fixed_path")
-        if (path and _bank_path_allowed(corr, path, hard_forbid)
-                and not _bank_path_allowed(corr, path, water_forbid | hard_forbid)):
+        node = specmod.NODES.get(seg["from" if end == "a" else "to"], {})
+        shore = node.get("kind") == "waterfront_terminal"
+        if (path and _bank_path_allowed(corr, path, hard_forbid, shore=shore)
+                and not _bank_path_allowed(corr, path, water_forbid | hard_forbid, shore=shore)):
             return True
     return False
 
@@ -2673,7 +2675,12 @@ def _owned_approach_stations(path):
 
 
 
-def _bank_path_allowed(corr, path, extra_forbid):
+def _bank_path_allowed(corr, path, extra_forbid, *, shore=False, base_forbid=None):
+    """Only an exact shore path can replace generator A* slack with distance."""
+    base = corr.forbid if base_forbid is None else base_forbid
+    opaque = next((mask for full, mask in getattr(corr, "_shore_path_masks", ())
+                   if full is base), None) if shore else None
+    exact_needed = False
     samples, _ = routemod.resample(
         path, min(STATION_M, corr.cell_m / 2.0))
     for x, z in samples:
@@ -2681,15 +2688,22 @@ def _bank_path_allowed(corr, path, extra_forbid):
             i, j = corr.cell_of(float(x), float(z))
         except ValueError:
             return False
-        if (corr.wet[i, j] or corr.blocked(i, j)
-                or corr.water_forbidden[i, j]
+        if (corr.wet[i, j] or corr.water_forbidden[i, j]
                 or corr.forbid_all_water and corr.water[i, j]
                 or extra_forbid is not None and extra_forbid[i, j]):
             return False
+        if corr.blocked(i, j):
+            if opaque is None or opaque[i, j]:
+                return False
+            exact_needed = True
+    if exact_needed:
+        pois, half = corr._shore_generator_pois
+        return not any(hit["violates_hard"]
+                       for hit in poimod.near_centreline(pois, path, half))
     return True
 
 
-def _owned_bank_entry_contacts(corr, path, width_m, owner, extra_forbid):
+def _owned_bank_entry_contacts(corr, path, width_m, owner, extra_forbid, *, shore=False):
     """Every allowed search-cell area touching the same measured entry."""
     entry = path[-1]
     try:
@@ -2712,8 +2726,12 @@ def _owned_bank_entry_contacts(corr, path, width_m, owner, extra_forbid):
     alternatives.sort(key=lambda p: (math.dist(p, entry), p))
     out = []
     for point in (cell, *alternatives):
+        if shore:
+            i, j = corr.cell_of(*point)
+            if corr.blocked(i, j):
+                continue  # A* still has to enter a genuinely unmasked cell.
         connected = path if point == entry else (*path, point)
-        if _bank_path_allowed(corr, connected, extra_forbid):
+        if _bank_path_allowed(corr, connected, extra_forbid, shore=shore):
             out.append({"xz": point, "bank_path": connected,
                         "fixed_path": path, "owner": owner})
     return out
@@ -2732,7 +2750,7 @@ def _bank_approach_contacts(edge, end, corr, extra_forbid):
                  root[1] + BANK_LEVEL_M * math.cos(angle))
         width = float(edge.get("width_m") or WIDTH_M[edge["cls"]])
         return _owned_bank_entry_contacts(
-            corr, (root, entry), width, {"node": node_id}, extra_forbid)
+            corr, (root, entry), width, {"node": node_id}, extra_forbid, shore=True)
     if node.get("kind") != "abutment" or not node.get("crossing"):
         return []
     owner = _declared_bank_owner(node_id)
@@ -3369,7 +3387,9 @@ def _build_segment_once(fld, edge: dict, corr: routemod.Corridor, pois: list,
                             or not np.array_equal(
                                 contact["bank_path"][0], specmod.NODES[edge[end]]["xz"])
                             or not _bank_path_allowed(
-                                corr, contact["bank_path"], extra_forbid)):
+                                corr, contact["bank_path"], extra_forbid,
+                                shore=specmod.NODES[edge[end]].get("kind") == "waterfront_terminal",
+                                base_forbid=shared_forbid)):
                         raise ValueError(f"{edge['id']}: measured bank path is outside the current routing domain")
                     return contact["xz"]
                 return contact
@@ -3404,7 +3424,8 @@ def _build_segment_once(fld, edge: dict, corr: routemod.Corridor, pois: list,
                     raise ValueError(f"{edge['id']}: full-width dry waterfront "
                                      "approach refused under current masks and datums")
                 if not _bank_path_allowed(
-                        corr, [bank["xz"], preview["entry_xz"]], extra_forbid):
+                        corr, [bank["xz"], preview["entry_xz"]], extra_forbid,
+                        shore=True, base_forbid=shared_forbid):
                     raise ValueError(f"{edge['id']}: fixed waterfront landing "
                                      "crosses an active physical routing mask")
                 raw = preview["nodes"]
@@ -10533,9 +10554,16 @@ def main(*, plan_state: dict | None = None) -> int:
             # answers the [SEED] question and the census answers the
             # "what is standing here now" question; a router given only the
             # first has MEASURED 38 mod bodies inside built carriageways.
-            forbid, soft, touched = poimod.masks(
-                pois + census_pois, corr.x0, corr.z0, corr.cell_m, corr.m,
-                WIDTH_M[edge["cls"]] / 2.0)
+            frame = (corr.x0, corr.z0, corr.cell_m, corr.m)
+            half = WIDTH_M[edge["cls"]] / 2.0
+            forbid, soft, touched = poimod.masks(pois, *frame, half)
+            if census_pois:
+                body_mask, body_soft, body_touched = poimod.masks(census_pois, *frame, half)
+                forbid |= body_mask
+                np.maximum(soft, body_soft, out=soft)
+                touched.extend(body_touched)
+            else:
+                body_mask = None
             # AND EVERY PAD THE BUILD STANDS A BODY ON, written or planned
             # (PAD_CLAIMS_DEPENDS_ON): hard-forbidden, so the search bends
             # round a building instead of `enforce_pad_edge` refusing the leg
@@ -10553,6 +10581,9 @@ def main(*, plan_state: dict | None = None) -> int:
             # stay out, the ground it has not read is let in.
             free_forbids[key] = forbid
             free_arrival_forbids[key] = arrival_forbid
+            opaque = pad_forbid if body_mask is None else pad_forbid | body_mask
+            corr._shore_path_masks = ((forbid, opaque),)
+            corr._shore_generator_pois = pois, half
             cen_stats = {"confined": False,
                          "why": "provisional run: nothing has been read yet"}
             if census is not None and not args.census_band_free:
@@ -10567,6 +10598,7 @@ def main(*, plan_state: dict | None = None) -> int:
                     chord_slack_m=arrival_geometry.chord_slack_m(corr.cell_m))
                 forbid = forbid | cen_forbid
                 arrival_forbid = arrival_forbid | cen_forbid
+                corr._shore_path_masks += ((forbid, opaque | cen_forbid),)
                 cen_stats["confined"] = True
                 corr.unread = cen_forbid
             elif census is not None:

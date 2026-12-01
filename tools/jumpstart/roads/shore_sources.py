@@ -121,6 +121,12 @@ def footprint_approaches(graph, footprint: dict, contact: dict, width_m: float, 
     if graph.corr.forbid is not None:
         corr.forbid = corr.forbid | graph.corr.forbid
         routed_graph.ok = ~corr.forbid
+    fixed = getattr(graph, "_fixed_shore_masks", None)
+    if fixed is not None and fixed[0] is graph.ok and fixed[1] is graph.corr.forbid:
+        _, _, opaque, pois, half = fixed
+        if opaque is not None:
+            masked |= opaque
+        routed_graph._fixed_shore_masks = (routed_graph.ok, corr.forbid, masked, pois, half)
     try:
         base = corr.nearest_allowed(x, z)
     except ValueError:
