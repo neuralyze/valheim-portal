@@ -61,10 +61,16 @@ def _source_reach(graph, anchor, xs, zs):
     return reached
 
 
+def _vessel_clearance(vessel):
+    from settlements import waterfront as WF
+    ship = WF.VESSELS[vessel]
+    depth = ship["draught_m"] + WF.KEEL_CLEARANCE_M + WF.BERTH_MARGIN_FLOOR_M
+    return depth, ship["hull_w"] / 2 + 0.75
+
+
 def _water_clearance(field, vessel, radius_m):
     """Build a conservative four-metre mask on this exact measured crop."""
-    from settlements import waterfront as WF
-    need = WF.VESSELS[vessel]["draught_m"] + WF.KEEL_CLEARANCE_M + WF.BERTH_MARGIN_FLOOR_M
+    need, beam = _vessel_clearance(vessel)
     wet = np.empty(field.heights.shape, dtype=bool)
     if radius_m is not None:
         xs2 = field.world_x(np.arange(field.n)) ** 2
@@ -75,8 +81,37 @@ def _water_clearance(field, vessel, radius_m):
         if radius_m is not None:
             zs2 = field.world_z(np.arange(first, last)) ** 2
             wet[first:last] &= xs2[None, :] + zs2[:, None] <= radius_m**2
-    beam = WF.VESSELS[vessel]["hull_w"] / 2 + 0.75
     return _beam_mask(wet, beam)
+
+
+def _clearance_patch(wet, beam):
+    if wet.all():
+        return True
+    if not wet.any():
+        return False
+    near = ndimage.distance_transform_edt(wet) >= beam
+    return ndimage.minimum_filter(near, size=5, mode="constant", cval=0)
+
+
+def _clearance_bands(n, bands, work):
+    available = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+    workers = min(4, available or 1, len(bands)) if n >= 4_000_000 else 1
+    if workers <= 1:
+        for band in bands:
+            work(band)
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for _ in pool.map(work, bands):
+                pass
+
+
+def _all_wet_clearance(out, stop_i, stop_j, beam):
+    # SciPy's all-foreground EDT has a virtual dry sample at (-1, 0).
+    # The minimum in each 5x5 window is at offset (-2, -2).
+    cols = np.arange(1, stop_j, dtype=np.float64) * 4 - 2
+    for i in range(1, stop_i):
+        row = i * 4 - 1
+        out[i, 1:stop_j] = np.sqrt(row * row + cols * cols) >= beam
 
 
 def _beam_mask(wet, beam):
@@ -89,12 +124,7 @@ def _beam_mask(wet, beam):
     if stop_i <= 1 or stop_j <= 1:
         return out
     if wet.all():
-        # SciPy's all-foreground EDT has one virtual feature at (-1, 0).
-        # The minimum in each 5x5 window is at offset (-2, -2).
-        rows = np.arange(1, stop_i, dtype=np.float64) * 4 - 1
-        cols = np.arange(1, stop_j, dtype=np.float64) * 4 - 2
-        for i, row in enumerate(rows, 1):
-            out[i, 1:stop_j] = np.sqrt(row * row + cols * cols) >= beam
+        _all_wet_clearance(out, stop_i, stop_j, beam)
         return out
 
     tile = 512
@@ -106,28 +136,95 @@ def _beam_mask(wet, beam):
         for j in range(0, width, tile):
             jr = min(j + tile, width)
             c, d = max(0, j - halo), min(width, jr + halo)
-            patch = wet[a:b, c:d]
+            valid = _clearance_patch(wet[a:b, c:d], beam)
             target = out[i // 4:(ir + 3) // 4, j // 4:(jr + 3) // 4]
-            if patch.all():
-                target.fill(True)
-            elif patch.any():
-                near = ndimage.distance_transform_edt(patch) >= beam
-                valid = ndimage.minimum_filter(near, size=5, mode="constant", cval=0)
+            if isinstance(valid, bool):
+                target.fill(valid)
+            else:
                 target[:] = valid[i-a:ir-a:4, j-c:jr-c:4]
 
-    bands = range(0, height, tile)
-    available = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
-    workers = min(4, available or 1, len(bands)) if wet.size >= 4_000_000 else 1
-    if workers == 1:
-        for i in bands:
-            row_band(i)
-    else:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            for _ in pool.map(row_band, bands):
-                pass
+    _clearance_bands(wet.size, range(0, height, tile), row_band)
     out[0, :] = out[:, 0] = False
     out[stop_i:, :] = out[:, stop_j:] = False
     return out
+
+
+class _SharedClearance:
+    """Solve-local, phase-independent tile reuse on one immutable 1 m field."""
+
+    tile = 512
+
+    def __init__(self, field, vessel, radius_m):
+        self.heights = field.heights
+        self.need, self.beam = _vessel_clearance(vessel)
+        self.halo = math.ceil(self.beam) + 2
+        self.tiles = {}
+        self.radius_sq = None if radius_m is None else radius_m ** 2
+        if radius_m is not None:
+            self.x_sq = field.world_x(np.arange(field.n)) ** 2
+            self.z_sq = field.world_z(np.arange(field.n)) ** 2
+
+    def _wet(self, a, b, c, d):
+        ht = self.heights[a:b, c:d]
+        wet = np.isfinite(ht) & (30.0 - ht >= self.need)
+        if self.radius_sq is not None:
+            wet &= self.z_sq[a:b, None] + self.x_sq[None, c:d] <= self.radius_sq
+        return wet
+
+    def mask(self, i0, j0, n):
+        stop = (n + 1) // 4
+        result = np.zeros(((n + 3) // 4,) * 2, dtype=bool)
+        if stop <= 1:
+            return result
+        # An entirely wet crop has the original EDT virtual dry sample,
+        # unlike an all-wet tile within an otherwise mixed crop.
+        i1, j1 = i0 + n, j0 + n
+        if all(self._wet(a, min(a + 64, i1), j0, j1).all()
+               for a in range(i0, i1, 64)):
+            _all_wet_clearance(result, stop, stop, self.beam)
+            return result
+
+        tile, halo = self.tile, self.halo
+        world = len(self.heights)
+        top, bottom = i0 + 4, i0 + stop * 4
+        left, right = j0 + 4, j0 + stop * 4
+
+        def band(y):
+            yt = min(y + tile, world)
+            i, ir = max(top, y + (i0-y) % 4), min(bottom, yt)
+            a, b = max(0, y - halo), min(world, yt + halo)
+            for x in range(left // tile * tile, right, tile):
+                xt = min(x + tile, world)
+                j, jr = max(left, x + (j0-x) % 4), min(right, xt)
+                c, d = max(0, x - halo), min(world, xt + halo)
+                dest = result[(i-i0)//4:(ir-i0+3)//4, (j-j0)//4:(jr-j0+3)//4]
+                if not dest.size:
+                    continue
+                if i0 <= a and b <= i1 and j0 <= c and d <= j1:
+                    # Only cache tiles with their full halo in the crop.
+                    # A one-bit fine mask serves all sixteen sampling phases.
+                    key = (y, x)
+                    if key not in self.tiles:
+                        valid = _clearance_patch(self._wet(a, b, c, d), self.beam)
+                        self.tiles[key] = valid if isinstance(valid, bool) else np.packbits(
+                            valid[y-a:yt-a, x-c:xt-c], axis=1, bitorder="little")
+                    packed = self.tiles[key]
+                    if isinstance(packed, bool):
+                        dest.fill(packed)
+                    else:
+                        cols = np.arange(j-x, jr-x, 4)
+                        dest[:] = (packed[i-y:ir-y:4, cols//8] >> (cols % 8)) & 1
+                else:
+                    a0, c0 = max(i0, a), max(j0, c)
+                    valid = _clearance_patch(self._wet(a0, min(i1, b), c0, min(j1, d)),
+                                             self.beam)
+                    if isinstance(valid, bool):
+                        dest.fill(valid)
+                    else:
+                        dest[:] = valid[i-a0:ir-a0:4, j-c0:jr-c0:4]
+
+        _clearance_bands(n*n, range(top // tile * tile, bottom, tile), band)
+        return result
 
 
 def _water_route(field, components, start, goal):
@@ -376,6 +473,24 @@ def selftest():
         raise AssertionError("paired boats hid a grounded full-hull voyage")
     proposal = water_route(blocked, (-30, 0), (30, 0), S.VESSEL)
     assert proposal and any(abs(p[1]) >= 25 for p in proposal)
+    # Shift both sampling phases and crop edges across the same mixed tiles.
+    terrain = np.full((81, 81), 18., dtype=np.float32)
+    terrain[25:32, 26:63] = 31.
+    terrain[45, 49] = np.nan
+    coast = replace(field, cx=0, cz=0, half=40.5, n=81, heights=terrain,
+                    biomes=field.biomes[:81, :81])
+    for radius in (None, 36.5):
+        grid = _SharedClearance(coast, S.VESSEL, radius)
+        grid.tile = 16
+        for i0, j0, size in ((0, 0, 81), (3, 7, 59), (2, 1, 68),
+                             (11, 9, 60), (2, 2, 17)):
+            view = replace(coast, cx=coast.x0 + j0 + (size-1)/2,
+                           cz=coast.z0 + i0 + (size-1)/2, half=size/2, n=size,
+                           heights=terrain[i0:i0+size, j0:j0+size],
+                           biomes=coast.biomes[i0:i0+size, j0:j0+size])
+            np.testing.assert_array_equal(grid.mask(i0, j0, size),
+                                          _water_clearance(view, S.VESSEL, radius))
+
     # Both boats without a measured connected route never satisfy the contract.
     try:
         S.require_pairs([dict(a, pair_requirement=dict(pair, status="required")), b])
@@ -389,23 +504,25 @@ def selftest():
 
 def water_route(field, start, goal, vessel, *, radius_m=None):
     """Propose one route on already complete measured coverage."""
-    return _water_router(field, vessel, radius_m=radius_m)(start, goal)
+    return _water_router(field, vessel, radius_m=radius_m, shared=False)(start, goal)
 
 
-def _water_router(field, vessel, *, radius_m):
-    """Reuse exact crop masks within one solve on immutable measured terrain.
+def _water_router(field, vessel, *, radius_m, shared=True):
+    """Cache exact crop components and share only their invariant interiors."""
+    # A fractional origin may round differently when reconstructing a crop.
+    shared = (shared and field.step == 1 and field.n >= 2048
+              and float(field.x0).is_integer() and float(field.z0).is_integer())
+    grid = _SharedClearance(field, vessel, radius_m) if shared else None
 
-    Keep crop origin and extent in the key: both the sampling phase and the
-    conservative edge filter change across crops. Keep only the coarse
-    component grid, never fine distance arrays or endpoint verdicts.
-    """
     @lru_cache(maxsize=8)
     def crop(i0, j0, n):
         view = replace(field, cx=field.x0+j0+(n-1)/2,
             cz=field.z0+i0+(n-1)/2, half=n/2, n=n,
             heights=field.heights[i0:i0+n, j0:j0+n],
             biomes=field.biomes[i0:i0+n, j0:j0+n])
-        components, _ = ndimage.label(_water_clearance(view, vessel, radius_m))
+        mask = (grid.mask(i0, j0, n) if grid is not None and n >= 2048
+                else _water_clearance(view, vessel, radius_m))
+        components, _ = ndimage.label(mask)
         return view, components
 
     def propose(start, goal):

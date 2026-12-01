@@ -54,6 +54,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   swept-hull gate are unchanged.
 - Ferry passage retries reuse measured hull and sea masks for the same
   endpoint pair. Each route still runs the full swept-hull check.
+- Nearby ferry searches reuse measured clearance tiles across crop offsets.
+  Each crop keeps its own boundary, sampling phase, and swept-hull checks.
 - Exhausted road-contact searches pass the first ranked recoverable refusal
   to route guidance instead of letting the last contact hide it. Contact order
   and physical acceptance checks are unchanged.
