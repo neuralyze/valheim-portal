@@ -67,6 +67,33 @@ class BankLevelRunTests(unittest.TestCase):
         self.assertGreater(result['footprint_high_y']-result['cut_fill_max_m'], 40.)
         self.assertEqual(result['required_y'], 40.)
 
+    def test_small_neighbor_nudge_cannot_hide_an_authored_bank_step(self):
+        import ribbon
+        import route
+
+        heights = np.full((131, 131), 43.0)
+        heights[65, 65:67] = 40.0
+        field = F.Field("bank-rim", 0., 0., 65.5, 1., 131,
+                        heights, np.zeros(heights.shape, dtype=np.uint16))
+        physical = P.PhysicalFields({field.id: field}, {}, keepout_discs=[])
+        comp = ribbon.tcdata.Compiler(0, 0)
+        limit = route._junction().SLIDE_PER_M
+        comp.set_height(*ribbon.tcdata.vertex_mask_index(*comp.centre, 0., 0.),
+                        limit + 0.004)
+        neighbor = ribbon.tcdata.vertex_mask_index(*comp.centre, 1., 0.)
+        comp.set_height(*neighbor, 0.001)
+        patches = physical.patches([(0, 0)])
+
+        refusal = physical._judge_written({(0, 0): comp}, patches, ())
+        self.assertFalse(refusal["ok"], refusal)
+        self.assertEqual(refusal["rim_caused"], 1)
+        self.assertEqual(refusal["rim_worst_m"], round(limit + 0.003, 4))
+        self.assertEqual(refusal["water_sign"], "CLEAR")
+
+        # A small nudge really does change the step the player will cross.
+        comp.set_height(*neighbor, 0.009)
+        self.assertTrue(physical._judge_written({(0, 0): comp}, patches, ())["ok"])
+
 
 class DeclaredWetCrossingTests(unittest.TestCase):
     @staticmethod

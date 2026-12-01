@@ -797,17 +797,26 @@ class PhysicalFields:
 
     def _judge_written(self,comps,patches,segments,road_clips=()):
         import ribbon
-        before,after = {},{}
-        for comp in comps.values():
-            for k,changed in enumerate(comp.modified_height):
-                if changed:
-                    iz,ix = divmod(k,ribbon.tcdata.PITCH)
-                    x,z = ribbon.tcdata.sample_world(*comp.centre,ix,iz)
-                    point = (int(round(x)),int(round(z)))
-                    before[point] = self.vertex(*point)
-                    after[point] = before[point]+ribbon.delta_at(comps,*point)
-        finished = lambda x,z: self.generated(x,z)+ribbon.delta_at(comps,x,z)
-        rim = route._junction().rim_transfer(after,self.vertex,None,height_after=finished)
+        before, after, taken = {}, {}, {}
+        tolerance = ribbon.appliedmod.AUTHOR_TOLERANCE_M
+        for x, z, delta in ribbon.encoded_height_vertices(comps):
+            point = x, z
+            ground = self.vertex(x, z)
+            height = ground + delta
+            before[point], after[point] = ground, height
+            if abs(height - ground) > tolerance:
+                taken[point] = height
+
+        # A nudge can move the rim without making that vertex an authored
+        # interior sample. Judge both sides at the height the compiler emits.
+        def finished(x, z):
+            try:
+                return after[x, z]
+            except KeyError:
+                return self.vertex(x, z)
+
+        rim = route._junction().rim_transfer(taken, self.vertex, None,
+                                              height_after=finished)
         water = ribbon.water_sign(before,after)
         walks = [ribbon.walkability(seg,comps,patches,ribbon.PadKeepOut([],[]),
                     road_clips=list(road_clips))["verdict"] for seg in segments]
