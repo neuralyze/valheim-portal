@@ -119,6 +119,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Routing, candidate order, and physical acceptance checks are unchanged.
 - Native shore-road retries also reuse completed dry paths and refusals
   within one contact when terrain, routing policy, and masks match exactly.
+- Shore-road rebuilds for one contact reuse the unchanged native edge prices
+  while applying the current guidance and hard masks on every terminal search.
 - Settlement pad writes refuse new unsafe exterior steps or unread rim
   samples before emission. The check uses generated ground plus the actual
   predecessor compiler state and tests heights at compiler precision.

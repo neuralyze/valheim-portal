@@ -2747,7 +2747,7 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                   trim_applied: bool = False,
                   bank_contacts_excluded: list[dict] | None = None,
                   line_out: list | None = None,
-                  _profile_fit=None) -> dict:
+                  _profile_fit=None, _terminal_search=None) -> dict:
     """Build/profile against owned terminals; retry another eligible contact.
 
     Local overrides never move another leg's shared anchor or terminal datum.
@@ -2756,12 +2756,14 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
     `bank_contacts_excluded` is a solve-local list of exact optional contact
     combinations already refused by the writer. It neither changes the native
     eligible catalog nor grants any new contact, geometry or physical bound.
+    `_terminal_search` may carry base edge costs across retries of this contact.
     """
     land_only = land_only or bool(edge.get("requirement_approach"))
     from collections import deque                          # noqa: PLC0415
     from itertools import product                          # noqa: PLC0415
     from crossing_search import TerminalSearch              # noqa: PLC0415
-    route_search = TerminalSearch() if fixed_pts is None else None
+    route_search = (_terminal_search if _terminal_search is not None
+                    else TerminalSearch()) if fixed_pts is None else None
     shore_ends = [end for end in ("a", "b")
                   if specmod.NODES[edge[end]].get("kind") == "waterfront_terminal"]
     preferred = {}

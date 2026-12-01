@@ -18,7 +18,7 @@ import numpy as np
 
 from crossing_contract import BANK_LEVEL_M, transverse_window
 from crossing_physical import CoverageError
-from crossing_search import reuse_dry_approach_paths
+from crossing_search import TerminalSearch, reuse_dry_approach_paths
 from arrival_geometry import fixed_landing_rejection
 from native_profile_cache import NativeProfileFits
 from shore_sampling import MissingGeneratedCoverage
@@ -336,6 +336,8 @@ class NativeShorePreview:
             return None
         profile_fit = (NativeProfileFits(kernel.routemod.fit_ladder)
                        if self._native_writer else None)
+        # One contact owns its edge-cost snapshot across native rebuilds.
+        terminal_search = TerminalSearch() if self._native_writer else None
 
         def build(**kwargs):
             old_path = sys.path[:]
@@ -343,7 +345,8 @@ class NativeShorePreview:
                 joint = {}
                 record = kernel.build_segment(
                     field, edge, corridor, self._known_pois,
-                    census=None, joint=joint, _profile_fit=profile_fit, **kwargs)
+                    census=None, joint=joint, _profile_fit=profile_fit,
+                    _terminal_search=terminal_search, **kwargs)
                 return record, joint
             finally:
                 sys.path[:] = old_path

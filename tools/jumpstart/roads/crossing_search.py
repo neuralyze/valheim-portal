@@ -9,6 +9,7 @@ from array import array
 from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
+from sys import float_info
 from types import MappingProxyType
 
 import route as _route
@@ -53,7 +54,7 @@ class EdgeCosts:
     This pool and its trees have one sequential owner; do not mutate ``corr``
     or its owned arrays/policy, and discard the pool with its bank snapshot.
     """
-    def __init__(self, base_corr):
+    def __init__(self, base_corr, *, unpriced=False):
         import copy
         import numpy as np
         policy = _edge_policy()
@@ -69,7 +70,11 @@ class EdgeCosts:
                        for key, value in penalties.items())):
             raise ValueError("edge sharing requires native biome multipliers")
         self.corr = copy.copy(base_corr)
+        self._unpriced = unpriced
         for name in _EDGE_ARRAYS:
+            if unpriced and name == "guidance":
+                self.corr.guidance = None
+                continue
             value = getattr(base_corr, name)
             if name in ("soft", "guidance") and value is None:
                 continue
@@ -104,7 +109,7 @@ class EdgeCosts:
                         for name, value in zip(_EDGE_ARRAYS, self._arrays)))
 
     def matches_costs(self, corr):
-        """Check borrowed inputs against this snapshot; masks aren't priced."""
+        """Check borrowed inputs for the quantities actually priced by this pool."""
         import numpy as np
 
         if (tuple(getattr(corr, name) for name in _EDGE_VALUES) != self._values
@@ -112,6 +117,8 @@ class EdgeCosts:
                 or _edge_policy() != self._policy):
             return False
         for name, saved in zip(_EDGE_ARRAYS, self._arrays):
+            if self._unpriced and name == "guidance":
+                continue
             current = getattr(corr, name)
             if current is saved:
                 continue
@@ -144,10 +151,9 @@ class EdgeCosts:
 class TerminalSearch:
     """Share edge costs within one leg's contact retries, not A* decisions.
 
-    The first search keeps the cheap ordinary path. Subsequent searches take
-    one immutable cost snapshot at a time; a changed guide, water price or
-    terrain replaces it. The live hard mask and terminal rules still run for
-    each query, so a changed mask never inherits an earlier path or refusal.
+    The first search keeps the cheap ordinary path. Retries share geometry
+    and base prices, but apply the current guide, hard mask and terminal
+    rules on each search. Changed terrain or base prices replace the pool.
     """
 
     def __init__(self):
@@ -171,17 +177,26 @@ class TerminalSearch:
         if pool is None or not pool.matches_costs(corr):
             self._pool = None
             try:
-                self._pool = pool = EdgeCosts(corr)
+                self._pool = pool = EdgeCosts(corr, unpriced=True)
             except (ValueError, OverflowError):
                 return search(start, goal)
 
         forbid = corr.forbid
         cost = pool._cost
+        guide = corr.guidance
+        max_cost = float_info.max
 
         def step(current, direction, a, b, distance):
             if forbid is not None and forbid[b]:
                 return None
-            return cost(current, direction, a, b, distance)
+            base = cost(current, direction, a, b, distance)
+            if base is None or guide is None:
+                return base
+            # Same operation order and overflow contract as Corridor._step_cost.
+            extra = distance * float(guide[b])
+            if not math.isfinite(extra) or not math.isfinite(base) or extra > max_cost - float(base):
+                raise OverflowError("guided edge exceeds finite route-cost range")
+            return base + extra
 
         return corr._search(start, goal,
                             lambda a, b: corr._astar(a, b, edge_cost=step))
