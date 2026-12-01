@@ -2734,19 +2734,14 @@ class PadKeepOut:
                     fixtures.walker_capsule()[0] / 2, BATTER_GRADE,
                     violations=violations):
                 if not f.ok and not f.advisory:
-                    # The SIGNED climb the finding charged: a riser carries
-                    # `rise_m`; a lattice-edge climb does not, so it is read
-                    # off the same walk (the largest signed edge, outward in).
-                    rise = (f.numbers or {}).get("rise_m")
-                    if rise is None and f.check == "terminus_step":
-                        hs = [heights[v] for v in vertices]
-                        edges = [b - a for a, b in zip(hs, hs[1:])]
-                        rise = max(edges, key=abs) if edges else None
+                    # Only a measured final riser has a signed rise from the
+                    # last footfall to the destination. A lattice edge may be
+                    # elsewhere in the walk and may have unread neighbors.
                     findings.append({"end": walk["end"], "check": f.check,
                                      "destination": walk["nums"]["destination"],
                                      "measured": f.measured, "limit": f.limit,
                                      "where": f.where,
-                                     "rise_m": rise})
+                                     "rise_m": (f.numbers or {}).get("rise_m")})
                     if violations is not None and f.check in violations:
                         findings[-1]["individual"] = [
                             (sample, measured) for sample, measured in

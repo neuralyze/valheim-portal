@@ -136,6 +136,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   limit, and rooted surveys keep each nominated landmass distinct.
 - Road planning remeasures both stored trunk approaches before granting a
   crossing ownership of a bank. Older overgrade proofs require regeneration.
+- Arrival checks keep measured ground steps and unread samples as separate
+  refusals. Only a measured step onto the destination can guide a riser regrade.
 - Crossing planning skips the branch solver when the approach already
   cannot fit its authored ground grade.
 - Crossing previews read the emitted terrain heights. A sub-centimetre

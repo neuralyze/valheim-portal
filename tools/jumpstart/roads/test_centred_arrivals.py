@@ -44,6 +44,30 @@ class CentredArrivalTests(unittest.TestCase):
                             f['destination'] == 'destination'
                             for f in stepped), stepped)
 
+    def test_measured_ground_step_does_not_direct_a_terminal_regrade(self):
+        seg = self.segment([[-30., 0.], [0., 0.]])
+        terrain = {1: 41.25, 2: 40.75, 3: 40.25}
+        step, = [f for f in self.pads.arrivals(seg, lambda x, _z: terrain.get(x, 40.))
+                 if f['check'] == 'terminus_step']
+        self.assertEqual(step['measured'], 1.25)
+        self.assertEqual(R.arrival_claims(seg, [step]), [])
+
+    def test_unread_ground_preserves_separate_measured_step_refusal(self):
+        seg = self.segment([[-30., 0.], [0., 0.]])
+        terrain = {1: 41.25, 2: None}
+        findings = {f['check']: f for f in
+                    self.pads.arrivals(seg, lambda x, _z: terrain.get(x, 40.))}
+        self.assertGreater(findings['terminus_step_unresolved']['measured'], 0)
+        self.assertEqual(findings['terminus_step']['measured'], 1.25)
+
+    def test_measured_destination_riser_still_directs_terminal_regrade(self):
+        seg = self.segment([[-40., 0.], [-10., 0.]])
+        step, = [f for f in self.pads.arrivals(seg, lambda _x, _z: 38.8)
+                 if f['check'] == 'terminus_step']
+        self.assertAlmostEqual(step['rise_m'], 1.2)
+        claim, = R.arrival_claims(seg, [step])
+        self.assertGreater(claim['h'], 40.)
+
 
 if __name__ == '__main__':
     unittest.main()
