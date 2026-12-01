@@ -15,7 +15,14 @@ class DeclaredTerminalCapsTests(unittest.TestCase):
     def fixture(self):
         source = dict(seed='fixture', surface='heightmap', lattice='PatchScan',
                       producer='roads.field.request', sha256='fixture-heightmap')
-        proof = dict(ok=True, status='verified', source=source)
+        approaches = [
+            dict(id='geo-a', nodes=[[-8., 0.], [-6., 0.], [0., 0.], [20., 0.]],
+                 profile_y=[40.] * 4, is_bridge=[False, False, False, True]),
+            dict(id='geo-b', nodes=[[28., 0.], [26., 0.], [20., 0.], [0., 0.]],
+                 profile_y=[40.] * 4, is_bridge=[False, False, False, True]),
+        ]
+        proof = dict(ok=True, status='verified', source=source,
+                     planned_approaches=approaches)
         nodes = {
             'bank-a': dict(kind='abutment', crossing='C', xz=[0., 0.], level_y=40.,
                            measured=dict(physical=proof)),
@@ -71,6 +78,23 @@ class DeclaredTerminalCapsTests(unittest.TestCase):
                 with patch.object(N.specmod, 'NODES', nodes), patch.object(N.specmod, 'DECLARED_CROSSINGS', [altered]):
                     with self.assertRaises(ValueError):
                         N._declared_terminal_caps(edge, points, heights, bridge, [bank])
+
+    def test_old_verified_25_percent_approach_cannot_own_a_bank(self):
+        nodes, crossing, edge, points, heights, bridge, bank = self.fixture()
+        approaches = nodes['bank-a']['measured']['physical']['planned_approaches']
+        # Retained S1 evidence put a 0.5 m rise on a 2 m ground link just
+        # outside the held bank run. Neither the status nor a claimed grade
+        # summary makes those emitted stations a valid trunk approach.
+        for old in approaches:
+            changed = old['profile_y'][0]
+            old['profile_y'][0] = changed + .5
+            old.update(grade_limit=.08, grade_max_measured=.08)
+            with self.subTest(approach=old['id']), \
+                 patch.object(N.specmod, 'NODES', nodes), \
+                 patch.object(N.specmod, 'DECLARED_CROSSINGS', [crossing]):
+                with self.assertRaisesRegex(ValueError, r'ground grade 25% > 8%'):
+                    N._declared_terminal_caps(edge, points, heights, bridge, [bank])
+            old['profile_y'][0] = changed
 
     def test_undeclared_abutment_retains_ordinary_ground_cap(self):
         nodes, crossing, edge, points, heights, bridge, bank = self.fixture()

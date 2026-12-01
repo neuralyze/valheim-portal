@@ -26,9 +26,9 @@ class MeasuredBankPreferenceTests(unittest.TestCase):
         # The measured connector is mask-eligible, but this contact has no
         # traversable graph edge. The ordinary bank contact remains connected.
         corr.S[corr.cell_of(*entry)] += 12.
-        approach = dict(nodes=[list(entry), [0., 0.], [20., 0.]],
-                        is_bridge=[False, False, True])
-        nodes['bank-a']['measured']['physical']['planned_approaches'] = [approach]
+        nodes['bank-a']['measured']['physical']['planned_approaches'][0] = dict(
+            nodes=[list(entry), [0., 6.], [0., 0.], [20., 0.]],
+            profile_y=[40.] * 4, is_bridge=[False, False, False, True])
         before = corr.S.copy()
         with patch.object(N.specmod, 'NODES', nodes), \
              patch.object(N.specmod, 'DECLARED_CROSSINGS', [crossing]), \
@@ -66,9 +66,9 @@ class MeasuredBankPreferenceTests(unittest.TestCase):
             corr.x0 + np.arange(corr.m) * corr.cell_m, indexing='ij')
         corr.S[(abs(xx) <= 8.) & (abs(zz) <= 8.)] += 12.
         corr.S[corr.cell_of(*entry)] += 12.
-        approach = dict(nodes=[list(entry), [0., 0.], [20., 0.]],
-                        is_bridge=[False, False, True])
-        nodes['bank-a']['measured']['physical']['planned_approaches'] = [approach]
+        nodes['bank-a']['measured']['physical']['planned_approaches'][0] = dict(
+            nodes=[list(entry), [0., 6.], [0., 0.], [20., 0.]],
+            profile_y=[40.] * 4, is_bridge=[False, False, False, True])
         before = corr.S.copy()
         with patch.object(N.specmod, 'NODES', nodes), \
              patch.object(N.specmod, 'DECLARED_CROSSINGS', [crossing]), \

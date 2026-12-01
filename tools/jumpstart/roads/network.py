@@ -3225,6 +3225,26 @@ def _declared_bank_owner(node_id):
             or not proof.get("ok") or proof.get("status") != "verified"
             or not proof.get("source")):
         raise ValueError(f"{node_id}: declared bank geometry/datum/source mismatch")
+    # Older geography called 25% approaches verified. A stale verdict
+    # cannot authorize removing the road's own ground cap at either bank.
+    approaches = proof.get("planned_approaches")
+    if not isinstance(approaches, list) or len(approaches) != 2:
+        raise ValueError(f"{node_id}: crossing proof lacks two trunk approaches; re-emit geography")
+    reached = set()
+    for approach in approaches:
+        grade = road_requirements.measure_ground_grade(approach) if isinstance(approach, dict) else None
+        if refusal := road_requirements.ground_grade_refusal(grade, "trunk"):
+            raise ValueError(f"{node_id}: crossing proof {refusal}; re-emit geography")
+        points, bridge = approach["nodes"], approach["is_bridge"]
+        if len(points) < 3 or not bridge[-1] or any(bridge[:-1]):
+            raise ValueError(f"{node_id}: crossing proof lacks a ground approach; re-emit geography")
+        for side, owned in enumerate(banks):
+            if (np.array_equal(points[-2], owned["xz"])
+                    and np.array_equal(points[-1], banks[1 - side]["xz"])
+                    and approach["profile_y"][-2] == owned["road_deck_y"]):
+                reached.add(side)
+    if len(reached) != 2:
+        raise ValueError(f"{node_id}: trunk approaches do not serve both bank datums; re-emit geography")
     return {"crossing_id": crossing_id, "node": node_id,
             "bank_xz": list(map(float, bank["xz"])),
             "opposite_node": opposite["node"],
