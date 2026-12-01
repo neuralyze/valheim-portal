@@ -288,6 +288,50 @@ class ShoreProgressTests(unittest.TestCase):
         self.assertEqual(list(self.progress().search_roots(["source"], roots, {})),
                          list(enumerate(roots, 1)))
 
+    def test_interrupted_root_reuses_only_returned_native_refusals(self):
+        self.basis["immutable_writer_patches_sha256"] = "a" * 64
+        scope = ["ordinary-shore", {"id": "pier"}]
+        roots = [((0, 1), True)]
+        calls = []
+
+        def native(*, graph, surf, handoff):
+            calls.append(handoff)
+            if handoff == [2, 1]:
+                raise InterruptedError("review interrupted the native contact")
+            return {"positive": handoff} if handoff == [3, 1] else None
+
+        def attempt(progress, handoff):
+            return progress.preview_contact(native, graph=None, surf=None, handoff=handoff)
+
+        first = self.progress()
+        search = first.search_roots(scope, roots, {"road": 0})
+        next(search)
+        self.assertIsNone(attempt(first, [1, 1]))
+        self.assertEqual(attempt(first, [3, 1]), {"positive": [3, 1]})
+        with self.assertRaises(InterruptedError):
+            attempt(first, [2, 1])
+        search.close()
+
+        resumed = self.progress()
+        with self.subTest("same incomplete root and exact basis"):
+            again = resumed.search_roots(scope, roots, {"road": 0})
+            self.assertEqual(next(again), (1, roots[0]))
+            self.assertIsNone(attempt(resumed, [1, 1]))
+            self.assertEqual(attempt(resumed, [3, 1]), {"positive": [3, 1]})
+            with self.assertRaises(InterruptedError):
+                attempt(resumed, [2, 1])
+            again.close()
+            self.assertEqual(calls, [[1, 1], [3, 1], [2, 1], [3, 1], [2, 1]])
+            self.assertEqual(resumed.load_completed(), {})
+
+        self.basis["immutable_writer_patches_sha256"] = "b" * 64
+        different = self.progress()
+        changed = different.search_roots(scope, roots, {"road": 0})
+        next(changed)
+        self.assertIsNone(attempt(different, [1, 1]))
+        self.assertEqual(calls.count([1, 1]), 2)
+        changed.close()
+
 
 if __name__ == "__main__":
     unittest.main()

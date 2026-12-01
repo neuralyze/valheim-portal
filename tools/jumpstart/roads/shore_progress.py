@@ -19,6 +19,8 @@ immediately; other events produce a throttled heartbeat, including unchanged wor
 Completed requirements always commit immediately. Progress telemetry alone is
 never resumed. An immutable writer may separately record consecutively exhausted
 roots, tied to its exact basis, accepted prefix, scope and ordered population.
+Within a root, only a returned native contact refusal can be reused. Entered
+contacts, exceptions and positive previews must be measured again.
 
 The caller owns the complete semantic basis and site validation: include source,
 manifest, fields, code, geometry, nodes, requirements and preset hashes. This is a
@@ -101,6 +103,8 @@ class ShoreProgress:
         self._resume_roots = (type(measurement) is str and len(measurement) == 64
                               and all(c in "0123456789abcdef" for c in measurement))
         self._root_searches: dict[str, dict[str, Any]] = {}
+        self._contact_refusals: dict[str, dict[str, Any]] = {}
+        self._active_root: tuple[str, int] | None = None
         self._event: dict[str, Any] = {}
         self._position: tuple[Any, ...] = (None,) * len(_POSITION_KEYS)
         self._counters: dict[str, int | float] = {}
@@ -149,6 +153,9 @@ class ShoreProgress:
         searches = document.get("exhausted_roots")
         if self._resume_roots and type(searches) is dict:
             self._root_searches = searches
+        contacts = document.get("refused_contacts")
+        if self._resume_roots and type(contacts) is dict:
+            self._contact_refusals = contacts
         print(f"[shore] checkpoint resumed {len(entries)}/{len(self._ids)} requirements",
               flush=True)
 
@@ -187,10 +194,41 @@ class ShoreProgress:
             print(f"[shore] resumed exhausted roots {skip}/{len(roots)} scope={key}",
                   flush=True)
         for index in range(skip, len(roots)):
-            yield index + 1, roots[index]
+            active = self._active_root
+            self._active_root = (key, index + 1)
+            try:
+                yield index + 1, roots[index]
+            finally:
+                self._active_root = active
             # A return, exception or interrupt in the consumer doesn't reach here.
             self._root_searches[key] = {
                 "through": index + 1, "counters": counters.copy(), "details": details.copy()}
+            self._contact_refusals.pop(key, None)
+
+    def preview_contact(self, preview, *, graph, surf, **query):
+        """Reuse a completed refusal only at the same deterministic native call."""
+        if self._active_root is None:
+            return preview(graph=graph, surf=surf, **query)
+        scope, rank = self._active_root
+        # Graph and surface are derived from the immutable scope and its basis.
+        # Contact geometry and ownership metadata may differ for the same root.
+        signature = hashlib.sha256(json.dumps(query, sort_keys=True,
+            separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+        record = self._contact_refusals.get(scope)
+        if (type(record) is not dict or type(record.get("root_rank")) is not int
+                or record["root_rank"] != rank or type(record.get("queries")) is not list):
+            record = {"root_rank": rank, "queries": []}
+        refused = record["queries"]
+        if signature in refused:
+            return None
+        result = preview(graph=graph, surf=surf, **query)
+        if result is None:
+            refused.append(signature)
+            self._contact_refusals[scope] = record
+            self._last_advancement = self._timestamp()
+            self._advanced_since_flush = True
+            self._persist(self._completed, time.monotonic())
+        return result
 
 
     def _persist(self, completed: list[dict[str, Any]], now: float) -> None:
@@ -199,6 +237,7 @@ class ShoreProgress:
             "basis": self.basis,
             "completed": completed,
             "exhausted_roots": (self._root_searches if completed is self._completed else {}),
+            "refused_contacts": (self._contact_refusals if completed is self._completed else {}),
             "progress": {
                 "event": self._event,
                 "updated_at": self._timestamp(),
@@ -297,4 +336,5 @@ class ShoreProgress:
         self._completed = completed
         self._completed_hash = self._prefix_hash()
         self._root_searches.clear()
+        self._contact_refusals.clear()
         self._line("completed")

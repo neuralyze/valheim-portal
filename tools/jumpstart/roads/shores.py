@@ -776,6 +776,13 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                                    roots, rejected, notes)
     else:
         ordered = enumerate(roots, 1)
+    if surface is None and graph_factory is None and resume_scope == "ordinary-shore":
+        from functools import partial
+        from shore_road_preview import NativeShorePreview
+        checkpoint_contact = getattr(progress, "preview_contact", None)
+        if (checkpoint_contact is not None and type(native_preview) is NativeShorePreview
+                and native_preview._native_writer):
+            native_preview = partial(checkpoint_contact, native_preview)
     for root_index, (root, reached) in ordered:
         if not reached:
             rejected["road"] += 1

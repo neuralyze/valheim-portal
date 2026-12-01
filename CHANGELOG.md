@@ -57,8 +57,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Nearby ferry searches reuse measured clearance tiles across crop offsets.
   Each crop keeps its own boundary, sampling phase, and swept-hull checks.
 - Shore and ferry searches using verified immutable writer maps can resume
-  after fully exhausted shoreline roots. Interrupted roots are searched
-  again, and every selected site still needs fresh physical checks.
+  after fully exhausted shoreline roots. An interrupted ordinary root is
+  searched again, reusing only returned refusals for the exact native road
+  contacts. Interrupted contacts and positive previews are evaluated again.
 - A missing ferry voyage measurement stops the search without recording the
   candidate as rejected. Measured hull and route refusals still try alternatives.
 - Ferry routing retries blocked berth approaches with measured heading-aware
