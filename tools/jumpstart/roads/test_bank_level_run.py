@@ -68,5 +68,72 @@ class BankLevelRunTests(unittest.TestCase):
         self.assertEqual(result['required_y'], 40.)
 
 
+class DeclaredWetCrossingTests(unittest.TestCase):
+    @staticmethod
+    def fixture():
+        import geography
+        import route
+        import worldseed
+
+        datum = route.WATER_LEVEL + route.DECK_CLEARANCE_M
+        n = 385
+        z = np.arange(n)[:, None] - n // 2
+        heights = np.broadcast_to(np.where((z > 0) & (z < 24), 28., datum),
+                                  (n, n)).astype(np.float32)
+        biomes = np.ones(heights.shape, dtype=np.uint8)
+        water_field = geography.crossings_survey().W.Field
+        near, far = (water_field(role, 0., 0., n / 2, 1., n, heights, biomes)
+                     for role in (worldseed.TRUNK_PRIMARY, worldseed.TRUNK_SECONDARY))
+        field = F.Field(near.id, 0., 0., n / 2, 1., n, heights, biomes)
+
+        class OneHandoff(P.PhysicalFields):
+            def _route_paths(self, graph, bank, stats):
+                # One declared handoff per side. Leave profiling, stamps,
+                # rim checks and deck geometry to their real judges.
+                x, z = bank["xz"]
+                direction = -1 if z < 12. else 1
+                nodes = [[x, z + direction * i] for i in range(0, 41, 2)]
+                yield {"nodes": nodes, "goal_xz": nodes[-1]}
+
+        physical = OneHandoff({field.id: field}, {"constructed": True}, keepout_discs=[])
+        physical.approach_graphs = (None, None)
+        return near, far, physical, datum
+
+    def test_wet_crossing_and_road_share_the_verified_datum(self):
+        import geography
+        from road_requirements import measure_ground_grade
+        import route
+        import spec
+
+        near, far, physical, datum = self.fixture()
+        crossing = geography.CROSSING_PLAN[0]
+        reach = lambda x, z: x == 0.
+        nodes, absent = geography.crossing_nodes(
+            near, far, {}, plan=(crossing,), reach_near=reach, reach_far=reach,
+            physical=physical, roots=((0., -60.), (0., 84.)), workers=1)
+        self.assertFalse(absent, [row["reason"] for row in absent])
+        for side in ("near", "far"):
+            self.assertEqual(nodes[crossing[side]]["level_y"], datum)
+        published = spec._declared_crossing(crossing["id"], crossing["near"],
+            crossing["far"], [], "", nodes)
+        self.assertEqual(published["bank_a"]["road_deck_y"], datum)
+        self.assertEqual(published["bank_b"]["road_deck_y"], datum)
+        proof = nodes[crossing["near"]]["measured"]["physical"]
+        self.assertTrue(proof["approach"]["ok"])
+        for approach in proof["planned_approaches"]:
+            self.assertLessEqual(measure_ground_grade(approach), route.GRADE["trunk"])
+
+    def test_candidate_does_not_compile_a_relaxed_trunk_approach(self):
+        _, _, physical, _ = self.fixture()
+        # This flat dry shelf reaches the old low beach datum only at a
+        # relaxed 25%. The old approach planner marked that stamp clear.
+        near, far = {"xz": [0., -4.]}, {"xz": [0., 28.]}
+        nodes = [[0., -4. - i] for i in range(0, 41, 2)]
+        result = physical._compile_side({"id": "trunk"}, near, far, 30.6,
+            {"nodes": nodes, "goal_xz": nodes[-1]}, 0)
+        self.assertFalse(result["ok"], result.get("segment", {}).get("grade_limit"))
+        self.assertEqual(result["stage"], "approach_profile")
+
+
 if __name__ == '__main__':
     unittest.main()

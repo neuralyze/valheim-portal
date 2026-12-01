@@ -748,18 +748,18 @@ class PhysicalFields:
         # within the SAME cut/fill/freeboard bounds; the real stamp/rim/walk
         # checks below must prove its join. Pinning it to native ground was an
         # extra, non-production constraint (and made low shores spuriously empty).
-        fitted = route.fit_ladder(natural,arc,lo,hi,bridge,
-            sorted(set([*route.GRADE.values(),route.GRADE_CEILING])),
+        design_grade = route.GRADE["trunk"]
+        fitted = route.fit_ladder(natural,arc,lo,hi,bridge,[design_grade],
             pts=points,width_m=width,grade=ribbon.BATTER_GRADE,
             batter_m=ribbon.BATTER_MAX_M,lattice_m=1.0)
         if not fitted["terrain_feasible"] or fitted["joined"]["verdict"] == "REFUSED":
             return dict(ok=False,stage="approach_profile",
-                why=["canonical fit_ladder has no legal approach"],
+                why=[f"no canonical approach at the authored {design_grade:.0%} trunk grade"],
                 infeasible_spans=fitted["fit"]["infeasible_spans"])
-        seg = dict(id=f"geography-{crossing['id']}-bank-{side}",
+        seg = dict(id=f"geography-{crossing['id']}-bank-{side}",cls="trunk",
             nodes=points.tolist(),profile_y=fitted["y"].tolist(),
             is_bridge=bridge.tolist(),width_m=width,length_m=float(arc[-1]),
-            grade_limit=fitted["rung"])
+            grade_limit=fitted["rung"],grade_limit_design=design_grade)
         zones = sorted(set(ribbon.segment_zones(seg["nodes"],seg["is_bridge"],width)))
         patches = self.patches(zones)
         pads = ribbon.PadKeepOut([],[])
@@ -956,11 +956,12 @@ def constructed_routed_approach_cases():
     from geography import RoadGraph
     n = 513
     zz, xx = np.mgrid[-256:257, -256:257].astype(float)
-    natural = np.minimum(31.0, 30.6+0.04*np.minimum(np.abs(zz), np.abs(zz-20.0)))
+    datum = fieldmod.WATER_LEVEL + route.DECK_CLEARANCE_M
+    natural = np.full_like(zz, datum)
     natural[(zz > 0.0) & (zz < 20.0)] = 28.0
     natural[(np.abs(xx) <= 12.0) & (zz <= -28.0) & (zz >= -56.0)] = 28.0
-    near_bank = {"xz": [0.0, -2.0], "ground_y": 30.68}
-    far_bank = {"xz": [0.0, 22.0], "ground_y": 30.68}
+    near_bank = {"xz": [0.0, -2.0], "ground_y": datum}
+    far_bank = {"xz": [0.0, 22.0], "ground_y": datum}
     rows = []
     for name, cliff, expected in (("bend_required_survives", False, True),
                                    ("whole_graph_cliff_refuses", True, False)):
@@ -977,11 +978,11 @@ def constructed_routed_approach_cases():
             keepout_discs=())
         near_report, far_report = {}, {}
         near = physical.routed_approach(
-            graph, near_bank, (0.0, -80.0), 30.6, report=near_report)
+            graph, near_bank, (0.0, -80.0), datum, report=near_report)
         far = physical.routed_approach(
-            graph, far_bank, (0.0, 84.0), 30.6, report=far_report)
+            graph, far_bank, (0.0, 84.0), datum, report=far_report)
         proof = (physical._candidate_on_paths(
-            {"id": name}, near_bank, far_bank, 30.6, near, far)
+            {"id": name}, near_bank, far_bank, datum, near, far)
             if near is not None and far is not None else
             {"ok": False, "stage": "canonical_router",
              "why": ["the actual graph search found no dry route"]})

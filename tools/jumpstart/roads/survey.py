@@ -43,8 +43,21 @@ FREEBOARD_M = 0.5
 INLAND_M = 25.0
 
 
+def component_at_root(fld, labels, root) -> int:
+    """Select the measured component containing a root, never a nearby island."""
+    x, z = root
+    j = int(round((x - fld.x0) / fld.step))
+    i = int(round((z - fld.z0) / fld.step))
+    if not (0 <= i < labels.shape[0] and 0 <= j < labels.shape[1]):
+        raise ValueError(f"root {root!r} lies outside measured field {fld.id!r}")
+    component = int(labels[i, j])
+    if not component:
+        raise ValueError(f"root {root!r} is not on measured land in {fld.id!r}")
+    return component
+
+
 def survey_patch(fld, probes: dict[str, tuple[float, float]],
-                 inland_m: float = INLAND_M) -> dict:
+                 inland_m: float = INLAND_M, *, root=None) -> dict:
     land = fld.h > WATER_LEVEL + FREEBOARD_M
     lab, n = ndimage.label(land, structure=np.ones((3, 3)))
     sizes = ndimage.sum(land, lab, range(1, n + 1))
@@ -78,7 +91,8 @@ def survey_patch(fld, probes: dict[str, tuple[float, float]],
         }
 
     comps = []
-    order = np.argsort(sizes)[::-1][:6]
+    order = (np.argsort(sizes)[::-1][:6] if root is None else
+             [component_at_root(fld, lab, root) - 1])
     for k in order:
         cid = int(k) + 1
         m = lab == cid

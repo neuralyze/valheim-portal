@@ -242,9 +242,8 @@ LOCATION_PLAN: tuple[dict, ...] = (
 # they are still two distinct structures rather than one measured twice.
 CROSSING_MIN_SEPARATION_M = 4.0 * NODE_SNAP_M
 
-# The deck datum every bank levels to.  AUTHORED (see `spec.DECK_DATUM_Y`): a
-# design decision that every deck in the world sits at one height, not a
-# measurement of any particular bank.
+# Default sea-dock datum. A generated wet trunk span uses the road/deck
+# clearance contract instead, then shares that verified height with both banks.
 DECK_DATUM_Y = 30.6
 
 
@@ -1080,6 +1079,9 @@ def crossing_nodes(near_fld, far_fld, anchors: dict[str, tuple[float, float]],
     terminus this module already refuses for an empty sector.
     """
     import numpy as np
+    from route import DECK_CLEARANCE_M
+
+    deck_y = fieldmod.WATER_LEVEL + DECK_CLEARANCE_M
     seed_varying = set() if seed_varying is None else seed_varying
 
     cs = crossings_survey()
@@ -1208,7 +1210,7 @@ def crossing_nodes(near_fld, far_fld, anchors: dict[str, tuple[float, float]],
                 print(f"crossing {c['id']}: ranked pair {rank}/{len(ordered)}, "
                       f"walked banks {pair}", file=sys.stderr, flush=True)
                 yield dict(rank=rank, k=k, nxz=nxz, fxz=fxz, pair=pair,
-                    near_bank=near_bank, far_bank=far_bank, datum=DECK_DATUM_Y,
+                    near_bank=near_bank, far_bank=far_bank, datum=deck_y,
                     started=monotonic())
 
         try:
@@ -1229,7 +1231,7 @@ def crossing_nodes(near_fld, far_fld, anchors: dict[str, tuple[float, float]],
                         target.append({"banks":list(request["pair"]), **proof})
                         continue
                     selected = (request["k"], request["nxz"], request["fxz"],
-                                request["near_bank"], request["far_bank"], proof)
+                                request["near_bank"], request["far_bank"], request["datum"], proof)
                     break
         except CoverageError as error:
             raise SystemExit(f"REFUSING crossing field coverage: {error}. "
@@ -1262,7 +1264,7 @@ def crossing_nodes(near_fld, far_fld, anchors: dict[str, tuple[float, float]],
                             "near": c["near"], "far": c["far"],
                             "crossing": c["id"], "status": "unserved"}))
             continue
-        k, nxz, fxz, near_bank, far_bank, proof = selected
+        k, nxz, fxz, near_bank, far_bank, selected_datum, proof = selected
         chosen.append((c["id"], tuple(near_bank["xz"]), tuple(far_bank["xz"])))
         bx = far_bank["xz"][0] - near_bank["xz"][0]
         bz = far_bank["xz"][1] - near_bank["xz"][1]
@@ -1309,7 +1311,7 @@ def crossing_nodes(near_fld, far_fld, anchors: dict[str, tuple[float, float]],
             out[nid] = {
                 "id": nid, "island": island_of_window(fld_.id), "patch": fld_.id,
                 "kind": "abutment", "crossing": c["id"], "side": side,
-                "level_y": DECK_DATUM_Y,
+                "level_y": selected_datum,
                 "provenance": f"MEASURED, crossings/survey.py distance transform "
                               f"between the two trunk landmasses, rule "
                               f"{c['rule']}, snapped to {NODE_SNAP_M:g} m",

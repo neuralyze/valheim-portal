@@ -706,9 +706,9 @@ def _declared_crossing(cid: str, a: str, b: str, joins: list, why: str,
         m = na.get("measured") or {}
         bearing = float(m["bearing_deg"])
         rec["bank_a"].update(xz=list(na["xz"]), ground_y=na["ground_y"],
-                             road_deck_y=DECK_DATUM_Y, bearing_deg=bearing)
+                             road_deck_y=na["level_y"], bearing_deg=bearing)
         rec["bank_b"].update(xz=list(nb["xz"]), ground_y=nb["ground_y"],
-                             road_deck_y=DECK_DATUM_Y,
+                             road_deck_y=nb["level_y"],
                              bearing_deg=round((bearing + 180.0) % 360.0, 2))
         rec["span_m"] = float(m["span_m"])
         rec["gap_min_y"] = m["gap_min_y"]

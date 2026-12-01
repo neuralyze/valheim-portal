@@ -126,6 +126,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dock, ferry clearance and spawn plan all use the measured landing datum.
 - Waterfront reload remeasures the stored road profile against the authored
   class, so older overgrade publications must be regenerated before use.
+- Generated trunk crossings use the wet-clearance datum for both road banks
+  and the deck. Their approach proof rejects slopes over the trunk design
+  limit, and rooted surveys keep each nominated landmass distinct.
 - Settlement pad writes refuse new unsafe exterior steps or unread rim
   samples before emission. The check uses generated ground plus the actual
   predecessor compiler state and tests heights at compiler precision.
