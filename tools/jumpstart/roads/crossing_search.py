@@ -7,6 +7,8 @@ import math
 
 from array import array
 from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from types import MappingProxyType
 
 import route as _route
@@ -18,6 +20,7 @@ _NATIVE_SEARCH = _route.Corridor.search
 _NATIVE_SEARCH_IMPL = _route.Corridor._search
 _NATIVE_ASTAR = _route.Corridor._astar
 _NATIVE_BLOCKED = _route.Corridor.blocked
+_NATIVE_CELL_WORLD = _route.Corridor.cell_world
 _NATIVE_CODES = (_NATIVE_STEP.__code__, _NATIVE_BLOCKED.__code__)
 _EDGE_ARRAYS = ("water", "water_forbidden", "S", "rough", "soft", "Bi", "fillable",
                 "guidance")
@@ -364,6 +367,95 @@ class ApproachTree:
         while path[-1] != self.start:
             path.append(self.parent[path[-1]])
         return [corr.cell_world(*divmod(node, m)) for node in reversed(path)]
+
+
+_DRY_CACHE_BYTES = 128 * 1024 * 1024
+_DRY_CACHE_ENTRIES = 32
+_DRY_STABLE_ARRAYS = tuple(name for name in _EDGE_ARRAYS if name != "guidance")
+
+
+class _DryApproachAnswers:
+    """Completed dry paths for one shore contact; no resumable tree state."""
+
+    def __init__(self):
+        self.static = None
+        self.answers = OrderedDict()
+        self.dynamic_bytes = 0
+
+    def path(self, corr, start, goal):
+        import numpy as np
+
+        policy = _edge_policy()
+        if (policy is None or type(corr) is not _NATIVE_CORRIDOR
+                or corr.forbid_all_water is not True
+                or _route.Corridor.cell_world is not _NATIVE_CELL_WORLD
+                or any(name in vars(corr) for name in ("_step_cost", "blocked", "cell_world"))):
+            return ApproachTree(corr, start).path_to(goal)
+        scalars = tuple(getattr(corr, name) for name in _EDGE_VALUES)
+        penalties = corr.biome_penalty
+        if (any(type(value) not in (int, float, bool) for value in scalars)
+                or type(penalties) not in (dict, MappingProxyType)
+                or any(type(key) is not str or type(value) not in (int, float)
+                       for key, value in penalties.items())):
+            return ApproachTree(corr, start).path_to(goal)
+
+        stable = tuple(getattr(corr, name) for name in _DRY_STABLE_ARRAYS)
+        changing = (corr.guidance, corr.forbid)
+        arrays = (*stable, *changing)
+        if any(a is not None and (type(a) is not np.ndarray
+               or a.shape != (corr.m, corr.m) or a.dtype.kind not in "bifu") for a in arrays):
+            return ApproachTree(corr, start).path_to(goal)
+        static_bytes = sum(a.nbytes for a in stable if a is not None)
+        dynamic_bytes = sum(a.nbytes for a in changing if a is not None)
+        if static_bytes + dynamic_bytes > _DRY_CACHE_BYTES:
+            return ApproachTree(corr, start).path_to(goal)
+
+        def pack(a):
+            return None if a is None else (a.dtype.str, a.tobytes(order="C"))
+
+        # Own the exact inputs. Identity of a borrowed ndarray cannot prove
+        # equality after a caller mutates the mask, terrain or guidance.
+        static = scalars, policy, tuple(sorted(penalties.items())), tuple(map(pack, stable))
+        if static != self.static:
+            self.static = static
+            self.answers.clear()
+            self.dynamic_bytes = 0
+        key = start, goal, tuple(map(pack, changing))
+        entry = self.answers.pop(key, None)
+        if entry is not None:
+            self.answers[key] = entry
+            answer, _ = entry
+            return None if answer is None else list(answer)
+
+        # Never retain an interrupted search or any higher-level physical
+        # refusal. Footprint, water feedback and writer guards run again.
+        answer = ApproachTree(corr, start).path_to(goal)
+        while self.answers and (len(self.answers) >= _DRY_CACHE_ENTRIES
+                or static_bytes + self.dynamic_bytes + dynamic_bytes > _DRY_CACHE_BYTES):
+            _, (_, evicted_bytes) = self.answers.popitem(last=False)
+            self.dynamic_bytes -= evicted_bytes
+        self.answers[key] = (None if answer is None else tuple(answer), dynamic_bytes)
+        self.dynamic_bytes += dynamic_bytes
+        return answer
+
+
+_dry_approach_answers = ContextVar("_dry_approach_answers", default=None)
+
+
+@contextmanager
+def reuse_dry_approach_paths():
+    token = _dry_approach_answers.set(_DryApproachAnswers())
+    try:
+        yield
+    finally:
+        _dry_approach_answers.reset(token)
+
+
+def fresh_dry_approach_path(corr, start, goal):
+    answers = _dry_approach_answers.get()
+    if answers is None:
+        return ApproachTree(corr, start).path_to(goal)
+    return answers.path(corr, start, goal)
 
 
 class SeatingRefusals:

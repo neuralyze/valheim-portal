@@ -7,6 +7,7 @@ world ledger nor guesses the pad's eventual applied height.
 from __future__ import annotations
 
 import copy
+from contextlib import nullcontext
 import importlib.util
 import math
 from pathlib import Path
@@ -17,6 +18,7 @@ import numpy as np
 
 from crossing_contract import BANK_LEVEL_M, transverse_window
 from crossing_physical import CoverageError
+from crossing_search import reuse_dry_approach_paths
 from arrival_geometry import fixed_landing_rejection
 from native_profile_cache import NativeProfileFits
 from shore_sampling import MissingGeneratedCoverage
@@ -150,11 +152,12 @@ class NativeShorePreview:
         old_path = sys.path[:]
         self.last_source_refusal = None
         try:
-            return self._evaluate(
-                graph=graph, surf=surf, source_id=source_id,
-                source_node=source_node, terminal_id=terminal_id,
-                root=root, bearing=bearing, width_m=width_m, level_y=level_y,
-                source_approach=source_approach)
+            with (reuse_dry_approach_paths() if self._native_writer else nullcontext()):
+                return self._evaluate(
+                    graph=graph, surf=surf, source_id=source_id,
+                    source_node=source_node, terminal_id=terminal_id,
+                    root=root, bearing=bearing, width_m=width_m, level_y=level_y,
+                    source_approach=source_approach)
         finally:
             sys.path[:] = old_path
 

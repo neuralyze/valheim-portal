@@ -178,14 +178,13 @@ class PhysicalFields:
         import copy
         import ribbon
         from types import SimpleNamespace
-        from crossing_search import approach_tree, dry_mask_disconnects
+        from crossing_search import approach_tree, dry_mask_disconnects, fresh_dry_approach_path
 
         corr = copy.copy(graph.corr if _base is None else _base)
         if _base is None:
             corr.forbid = ~graph.ok
         corr.forbid_all_water = True
         base_forbid = corr.forbid
-        trees = {} if _trees is None else _trees
         actual = tuple(map(float, bank["xz"]))
         prefix = ([tuple(map(float, point)) for point in fixed_prefix]
                   if fixed_prefix is not None else None)
@@ -216,9 +215,12 @@ class PhysicalFields:
                 return refuse("the fixed inland handoff is forbidden by the canonical water mask")
             if rounds and _trees is None and dry_mask_disconnects(corr, start, goal_cell):
                 return refuse("canonical A* exhausted the allowed graph")
-            tree = approach_tree(trees, corr, start,
-                                 base=corr.forbid is base_forbid)
-            raw = tree.path_to(goal_cell)
+            if _trees is None:
+                raw = fresh_dry_approach_path(corr, start, goal_cell)
+            else:
+                tree = approach_tree(_trees, corr, start,
+                                     base=corr.forbid is base_forbid)
+                raw = tree.path_to(goal_cell)
             if raw is None:
                 return refuse("canonical A* exhausted the allowed graph")
             if prefix is None:

@@ -16,7 +16,8 @@ import route
 from crossing_graph_snapshot import native_routing_signature, routing_snapshot
 from crossing_graph_snapshot_cases import _native
 from crossing_route_catalog_cases import _same_routes
-from crossing_search import EdgeCosts, TerminalSearch, approach_tree, empty_bank_key
+from crossing_search import (EdgeCosts, TerminalSearch, approach_tree, empty_bank_key,
+                             fresh_dry_approach_path, reuse_dry_approach_paths)
 
 
 def corridor(height=40.0, *, guidance=None):
@@ -138,6 +139,31 @@ class RouteGuidanceTests(unittest.TestCase):
         corr.forbid = None
         corr.S[4, 3] = 100.0
         self.assertIsNone(corr._step_cost((4, 2), (4, 3), corr.cell_m))
+
+    def test_dry_approach_reuse_respects_mutated_path_mask_and_guide(self):
+        corr = corridor()
+        corr.forbid_all_water = True
+        corr.forbid = np.zeros((corr.m, corr.m), dtype=bool)
+        corr.guidance = np.zeros((corr.m, corr.m))
+        start, goal = (4, 1), (4, 7)
+        with reuse_dry_approach_paths():
+            direct = fresh_dry_approach_path(corr, start, goal)
+            self.assertTrue(all(corr.cell_of(*point)[0] == 4 for point in direct))
+            changed_by_caller = fresh_dry_approach_path(corr, start, goal)
+            changed_by_caller.pop()
+            self.assertEqual(fresh_dry_approach_path(corr, start, goal), direct)
+
+            corr.guidance[4, 3:6] = 100.
+            guided = fresh_dry_approach_path(corr, start, goal)
+            self.assertNotEqual(guided, direct)
+            self.assertFalse(any(corr.guidance[corr.cell_of(*point)] for point in guided))
+            corr.forbid[:, 4] = True
+            self.assertIsNone(fresh_dry_approach_path(corr, start, goal))
+            corr.forbid[3, 4] = False
+            opened = fresh_dry_approach_path(corr, start, goal)
+            self.assertIn(corr.cell_world(3, 4), opened)
+            corr.S[3, 4] += 100.
+            self.assertIsNone(fresh_dry_approach_path(corr, start, goal))
 
     def test_edge_owner_isolates_source_and_replacement_uses_fresh_native_trees(self):
         corr = corridor()
