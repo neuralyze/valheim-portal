@@ -61,6 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the paired ferry still needs a fresh physical acceptance.
 - A missing ferry voyage measurement stops the search without recording the
   candidate as rejected. Measured hull and route refusals still try alternatives.
+- Ferry routing retries blocked berth approaches with measured heading-aware
+  connectors. The complete voyage must still pass the original swept-hull check.
 - Dry waterfront routing batches measured terrain probes, retaining the
   half-cell coverage margin, exact center heights, and first unread refusal.
 - Exhausted road-contact searches pass the first ranked recoverable refusal

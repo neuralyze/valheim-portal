@@ -468,6 +468,10 @@ def _route_stations(points, start_yaw, end_yaw):
 class PassageRefusal(SystemExit):
     """Measured hull clearance rejects this particular route."""
 
+    def __init__(self, message, *, position):
+        super().__init__(message)
+        self.position = tuple(position)
+
 
 def measure_passage(pair, terminals, fields, *, surface=None):
     """Measure ONE declared pair with the same full-hull predicate as writing."""
@@ -508,7 +512,7 @@ def measure_passage(pair, terminals, fields, *, surface=None):
         if not _hull_usable(depths, vessel):
             measured = None if depths is None else depths[0]
             connected = False if depths is None else depths[2]
-            raise PassageRefusal(f"{pair['id']}: blocked full-hull passage at {xz}, heading {yaw:.2f}; min depth {measured}, connected={connected}, needs {WF.VESSELS[vessel]['draught_m'] + WF.KEEL_CLEARANCE_M + WF.BERTH_MARGIN_FLOOR_M:.3f}m")
+            raise PassageRefusal(f"{pair['id']}: blocked full-hull passage at {xz}, heading {yaw:.2f}; min depth {measured}, connected={connected}, needs {WF.VESSELS[vessel]['draught_m'] + WF.KEEL_CLEARANCE_M + WF.BERTH_MARGIN_FLOOR_M:.3f}m", position=xz)
         minimum = min(minimum, depths[0])
     spec = WF.VESSELS[vessel]
     hull = WF.measured_hulls(surface)[vessel]
@@ -521,7 +525,7 @@ def measure_passage(pair, terminals, fields, *, surface=None):
         if not math.isfinite(y) or H.WATER_LEVEL-y < required:
             raise PassageRefusal(
                 f"{pair['id']}: blocked swept hull at {(x, z)}; "
-                f"depth {H.WATER_LEVEL-y}, needs {required:.3f}m")
+                f"depth {H.WATER_LEVEL-y}, needs {required:.3f}m", position=(x, z))
         minimum = min(minimum, H.WATER_LEVEL-y)
     return dict(id=pair["id"], a=pair["a"], b=pair["b"], vessel=vessel,
                 min_depth_m=minimum, required_depth_m=required,
