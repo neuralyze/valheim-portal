@@ -800,12 +800,13 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
         # resumption does not replay a physically rejected road proposal.
         native_preview = checked_preview
 
-        # The site is not published yet. Give an ordinary dry approach a
-        # level entrance without moving an existing source bank or pad.
+        # Only the prospective dock datum varies. The native constructor
+        # still holds any already owned source bank or pad handoff.
         floor = W.WATER_LEVEL + route.ROAD_FREEBOARD_M
-        if (node.get("level_y") is None and not node.get("crossing")
-                and not node.get("source_footprint") and floor > DECK_Y):
-            levels = (floor, DECK_Y)
+        if floor > DECK_Y:
+            owned_source = (node.get("level_y") is not None or node.get("crossing")
+                            or node.get("source_footprint"))
+            levels = (DECK_Y, floor) if owned_source else (floor, DECK_Y)
     road_cache = {}
     from shore_rays import ShoreRays
     roots = zip(candidates, reachable)

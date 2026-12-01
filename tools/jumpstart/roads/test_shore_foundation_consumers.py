@@ -201,6 +201,17 @@ class ShoreFoundationConsumerTests(unittest.TestCase):
         self.assertEqual(selected["root"], list(root))
         with self.assertRaisesRegex(S.ShoreSearchRefusal, r"emitted ground grade .* > 12%"):
             solve(S.DECK_Y, source_datum=floor)
+        # The 31 m coast refuses the old 30.6 m dock at its measured
+        # first step. A higher, already owned source is not a reason to
+        # rule out the same legal 31 m dock at the other end.
+        owned_y = floor + .125
+        selected = solve(floor, source_datum=owned_y)
+        record = selected["road_preview"]["native_approach"]
+        self.assertEqual(record["profile_y"][0], owned_y)
+        self.assertIsNone(ground_grade_refusal(measure_ground_grade(record), "spur"))
+        self.assertEqual(S.road_nodes([selected])[TERMINAL_ID]["level_y"], floor)
+        self.assertTrue(selected["structural"]["ok"])
+        self.assertTrue(selected["boat_clearance"]["ok"])
 
     def test_load_refuses_an_old_overgrade_waterfront_publication(self):
         # The old native Temple preview's 25% track was marked accepted

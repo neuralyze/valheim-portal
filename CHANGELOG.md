@@ -131,6 +131,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   endcap at the dock handoff instead of extending it into the water.
 - Waterfront reload remeasures the stored road profile against the authored
   class, so older overgrade publications must be regenerated before use.
+- New docks can use a measured dry landing even when their road starts at an
+  owned bank or pad. The existing source height and footprint stay fixed.
 - Generated trunk crossings use the wet-clearance datum for both road banks
   and the deck. Their approach proof rejects slopes over the trunk design
   limit, and rooted surveys keep each nominated landmass distinct.
