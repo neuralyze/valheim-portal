@@ -153,6 +153,45 @@ class ResumeIntegrationTests(unittest.TestCase):
             self.assertTrue(result['structural']['ok'])
             self.assertGreaterEqual(attempts, 2)
 
+        class Interrupted(BaseException):
+            pass
+
+        class Boundary(ShoreProgress):
+            def __call__(self, event):
+                super().__call__(event)
+                if event.get("root_index") == 2 and event.get("phase") == "search":
+                    self({"phase": "failed"})
+                    raise Interrupted
+
+        # The first root exhausts its rays before reaching water. The second
+        # is the real supported site selected above, interrupted before work.
+        accepted = tuple(result["root"])
+        roots = [(accepted[0], -120.), accepted]
+        basis = {"requirement_ids": [requirement["id"]],
+                 "immutable_writer_patches_sha256": "a" * 64}
+        with (tempfile.TemporaryDirectory() as temporary,
+              contextlib.redirect_stdout(io.StringIO()),
+              patch.object(S, "_shore_candidates", return_value=(roots, None))):
+            checkpoint = Path(temporary) / "roots.json"
+            args = dict(graph_factory=graph, resume_scope=["fixed-measured-test"])
+            def first_run(site):
+                self.assertEqual(tuple(site["root"]), roots[0])
+                return False
+            with self.assertRaises(Interrupted):
+                S.solve_site(requirement, nodes, fields, **args, accept=first_run,
+                             progress=Boundary(checkpoint, basis))
+
+            seen = []
+            def accept_second(site):
+                seen.append(tuple(site["root"]))
+                return seen[-1] == roots[1]
+            result = S.solve_site(requirement, nodes, fields, **args,
+                                  accept=accept_second,
+                                  progress=ShoreProgress(checkpoint, basis))
+            self.assertEqual(seen, [roots[1]])
+            self.assertTrue(result["structural"]["ok"])
+            self.assertEqual(ShoreProgress(checkpoint, basis).load_completed(), {})
+
 
 if __name__ == '__main__':
     unittest.main()

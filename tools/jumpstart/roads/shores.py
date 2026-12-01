@@ -667,7 +667,8 @@ def _profile_road_preview(surf, sampler, routed, width_m, level_y, level, eviden
 
 def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                component=None, anchor_override=None, accept=None, complete=None,
-               progress=None, native_preview=None, pad_keepouts=None):
+               progress=None, native_preview=None, pad_keepouts=None,
+               resume_scope=None, search_notes=None):
     """Search ALL measured same-component shoreline samples, not a pinned seed."""
     if native_preview is None:
         from shore_road_preview import NativeShorePreview
@@ -681,7 +682,8 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                     graph_factory=graph_factory, surface=surface, component=component,
                     anchor_override=anchor_override, accept=accept, complete=complete,
                     progress=progress, native_preview=native_preview,
-                    pad_keepouts=pad_keepouts)
+                    pad_keepouts=pad_keepouts, resume_scope=resume_scope,
+                    search_notes=search_notes)
             except SystemExit as exc:
                 failures.append(dict(vessel=vessel, reason=str(exc)))
         raise SystemExit(f"REFUSING {requirement['id']}: every measured large Odin vessel/shore alternative failed: {failures}")
@@ -757,13 +759,19 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
     vessel = requirement.get("vessel", VESSEL)
     need = WF.VESSELS[vessel]["draught_m"] + WF.KEEL_CLEARANCE_M + WF.BERTH_MARGIN_FLOOR_M
     bed = A.Bed.applied(lambda x, z: surf.at(x, z)[0], "seed-scoped measured generated Heightmap")
-    rejected = {"road": 0, "approach": 0, "water": 0, "hull": 0, "support": 0}
-    last_foundation_refusal = None
-    last_boat_refusal = None
+    rejected = {"road": 0, "approach": 0, "water": 0, "hull": 0, "support": 0,
+                "aim_evaluations": 0}
+    notes = {} if search_notes is None else search_notes
     road_cache = {}
-    aim_evaluations = 0
     from shore_rays import ShoreRays
-    for root_index, (root, reached) in enumerate(zip(candidates, reachable), 1):
+    roots = zip(candidates, reachable)
+    checkpoint_roots = getattr(progress, "search_roots", None)
+    if resume_scope is not None and checkpoint_roots is not None and surface is None:
+        ordered = checkpoint_roots([resume_scope, requirement, node, anchor, fld.id],
+                                   roots, rejected, notes)
+    else:
+        ordered = enumerate(roots, 1)
+    for root_index, (root, reached) in ordered:
         if not reached:
             rejected["road"] += 1
             continue
@@ -790,13 +798,13 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                         continue
                     score = sum(wet) / len(wet) * 10 + min(W.WATER_LEVEL - hs[-1], 8)
                     aims.append((-score, bearing))
-            aim_evaluations += 72
+            rejected["aim_evaluations"] += 72
             if progress is not None:
                 progress({"requirement_id": requirement["id"], "phase": "search",
                     "root_index": root_index, "root_total": len(candidates),
                     "root": list(root), "length": length, "bearing": None,
                     "elapsed_seconds": round(time.monotonic() - started, 1),
-                    "counters": dict(rejected, aim_evaluations=aim_evaluations)})
+                    "counters": rejected})
             for _, bearing in sorted(aims):
                 if progress is not None:
                     progress({"requirement_id": requirement["id"], "phase": "search",
@@ -804,7 +812,7 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                         "root": list(root), "length": length, "bearing": bearing,
                         "vessel": vessel,
                         "elapsed_seconds": round(time.monotonic() - started, 1),
-                        "counters": dict(rejected, aim_evaluations=aim_evaluations)})
+                        "counters": rejected})
                 landing_ok = None if landing_cache is None else landing_cache.get(bearing)
                 if landing_ok is None:
                     landing_ok = approach(surf, root, bearing, width)
@@ -849,7 +857,7 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                     pile_prefab, pieces, verdict = select_foundation(geometry, bed)
                 except FoundationRefusal as exc:
                     rejected["support"] += 1
-                    last_foundation_refusal = str(exc)
+                    notes["foundation"] = str(exc)
                     continue
                 candidate = dict(requirement, root=list(root), bearing=float(bearing),
                             length_m=float(length), inner_width_m=inner,
@@ -872,8 +880,7 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                                            hulls=WF.measured_hulls(surf))
                 if not clearance["ok"]:
                     rejected["hull"] += 1
-                    last_boat_refusal = dict(pile_prefab=pile_prefab,
-                                             boat_clearance=clearance)
+                    notes["boat"] = str(dict(pile_prefab=pile_prefab, boat_clearance=clearance))
                     continue
                 candidate["boat_clearance"] = clearance
                 candidate["road_preview"] = road_cache[key]
@@ -888,10 +895,10 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                     continue
                 return candidate
     raise SystemExit(f"REFUSING {requirement['id']}: all {len(candidates)} measured shore candidates fail production road/approach/water/hull/support criteria: {rejected}; required site remains unmet"
-                     + (f"\nLast foundation refusal: {last_foundation_refusal}"
-                        if last_foundation_refusal is not None else "")
-                     + (f"\nLast structure/hull refusal: {last_boat_refusal}"
-                        if last_boat_refusal is not None else ""))
+                     + (f"\nLast foundation refusal: {notes['foundation']}"
+                        if "foundation" in notes else "")
+                     + (f"\nLast structure/hull refusal: {notes['boat']}"
+                        if "boat" in notes else ""))
 
 
 def derive(nodes, fields, *, ferry_search, complete, progress=None,

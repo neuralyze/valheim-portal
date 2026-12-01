@@ -362,11 +362,14 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
                 search_center=list(probe))
             src_req = dict(source_req)
             selected = {}
-            last = []
+            source_notes = {}
+            source_scope = ["ferry-source", requirement, inland_anchor,
+                            [site["occupied_bounds"] for site in occupied]]
 
             def accept_source(source):
                 if not S.clears_sites(source, occupied):
                     return False
+                far_notes = {}
                 def accept_far(far):
                     if not S.clears_sites(far, [*occupied, source]):
                         return False
@@ -388,7 +391,7 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
                             proof = NT.measure_passage(pair, plans, fields,
                                                       surface=surface)
                         except (SystemExit, ValueError) as exc:
-                            last[:] = [str(exc)]
+                            far_notes["passage"] = str(exc)
                             continue
                         source["pair_requirement"] = dict(pair, status="measured", measurement=proof)
                         far["access_anchor"] = dict(node=far_id, xz=list(inland_anchor),
@@ -404,19 +407,25 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
                                  accept=accept_far, complete=complete,
                                  graph_factory=lambda _field, cls: far_graph,
                                  progress=progress, native_preview=native_preview,
-                                 pad_keepouts=pad_keepouts)
+                                 pad_keepouts=pad_keepouts,
+                                 resume_scope=[source_scope, source["root"], source["bearing"],
+                                               source["length_m"], source["occupied_bounds"]],
+                                 search_notes=far_notes)
                     return True
                 except SystemExit as exc:
-                    last[:] = [str(exc)]
+                    source_notes["passage"] = far_notes.get("passage", str(exc))
                     return False
             try:
                 S.solve_site(src_req, nodes, fields, accept=accept_source,
                              complete=complete, progress=progress,
-                             native_preview=native_preview, pad_keepouts=pad_keepouts)
+                             native_preview=native_preview, pad_keepouts=pad_keepouts,
+                             resume_scope=source_scope, search_notes=source_notes)
                 return [selected["source"], selected["far"]]
             except SystemExit as exc:
                 failures.append(dict(component=fine_label, fine_component=fine_label,
-                                     reason=str(exc), last_passage_refusal=last))
+                                     reason=str(exc),
+                                     last_passage_refusal=[source_notes["passage"]]
+                                     if "passage" in source_notes else []))
     raise SystemExit(f"REFUSING ferry-east-isle: every measured major-landmass/shore/boat/passage alternative failed: {failures}; paired transport requirement retained, not replaced by portal")
 
 

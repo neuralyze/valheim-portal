@@ -16,9 +16,9 @@ Integration (single writer only)::
 Call the event callback at existing search work boundaries, not per terrain sample.
 The first event, requirement transitions, and phase done/failed/final events flush
 immediately; other events produce a throttled heartbeat, including unchanged work.
-Completed requirements always commit immediately. Progress alone is NEVER resumed
-as accepted geometry. A missing, invalid, or different-basis checkpoint starts an
-empty prefix with an explicit stdout notice. No search cursor is resumed.
+Completed requirements always commit immediately. Progress telemetry alone is
+never resumed. An immutable writer may separately record consecutively exhausted
+roots, tied to its exact basis, accepted prefix, scope and ordered population.
 
 The caller owns the complete semantic basis and site validation: include source,
 manifest, fields, code, geometry, nodes, requirements and preset hashes. This is a
@@ -26,6 +26,7 @@ crash-recovery checkpoint, not an authentication mechanism for untrusted files.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -95,6 +96,11 @@ class ShoreProgress:
             raise ValueError("basis must contain unique ordered requirement_ids")
         self._ids = ids
         self._completed: list[dict[str, Any]] = []
+        self._completed_hash = self._prefix_hash()
+        measurement = self.basis.get("immutable_writer_patches_sha256")
+        self._resume_roots = (type(measurement) is str and len(measurement) == 64
+                              and all(c in "0123456789abcdef" for c in measurement))
+        self._root_searches: dict[str, dict[str, Any]] = {}
         self._event: dict[str, Any] = {}
         self._position: tuple[Any, ...] = (None,) * len(_POSITION_KEYS)
         self._counters: dict[str, int | float] = {}
@@ -139,6 +145,10 @@ class ShoreProgress:
             print(f"[shore] checkpoint ignored: {exc}", flush=True)
             return
         self._completed = entries
+        self._completed_hash = self._prefix_hash()
+        searches = document.get("exhausted_roots")
+        if self._resume_roots and type(searches) is dict:
+            self._root_searches = searches
         print(f"[shore] checkpoint resumed {len(entries)}/{len(self._ids)} requirements",
               flush=True)
 
@@ -147,11 +157,48 @@ class ShoreProgress:
         return {entry["id"]: json.loads(_json(entry["site"]))
                 for entry in self._completed}
 
+    def _prefix_hash(self) -> str:
+        return hashlib.sha256(_json(self._completed).encode()).hexdigest()
+
+    def search_roots(self, scope, roots, counters, details=None):
+        """Yield ordered roots, recording a negative only when iteration resumes."""
+        if not self._resume_roots:
+            yield from enumerate(roots, 1)
+            return
+        if details is None:
+            details = {}
+        # The mask is part of the ordered population, not merely its length.
+        roots = tuple((tuple(root), bool(reached)) for root, reached in roots)
+        # Semantic coordinates arrive as tuples; match the basis canonicalization.
+        scope_json = json.dumps([self._completed_hash, scope, roots], sort_keys=True,
+                                separators=(",", ":"), allow_nan=False)
+        key = hashlib.sha256(scope_json.encode()).hexdigest()
+        previous = self._root_searches.get(key)
+        skip = 0
+        if (type(previous) is dict and type(previous.get("through")) is int
+                and 0 < previous["through"] <= len(roots)
+                and type(previous.get("counters")) is dict
+                and set(previous["counters"]) == set(counters)
+                and all(type(n) is int and n >= 0 for n in previous["counters"].values())
+                and type(previous.get("details")) is dict):
+            skip = previous["through"]
+            counters.update(previous["counters"])
+            details.update(previous["details"])
+            print(f"[shore] resumed exhausted roots {skip}/{len(roots)} scope={key}",
+                  flush=True)
+        for index in range(skip, len(roots)):
+            yield index + 1, roots[index]
+            # A return, exception or interrupt in the consumer doesn't reach here.
+            self._root_searches[key] = {
+                "through": index + 1, "counters": counters.copy(), "details": details.copy()}
+
+
     def _persist(self, completed: list[dict[str, Any]], now: float) -> None:
         record = {
             "version": _VERSION,
             "basis": self.basis,
             "completed": completed,
+            "exhausted_roots": (self._root_searches if completed is self._completed else {}),
             "progress": {
                 "event": self._event,
                 "updated_at": self._timestamp(),
@@ -248,4 +295,6 @@ class ShoreProgress:
         now = time.monotonic()
         self._persist(completed, now)
         self._completed = completed
+        self._completed_hash = self._prefix_hash()
+        self._root_searches.clear()
         self._line("completed")

@@ -248,6 +248,46 @@ class ShoreProgressTests(unittest.TestCase):
         self.assertEqual(document["version"], 1)
         self.assertEqual(self.progress().load_completed(), {})
 
+    def test_resumes_after_exhausted_roots_not_after_interrupted_root(self):
+        self.basis["immutable_writer_patches_sha256"] = "a" * 64
+        roots = (((0, 1), True), ((1, 1), True), ((2, 1), False))
+        scope = ["source", "east-isle", [9, 7]]
+        progress = self.progress()
+        counters = {"road": 0}
+        search = iter(progress.search_roots(scope, roots, counters))
+        self.assertEqual(next(search), (1, roots[0]))
+        counters["road"] += 2
+        self.assertEqual(next(search), (2, roots[1]))
+        counters["road"] += 1  # This root is in progress, not exhausted.
+        progress({"requirement_id": "ferry", "root_index": 2, "phase": "failed"})
+        search.close()
+
+        same = self.progress()
+        resumed = {"road": 0}
+        self.assertEqual(list(same.search_roots(scope, roots, resumed)),
+                         [(2, roots[1]), (3, roots[2])])
+        self.assertEqual(resumed, {"road": 2})
+        self.assertEqual(same.load_completed(), {})
+
+        reordered = roots[1:] + roots[:1]
+        self.assertEqual(list(self.progress().search_roots(scope, reordered, {})),
+                         list(enumerate(reordered, 1)))
+        self.assertEqual(list(self.progress().search_roots(["other-pair"], roots, {})),
+                         list(enumerate(roots, 1)))
+
+        self.basis["immutable_writer_patches_sha256"] = "b" * 64
+        self.assertEqual(list(self.progress().search_roots(scope, roots, {})),
+                         list(enumerate(roots, 1)))
+
+    def test_live_writer_does_not_reuse_exhausted_roots(self):
+        roots = (((1, 1), True), ((2, 2), True))
+        progress = self.progress()
+        self.assertEqual(list(progress.search_roots(["source"], roots, {})),
+                         list(enumerate(roots, 1)))
+        progress({"phase": "failed"})
+        self.assertEqual(list(self.progress().search_roots(["source"], roots, {})),
+                         list(enumerate(roots, 1)))
+
 
 if __name__ == "__main__":
     unittest.main()

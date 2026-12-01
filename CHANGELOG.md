@@ -56,6 +56,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   endpoint pair. Each route still runs the full swept-hull check.
 - Nearby ferry searches reuse measured clearance tiles across crop offsets.
   Each crop keeps its own boundary, sampling phase, and swept-hull checks.
+- Ferry searches using verified immutable writer maps can resume after
+  fully exhausted shoreline roots. Interrupted roots are searched again,
+  and the paired ferry still needs a fresh physical acceptance.
 - Exhausted road-contact searches pass the first ranked recoverable refusal
   to route guidance instead of letting the last contact hide it. Contact order
   and physical acceptance checks are unchanged.
