@@ -103,6 +103,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Named road plans verify each part's emitted ground grade against the
   authored road class. A steeper fallback can no longer fulfill a trunk
   requirement, and a compliant alternate remains eligible.
+- Road toes account for planned pads that share stamped ground, settlement
+  and datum with the arrival pad, without pinning unrelated foundations.
 - Crossing lookup owns its spatial index pitch, so native coverage and
   interpolation work with the ordinary road-field reader.
 - Road clearance reports skip objects outside their own keep-out reach of

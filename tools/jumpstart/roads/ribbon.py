@@ -2611,6 +2611,47 @@ class PadKeepOut:
                 return float(info["pad_y"])
         return None
 
+    def arrival_foundation_ids(self, arrivals: set[str]) -> set[str]:
+        """Include the endpoint pad's connected, co-level planned foundation."""
+        if not arrivals:
+            return arrivals
+        unlaid = {row[0]: row[1:] for row in self.unlaid}
+        planned = {str(q["site_id"]): (q["settlement_id"], q["datum_y"])
+                   for q in self.routing_claims
+                   if q.get("role") == "site_pad" and q.get("planned") is True
+                   and q.get("settlement_id") and q.get("datum_y") is not None
+                   and str(q["site_id"]) in unlaid}
+        owners = {planned[site] for site in arrivals if site in planned}
+        if not owners:
+            return arrivals
+
+        def span(centre, half):
+            # Bracket the boundary, then ask the writer's own stamp
+            # predicate rather than rounding a nearly integral bound in.
+            reach = half + flattenmod.EDGE_EPS_M
+            first = math.floor((centre - reach) / tcdata.SCALE)
+            last = math.ceil((centre + reach) / tcdata.SCALE)
+            return (first + (not flattenmod.stamps(first * tcdata.SCALE - centre, half)),
+                    last - (not flattenmod.stamps(last * tcdata.SCALE - centre, half)))
+
+        bounds = {}
+        for site, owner in planned.items():
+            if owner in owners:
+                x, z, hw, hd = unlaid[site]
+                bounds[site] = (*span(x, hw), *span(z, hd))
+        connected = set(arrivals)
+        frontier = [site for site in arrivals if site in bounds]
+        while frontier:
+            site = frontier.pop()
+            ax0, ax1, az0, az1 = bounds[site]
+            for peer, (bx0, bx1, bz0, bz1) in bounds.items():
+                if (peer not in connected and planned[peer] == planned[site]
+                        and max(ax0, bx0) <= min(ax1, bx1)
+                        and max(az0, bz0) <= min(az1, bz1)):
+                    connected.add(peer)
+                    frontier.append(peer)
+        return connected
+
     def arrival_walks(self, seg: dict) -> list[dict]:
         """The acceptance gate's entire walk to each nearby destination."""
         from accept.sections import settlements as gate    # noqa: PLC0415
@@ -2790,7 +2831,7 @@ def planned_pad_claims(world: str, seed: str) -> list[dict]:
             for u in sbmod.unit_records(doc, site):
                 ap = float(getattr(sbmod, "APRON_M", 0.0))
                 out.append({"seq": None, "name": u["id"], "site_id": u["id"],
-                            "role": "site_pad", "planned": True,
+                            "role": "site_pad", "planned": True, "settlement_id": site,
                             "x": float(u["x"]), "z": float(u["z"]),
                             "hw": float(u["pad_w"]) / 2.0 + ap,
                             "hd": float(u["pad_d"]) / 2.0 + ap,
@@ -4916,21 +4957,17 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
         st["ray_end_at"].append((round(float(key[1]), 2), int(key[0]),
                                  round(float(clat_), 3), end_cause))
 
-    # THE PADS THIS ROAD ARRIVES AT (ARRIVAL_PADS_DEPENDS_ON): only they pin
-    # its earthwork.  Pinning every planned pad within claim reach cut 5.19 m
-    # (44 steps, `rim_authored_by` None) around a pad S5-temple-southcape only
-    # passes, and flagged T1, T3, S5 and S11 REFUSED at plan time -- all four
-    # laid CLEAR by the real writer in Fresh42 drive 6.  A pad the road merely
-    # passes shapes its own surroundings when built; the rim it leaves is owed
-    # to that pad (PLANNED_PAD_RIM_DEPENDS_ON).
+    # Pin the arriving pad and the planned pads that stamp a continuous
+    # foundation with it at the same datum. An unrelated pad the road
+    # merely passes still shapes its own surroundings at its later write.
     arrival_sids = {w["nums"]["destination"]
                     for w in (pad_keepouts.arrival_walks(seg)
                               if batter_m else [])}
+    foundation_sids = (pad_keepouts.arrival_foundation_ids(arrival_sids)
+                       if _ARRIVAL_PADS_MODE == "arrival" else None)
 
     def foundation_y(sx, sz):
-        future = pad_keepouts.finished_y(
-            sx, sz, only=(arrival_sids if _ARRIVAL_PADS_MODE == "arrival"
-                          else None))
+        future = pad_keepouts.finished_y(sx, sz, only=foundation_sids)
         if future is not None:
             return future
         if live_delta_at is not None and (sx, sz) in pad_keepouts.levelled:

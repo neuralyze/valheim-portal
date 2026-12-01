@@ -244,6 +244,22 @@ class EmittedRimTests(unittest.TestCase):
         self.assertNotIn((32, 0), judged["taken_after"])
         self.assertEqual(judged["rim"]["verdict"], "CLEAR")
 
+    def test_arrival_pin_follows_only_same_owner_and_datum_lattice_overlap(self):
+        def pad(id, x, z=0., *, owner='town', y=46.29, role='site_pad'):
+            return dict(site_id=id, name=id, x=x, z=z, hw=1.25, hd=1.25, datum_y=y,
+                        settlement_id=owner, role=role, planned=True)
+
+        pads = R.pad_keepouts_from_chain([], [], planned=[
+            pad('arrival', 0.), pad('wing', 2.4), pad('far-wing', 4.4),
+            pad('lower', -2.4, y=46.16), pad('foreign', 0., 2.4, owner='other'),
+            pad('installation', 0., -2.4, role='installation_pad'), pad('separate', 7.1),
+        ])
+        pins = pads.arrival_foundation_ids({'arrival'})
+        self.assertEqual(pads.finished_y(5, 0, only=pins), 46.29)
+        for point in ((-2, 0), (0, 2), (0, -2), (7, 0)):
+            self.assertIsNotNone(pads.finished_y(*point))
+            self.assertIsNone(pads.finished_y(*point, only=pins))
+
 
 class PriorArrivalTests(unittest.TestCase):
     def test_existing_worst_step_cannot_hide_a_new_failed_transition(self):
