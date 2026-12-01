@@ -3274,7 +3274,9 @@ def _build_segment_once(fld, edge: dict, corr: routemod.Corridor, pois: list,
                         raise ValueError(f"unread dry waterfront footprint ({x}, {z}) "
                                          f"outside native field {fld.id}")
                     return (fld.bilinear(x, z),)
-                surface = SimpleNamespace(at=shore_sample)
+                surface = SimpleNamespace(
+                    at=shore_sample,
+                    sample_points=getattr(fld, "_sample_dry_footprint", None))
                 bearing = bank.get("jetty_bearing_deg")
                 if bearing is None:
                     bearing = (bank["arrive_bearing_deg"] + 180.0) % 360.0

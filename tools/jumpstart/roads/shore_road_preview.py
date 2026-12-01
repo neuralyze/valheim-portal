@@ -19,6 +19,7 @@ from crossing_contract import BANK_LEVEL_M, transverse_window
 from crossing_physical import CoverageError
 from arrival_geometry import fixed_landing_rejection
 from native_profile_cache import NativeProfileFits
+from shore_sampling import MissingGeneratedCoverage
 
 
 def _plain(value):
@@ -76,6 +77,31 @@ class _MeasuredField:
             self._unread("unread batched native shore approach footprint")
         heights = heights.reshape(np.shape(xs))
         return heights, np.ones(heights.shape, dtype=bool)
+
+    def _sample_dry_footprint(self, points):
+        """Batch the dry fallback's center and ordered half-cell coverage probes."""
+        margin = self.step / 2.0
+        batch = getattr(self._surface, "sample_points", None)
+        if batch is not None:
+            offsets = ((0., 0.), (-margin, -margin), (-margin, margin),
+                       (margin, -margin), (margin, margin))
+            probes = points[:, None, :] + offsets
+            probes[:, 0, :] = points  # contains() probes the original center.
+            try:
+                heights = np.asarray(batch(probes.reshape(-1, 2)), dtype=np.float64)
+            except (MissingGeneratedCoverage, ValueError, OverflowError, IndexError):
+                pass
+            else:
+                heights = heights.reshape(len(points), len(offsets))
+                if np.isfinite(heights).all():
+                    return np.ascontiguousarray(heights[:, 0])
+        # A nonfinite value can precede a later dispatch error. Replay in
+        # scalar order to preserve the first refusal and coverage diagnostics.
+        heights = np.empty(len(points), dtype=np.float64)
+        for i, (x, z) in enumerate(points):
+            self.contains(x, z, margin=margin)
+            heights[i] = self.bilinear(x, z)
+        return heights
 
 
 class NativeShorePreview:

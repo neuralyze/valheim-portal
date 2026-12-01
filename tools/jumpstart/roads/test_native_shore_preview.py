@@ -12,7 +12,7 @@ import yaml
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 import shores as S
-from shore_road_preview import NativeShorePreview
+from shore_road_preview import NativeShorePreview, _MeasuredField
 from crossing_physical import CoverageError
 
 
@@ -64,6 +64,36 @@ def native_call(preview, graph, surface, source, **kwargs):
     return preview(graph=graph, surf=surface, source_id=SOURCE_ID,
                    source_node=source, terminal_id=TERMINAL_ID,
                    root=(0., 0.), bearing=0., width_m=4., level_y=30.6, **kwargs)
+
+
+class DryShoreFootprintTests(unittest.TestCase):
+    def test_dry_footprint_checks_the_margin_but_returns_the_center_height(self):
+        _, surface, _ = mixed_channel_fixture(inland_channel=False)
+        field, = surface.fields.values()
+        inset = S.W.Field("inset", 0., 0., .5, 1., 1,
+                          np.array([[17.25]], dtype=np.float32),
+                          np.ones((1, 1), dtype=np.uint8))
+        measured = _MeasuredField(field,
+                                  S.GeneratedSurface({**surface.fields, "inset": inset}))
+        points = np.array([[0., 0.], [.5, -.5], [2.125, -11.75]])
+        expected = []
+        for x, z in points:
+            self.assertTrue(measured.contains(x, z, margin=.5))
+            expected.append(measured.bilinear(x, z))
+        np.testing.assert_array_equal(
+            measured._sample_dry_footprint(points).view(np.uint64),
+            np.asarray(expected).view(np.uint64))
+        self.assertEqual(expected[0], 17.25)
+        with self.assertRaisesRegex(S.MissingGeneratedCoverage, r"\(129.0,"):
+            measured._sample_dry_footprint(np.array([[128., 0.]]))
+
+    def test_nonfinite_corner_precedes_a_later_uncovered_footprint(self):
+        _, surface, _ = mixed_channel_fixture(inland_channel=False)
+        field, = surface.fields.values()
+        field.heights[129, 129] = np.nan
+        measured = _MeasuredField(field, surface)
+        with self.assertRaisesRegex(CoverageError, r"\(0.5, 0.5\)"):
+            measured._sample_dry_footprint(np.array([[0., 0.], [128., 0.]]))
 
 
 class NativeShorePreviewTests(unittest.TestCase):
