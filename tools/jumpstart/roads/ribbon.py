@@ -2606,7 +2606,7 @@ class PadKeepOut:
                              for z in range(z0, z1 + 1))
         return zones
 
-    def arrivals(self, seg: dict, height_at) -> list[dict]:
+    def arrivals(self, seg: dict, height_at, *, individual=False) -> list[dict]:
         """Judge the same lattice edges and berms as finished-world acceptance."""
         from accept.sections import settlements as gate    # noqa: PLC0415
         from blueprints import fixtures                    # noqa: PLC0415
@@ -2618,9 +2618,11 @@ class PadKeepOut:
                 need.update(((ax, bz), (bx, az)))
             heights = {v: height_at(*v) for v in need}
             walk["heights_by_vertex"] = heights
+            violations = {} if individual else None
             for f in gate.check_arrival(
                     walk, [heights[v] for v in vertices],
-                    fixtures.walker_capsule()[0] / 2, BATTER_GRADE):
+                    fixtures.walker_capsule()[0] / 2, BATTER_GRADE,
+                    violations=violations):
                 if not f.ok and not f.advisory:
                     # The SIGNED climb the finding charged: a riser carries
                     # `rise_m`; a lattice-edge climb does not, so it is read
@@ -2635,6 +2637,10 @@ class PadKeepOut:
                                      "measured": f.measured, "limit": f.limit,
                                      "where": f.where,
                                      "rise_m": rise})
+                    if violations is not None and f.check in violations:
+                        findings[-1]["individual"] = [
+                            (sample, measured) for sample, measured in
+                            violations[f.check].items()]
         return findings
 
     def pad_at(self, x: float, z: float) -> dict | None:
@@ -9100,8 +9106,9 @@ def prior_arrival_judgement(seg: dict, prior: list[dict],
     cores the before height is the current compiler, not a recorded profile.
     A plan projection is not a claim that the pad has been built.
 
-    Existing arrival failures are not inherited unless worsened; unread
-    evidence always refuses. When a same-actor road's arrival is broken,
+    Existing failures are not inherited unless worsened at the same sample
+    or joined by a new failed transition; unread evidence always refuses.
+    When a same-actor road's arrival is broken,
     profile feedback may restore the new writer's changed walked samples.
     This is conditional preservation, not equality at every road junction.
     Foreign roads are judged too, but never supply reconciliation authority.
@@ -9137,18 +9144,22 @@ def prior_arrival_judgement(seg: dict, prior: list[dict],
             continue
         checked.append({"segment": road["id"], "seq": road["seq"]})
         old = {(f["end"], f["check"], f["destination"]): f
-               for f in pad_keepouts.arrivals(road, before)}
-        for finding in pad_keepouts.arrivals(road, height_after):
+               for f in pad_keepouts.arrivals(road, before, individual=True)}
+        for finding in pad_keepouts.arrivals(road, height_after, individual=True):
             if not changed.get(finding["end"]):
                 continue
             key = (finding["end"], finding["check"], finding["destination"])
             was = old.get(key)
-            if (was is not None and finding.get("measured") is not None
-                    and was.get("measured") is not None
-                    and float(finding["measured"]) <= float(was["measured"])
-                    and "unread" not in finding["check"]
-                    and "unmeasured" not in finding["check"]):
-                continue
+            if was is not None and not any(
+                    state in finding["check"] for state in ("unread", "unmeasured", "unresolved")):
+                if "individual" in finding:
+                    prior_samples = dict(was.get("individual", ()))
+                    if all(value <= prior_samples.get(sample, -math.inf)
+                           for sample, value in finding["individual"]):
+                        continue
+                elif (finding["measured"] is not None and was["measured"] is not None
+                      and finding["measured"] <= was["measured"]):
+                    continue
             failures.append({**finding, "prior_segment": road["id"],
                              "prior_seq": road["seq"]})
             if not road.get("reconcile_authority") or road.get("actor") != actor:

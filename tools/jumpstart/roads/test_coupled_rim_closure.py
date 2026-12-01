@@ -245,5 +245,35 @@ class EmittedRimTests(unittest.TestCase):
         self.assertEqual(judged["rim"]["verdict"], "CLEAR")
 
 
+class PriorArrivalTests(unittest.TestCase):
+    def test_existing_worst_step_cannot_hide_a_new_failed_transition(self):
+        pads = R.pad_keepouts_from_chain([], [], planned=[
+            dict(site_id="destination", name="destination",
+                 x=14., z=0., hw=4., hd=4., datum_y=40.)])
+        prior = dict(id="old", seq=1, actor="factory", reconcile_authority=False,
+                     nodes=[[-40., 0.], [0., 0.]], width_m=2.)
+        road = dict(nodes=[[7., -4.], [7., 4.]], profile_y=[40., 40.],
+                    is_bridge=[False, False])
+        comp = R.tcdata.Compiler(0, 0)
+        i = R.tcdata.PITCH // 2
+        comp.set_height(i + 7, i, .9)
+
+        def before(x, z):
+            return 41.3 if x == 2 else 40.
+
+        def after(x, z):
+            return R.rim_height_after(x, z, 40., {(0, 0): comp},
+                                      lambda a, b: before(a, b) - 40.)
+
+        old = {f["check"]: f["measured"] for f in pads.arrivals(prior, before)}
+        new = {f["check"]: f["measured"] for f in pads.arrivals(prior, after)}
+        self.assertEqual(new, old)
+        verdict = R.prior_arrival_judgement(
+            road, [prior], pads, {(0, 0): comp}, before, after, "factory")
+        self.assertEqual({f["check"] for f in verdict["failures"]},
+                         {"terminus_berm", "terminus_step"})
+        self.assertEqual(verdict["claims"], [])
+
+
 if __name__ == '__main__':
     unittest.main()

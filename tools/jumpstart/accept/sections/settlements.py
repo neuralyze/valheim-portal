@@ -1391,7 +1391,8 @@ def unstood_destination(t: dict, why: dict) -> Finding:
 # CHECK 1 - the road arrives on the datum of the thing it meets
 # ---------------------------------------------------------------------------
 def check_arrival(term: dict, profile: list[float | None], tol: float,
-                  step_limit: float) -> list[Finding]:
+                  step_limit: float, *,
+                  violations: dict[str, dict[tuple, float]] | None = None) -> list[Finding]:
     """One terminus, already measured.  `profile` is the applied surface at
     1 m from the terminus to the point the walker first stands on the
     destination, terminus first.
@@ -1402,6 +1403,8 @@ def check_arrival(term: dict, profile: list[float | None], tol: float,
     than believed: a declaration that disagrees with what is standing is
     the defect that put eleven of this world's road termini on ground
     nobody stands on.
+    When requested, `violations` records exact per-sample berms and steps
+    for comparison across terrain writes, separate from display rounding.
     """
     out: list[Finding] = []
     label = (f"{term['segment']} terminus {term['end']} at "
@@ -1624,6 +1627,9 @@ def check_arrival(term: dict, profile: list[float | None], tol: float,
         ends = max(profile[0], term["datum"])
         hump = max(y for _i, y in known) - ends
         if hump > tol:
+            if violations is not None:
+                violations["terminus_berm"] = {
+                    (i,): y - ends for i, y in known if y - ends > tol}
             at = max(known, key=lambda t: t[1])
             # THE SET, NOT ONLY THE WORST.  A repair derived from `berm_m`
             # and `at_m_along` is ONE SAMPLE WIDE, and the check that
@@ -1744,6 +1750,8 @@ def check_arrival(term: dict, profile: list[float | None], tol: float,
             cost = min(max(abs(r[k + 1] - r[k]) for k in range(len(r) - 1))
                        for r in routes)
             if exceeds(cost, step_limit):
+                if violations is not None:
+                    violations.setdefault("terminus_step", {})[(ax, az, bx, bz)] = cost
                 overs.append(dict(at=[round(v, 1) for v in (ax, az, bx, bz)],
                                   step_m=round(cost, 3),
                                   over_by_m=round(cost - step_limit, 3)))
@@ -1802,6 +1810,8 @@ def check_arrival(term: dict, profile: list[float | None], tol: float,
                 rise = term["datum"] - last
                 onto = abs(rise)
                 if exceeds(onto, step_limit):
+                    if violations is not None:
+                        violations.setdefault("terminus_step", {})[tuple(foot)] = onto
                     overs.append(dict(
                         at=[round(foot[0], 1), round(foot[1], 1)],
                         judged_as="riser", onto=term["dest"],
