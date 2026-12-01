@@ -301,8 +301,8 @@ def _heading(a, b):
     return math.degrees(math.atan2(b[0] - a[0], b[1] - a[1])) % 360
 
 
-def _berth_routes(route, boat, surface, *, departure, solid_contact=None):
-    """Splice directed connections inside the existing measured berth envelope."""
+def _berth_connector(boat, surface, *, departure, solid_contact=None):
+    """Reuse exact lead and pose checks across retries at one measured berth."""
     import north_transport as NT
 
     berth = [boat["x"], boat["z"]]
@@ -324,46 +324,69 @@ def _berth_routes(route, boat, surface, *, departure, solid_contact=None):
                 previous = pose
         return True
 
-    leads = []
-    for offset in range(-180, 180, 5):
-        angle = (yaw + offset) % 360
-        radians = math.radians(angle)
-        sign = 1 if departure else -1
-        ux, uz = sign * math.sin(radians), sign * math.cos(radians)
-        for length in _BERTH_LEAD_LENGTHS_M:
-            lead = [berth[0] + ux * length, berth[1] + uz * length]
-            if departure:
-                clear = stations_clear((berth, lead), yaw, angle)
-            else:
-                clear = stations_clear((lead, berth), angle, yaw)
-            if clear:
-                leads.append((-length, abs(offset), -angle, lead))
-    leads.sort()
+    @lru_cache(maxsize=1)
+    def measured_leads():
+        leads = []
+        for offset in range(-180, 180, 5):
+            angle = (yaw + offset) % 360
+            radians = math.radians(angle)
+            sign = 1 if departure else -1
+            ux, uz = sign * math.sin(radians), sign * math.cos(radians)
+            for length in _BERTH_LEAD_LENGTHS_M:
+                lead = [berth[0] + ux * length, berth[1] + uz * length]
+                if departure:
+                    clear = stations_clear((berth, lead), yaw, angle)
+                else:
+                    clear = stations_clear((lead, berth), angle, yaw)
+                if clear:
+                    leads.append((-length, abs(offset), -angle, lead))
+        return sorted(leads)
 
-    # Keep the nominal offshore polyline. Only replace its near-berth
-    # connector, keeping the original heading where the two pieces meet.
-    ordered = route if departure else reversed(route)
-    for i, (join, adjacent) in enumerate(zip(ordered, route[1:] if departure
-                                            else reversed(route[:-1]))):
-        if math.dist(join, berth) > _BERTH_ENVELOPE_M:
-            break
-        if adjacent == join:
-            continue
-        for _, _, _, lead in leads:
-            if departure:
-                if stations_clear((berth, lead, join), yaw, _heading(join, adjacent)):
-                    yield [berth, lead, *route[i:]]
-            elif stations_clear((join, lead, berth), _heading(adjacent, join), yaw):
-                yield [*route[:len(route)-i], lead, berth]
+    def joins(route, *, longest=False):
+        leads = measured_leads()
+        if not leads:
+            return
+        if longest:
+            # Try the longest measured lead per heading first. The caller can
+            # still fall back to every measured lead length.
+            by_heading = {}
+            for row in leads:
+                by_heading.setdefault(row[2], row)
+            leads = by_heading.values()
+        indices = range(len(route)-1) if departure else range(len(route)-1, 0, -1)
+        for i in indices:
+            join = route[i]
+            if math.dist(join, berth) > _BERTH_ENVELOPE_M:
+                break
+            adjacent = route[i+1 if departure else i-1]
+            if adjacent == join:
+                continue
+            for _, _, _, lead in leads:
+                if departure:
+                    clear = stations_clear((berth, lead, join), yaw, _heading(join, adjacent))
+                else:
+                    clear = stations_clear((join, lead, berth), _heading(adjacent, join), yaw)
+                if clear:
+                    yield i, lead
+
+    return joins
 
 
-def _measure_pair(source, far, fields, surface, plans, propose, *, solid_contact=None):
+def _measure_pair(source, far, fields, surface, plans, propose, *,
+                  solid_contact=None, join_both=False, try_alternate=None):
     """Prefer the original proposals; repair blocked berth approaches last."""
     import north_transport as NT
 
     a, b = source["boat"], far["boat"]
     start, goal = [a["x"], a["z"]], [b["x"], b["z"]]
     pair = dict(id="ferry-east-isle", a=source["id"], b=far["id"])
+    connectors = {}
+
+    def joins(departure, route, *, longest=False):
+        if departure not in connectors:
+            connectors[departure] = _berth_connector(
+                a if departure else b, surface, departure=departure, solid_contact=solid_contact)
+        return connectors[departure](route, longest=longest)
 
     def measure(route):
         proposal = dict(pair, sea_route=route)
@@ -373,11 +396,12 @@ def _measure_pair(source, far, fields, surface, plans, propose, *, solid_contact
     def repaired(route, refusal, used=()):
         # A local connector cannot repair an offshore failure. Each end can
         # change once in any proposal, avoiding loops between two bad berths.
-        for departure, boat, berth in ((False, b, goal), (True, a, start)):
+        for departure, berth in ((False, goal), (True, start)):
             if departure in used or math.dist(refusal.position, berth) > _BERTH_ENVELOPE_M:
                 continue
-            for candidate in _berth_routes(route, boat, surface, departure=departure,
-                                           solid_contact=solid_contact):
+            for i, lead in joins(departure, route):
+                candidate = ([start, lead, *route[i:]] if departure else
+                             [*route[:i+1], lead, goal])
                 try:
                     return measure(candidate)
                 except NT.PassageRefusal as exc:
@@ -394,6 +418,29 @@ def _measure_pair(source, far, fields, surface, plans, propose, *, solid_contact
     try:
         return measure(route)
     except NT.PassageRefusal as exc:
+        if try_alternate is not None:
+            alternative = try_alternate(exc)
+            if alternative is not None:
+                return alternative
+        if join_both:
+            # A differently faced berth can require changing both connectors.
+            # Check independent local joins before a full expensive voyage.
+            outgoing = [(math.dist(route[i], lead), i, lead)
+                        for i, lead in joins(True, route, longest=True)]
+            incoming = [(math.dist(route[i], lead), i, lead)
+                        for i, lead in joins(False, route, longest=True)]
+            incoming.sort()
+
+            def routes_from(d, i, x):
+                return ((d+e, i, j, x, y) for e, j, y in incoming if i < j)
+
+            ranked = heapq.merge(*(routes_from(*row) for row in outgoing),
+                                 key=lambda row: row[0])
+            for _, i, j, x, y in ranked:
+                try:
+                    return measure([start, x, *route[i:j+1], y, goal])
+                except NT.PassageRefusal:
+                    continue
         answer = repaired(route, exc)
         if answer is not None:
             return answer
@@ -416,6 +463,68 @@ def _dock_contact(source, far, surface):
         return checker()(a, b)
 
     return contact
+
+
+def _reverse_arrival(site, surface, occupied):
+    """Offer the opposite facing only at a clear, measured arrival berth."""
+    import north_transport as NT
+    import shores as S
+    from shore_solids import boat_clearance
+
+    boat = dict(site["boat"], yaw=(site["boat"]["yaw"] + 180) % 360)
+    depths = surface.hull_depths(boat["yaw"], boat["x"], boat["z"], boat["prefab"])
+    if not NT._hull_usable(depths, boat["prefab"]):
+        return None
+    bed = S.A.Bed.applied(lambda x, z: surface.at(x, z)[0],
+                          "seed-scoped measured generated Heightmap")
+    pieces = S.waterfront_pieces(site, bed)
+    clearance = boat_clearance(pieces, boat, hulls=S.WF.measured_hulls(surface))
+    if not clearance["ok"]:
+        return None
+    boat.update(berth_depth_m=depths[0], hull_samples=depths[3], connected=depths[2])
+    alternate = dict(site, boat=boat, boat_clearance=clearance,
+                     occupied_bounds=S.occupied_bounds(pieces, boat))
+    return alternate if S.clears_sites(alternate, occupied) else None
+
+
+def _measure_docked_pair(source, far, fields, surface, occupied, propose, seed, world):
+    """Retain the structural pose unless a new boat facing passes a full voyage."""
+    import north_transport as NT
+
+    contact = _dock_contact(source, far, surface)
+    nominal = None
+    destination = far
+
+    def propose_once(start, goal):
+        nonlocal nominal
+        if nominal is None:
+            nominal = propose(start, goal)
+        return nominal
+
+    def endpoint_plans(arrival):
+        return {s["id"]: _endpoint_plan(s, seed, world) for s in (source, arrival)}
+
+    def try_alternate(exc):
+        nonlocal destination
+        # Changing a berth cannot fix an offshore obstruction. The proposal's
+        # first failure can also be at the departure, so check either end.
+        if all(math.dist(exc.position, (s["boat"]["x"], s["boat"]["z"])) > _BERTH_ENVELOPE_M
+               for s in (source, far)):
+            return None
+        alternate = _reverse_arrival(far, surface, [*occupied, source])
+        if alternate is None:
+            return None
+        try:
+            answer = _measure_pair(source, alternate, fields, surface, endpoint_plans(alternate),
+                                   propose_once, solid_contact=contact, join_both=True)
+        except NT.PassageRefusal:
+            return None
+        destination = alternate
+        return answer
+
+    pair, proof = _measure_pair(source, far, fields, surface, endpoint_plans(far), propose_once,
+                               solid_contact=contact, try_alternate=try_alternate)
+    return destination, pair, proof
 
 
 def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
@@ -502,14 +611,11 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
                 def accept_far(far):
                     if not S.clears_sites(far, [*occupied, source]):
                         return False
-                    # Keep the pose cache local to this pair and its immutable survey.
-                    plans = {s["id"]: _endpoint_plan(s, worldseed.seed(), worldseed.world())
-                             for s in (source, far)}
                     surface = S.GeneratedSurface(fields)
                     try:
-                        pair, proof = _measure_pair(source, far, fields, surface, plans,
-                                                    propose_water_route,
-                                                    solid_contact=_dock_contact(source, far, surface))
+                        far, pair, proof = _measure_docked_pair(
+                            source, far, fields, surface, occupied, propose_water_route,
+                            worldseed.seed(), worldseed.world())
                     except (NT.PassageRefusal, _WaterRouteRefusal) as exc:
                         far_notes["passage"] = str(exc)
                         return False
