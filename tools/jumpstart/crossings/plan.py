@@ -64,12 +64,14 @@ PATCH = "mainland"
 
 def bridge_specs():
     import spec
+    from crossing_contract import require_declared_bank
+
     names = {"S1": "bridge-s1-temple-strait", "S2": "bridge-s2-portalhall-strait"}
     out = []
     for crossing in spec.DECLARED_CROSSINGS:
         a, b = crossing["bank_a"], crossing["bank_b"]
-        if "xz" not in a or "xz" not in b:
-            continue
+        for bank in (a, b):
+            require_declared_bank(crossing, spec.NODES, bank["node"])
         out.append(dict(id=names[crossing["crossing_id"]], role="bridge_assembly",
             bank_a=a["xz"], bank_b=b["xz"], bearing=a["bearing_deg"],
             deck_y=a["road_deck_y"], width_tiles=3,

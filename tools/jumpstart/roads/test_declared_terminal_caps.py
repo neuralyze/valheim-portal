@@ -96,6 +96,37 @@ class DeclaredTerminalCapsTests(unittest.TestCase):
                     N._declared_terminal_caps(edge, points, heights, bridge, [bank])
             old['profile_y'][0] = changed
 
+    def test_deck_planner_refuses_overgrade_crossing_at_either_bank(self):
+        import copy
+
+        with patch.object(sys, 'path', sys.path.copy()):
+            from crossings import plan
+
+        nodes, crossing, *_ = self.fixture()
+        crossing.update(crossing_id='S1', significance='Measured fixture crossing')
+        banks = [crossing['bank_a'], crossing['bank_b']]
+        for bank in banks:
+            bank['bearing_deg'] = 90.
+            node = nodes[bank['node']]
+            node.update(crossing='S1', patch='trunk-primary')
+            node['measured'] = copy.deepcopy(node['measured'])
+
+        with patch.object(N.specmod, 'NODES', nodes), \
+             patch.object(N.specmod, 'DECLARED_CROSSINGS', [crossing]):
+            deck, = plan.bridge_specs()
+            self.assertEqual((deck['bank_a'], deck['bank_b'], deck['deck_y']),
+                             ([0., 0.], [20., 0.], 40.))
+            for bank in banks:
+                with self.subTest(bank=bank['node']):
+                    proof = nodes[bank['node']]['measured']['physical']
+                    heights = proof['planned_approaches'][0]['profile_y']
+                    heights[0] = 40.5
+                    try:
+                        with self.assertRaisesRegex(ValueError, r'ground grade 25% > 8%'):
+                            plan.bridge_specs()
+                    finally:
+                        heights[0] = 40.
+
     def test_undeclared_abutment_retains_ordinary_ground_cap(self):
         nodes, crossing, edge, points, heights, bridge, bank = self.fixture()
         nodes['bank-a'].pop('crossing')

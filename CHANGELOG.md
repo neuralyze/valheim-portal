@@ -134,8 +134,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Generated trunk crossings use the wet-clearance datum for both road banks
   and the deck. Their approach proof rejects slopes over the trunk design
   limit, and rooted surveys keep each nominated landmass distinct.
-- Road planning remeasures both stored trunk approaches before granting a
-  crossing ownership of a bank. Older overgrade proofs require regeneration.
+- Road and standalone bridge planning remeasure both stored trunk approaches.
+  Older overgrade proofs cannot grant bank ownership or authorize a deck plan.
 - Arrival checks keep measured ground steps and unread samples as separate
   refusals. Only a measured step onto the destination can guide a riser regrade.
 - Crossing planning skips the branch solver when the approach already

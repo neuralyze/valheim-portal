@@ -1,4 +1,4 @@
-"""Import-safe road/abutment design policy shared with network construction."""
+"""Shared physical policy for roads and their declared bridge handoffs."""
 
 import math
 
@@ -11,6 +11,53 @@ BANK_LEVEL_M = 6.0
 STATION_M = 2.0
 SIMPLIFY_TOL_M = 1.0
 TANGENT_MIN_NORM_M = 1e-9
+
+
+def require_declared_bank(crossing: dict | None, nodes: dict, node_id: str) -> tuple[dict, dict, dict]:
+    """Return the declared bank, opposite bank and evidence after remeasurement."""
+    node = nodes[node_id]
+    crossing_id = node.get("crossing")
+    if (crossing is None or crossing.get("crossing_id") != crossing_id
+            or crossing.get("owner") != "Crossings" or crossing.get("status") != "declared"):
+        raise ValueError(f"{node_id}: missing declared Crossings bank owner")
+    banks = (crossing["bank_a"], crossing["bank_b"])
+    matched = [i for i, bank in enumerate(banks) if bank["node"] == node_id]
+    if len(matched) != 1:
+        raise ValueError(f"{node_id}: crossing does not own exactly one bank")
+    bank, opposite = banks[matched[0]], banks[1 - matched[0]]
+    other = nodes[opposite["node"]]
+    proof = node.get("measured", {}).get("physical", {})
+    if (not np.array_equal(bank.get("xz"), node["xz"])
+            or float(bank["road_deck_y"]) != float(node["level_y"])
+            or other.get("crossing") != crossing_id
+            or not np.array_equal(opposite.get("xz"), other["xz"])
+            or float(opposite["road_deck_y"]) != float(other["level_y"])
+            or not proof.get("ok") or proof.get("status") != "verified"
+            or not proof.get("source")):
+        raise ValueError(f"{node_id}: declared bank geometry/datum/source mismatch")
+
+    from road_requirements import ground_grade_refusal, measure_ground_grade
+
+    # Old verified flags can coexist with 25% approaches. Judge the stations.
+    approaches = proof.get("planned_approaches")
+    if not isinstance(approaches, list) or len(approaches) != 2:
+        raise ValueError(f"{node_id}: crossing proof lacks two trunk approaches; re-emit geography")
+    reached = set()
+    for approach in approaches:
+        grade = measure_ground_grade(approach) if isinstance(approach, dict) else None
+        if refusal := ground_grade_refusal(grade, "trunk"):
+            raise ValueError(f"{node_id}: crossing proof {refusal}; re-emit geography")
+        points, bridge = approach["nodes"], approach["is_bridge"]
+        if len(points) < 3 or not bridge[-1] or any(bridge[:-1]):
+            raise ValueError(f"{node_id}: crossing proof lacks a ground approach; re-emit geography")
+        for side, owned in enumerate(banks):
+            if (np.array_equal(points[-2], owned["xz"])
+                    and np.array_equal(points[-1], banks[1 - side]["xz"])
+                    and approach["profile_y"][-2] == owned["road_deck_y"]):
+                reached.add(side)
+    if len(reached) != 2:
+        raise ValueError(f"{node_id}: trunk approaches do not serve both bank datums; re-emit geography")
+    return bank, opposite, proof
 
 
 def bank_level_mask(arcs, bank_arc: float) -> np.ndarray:
