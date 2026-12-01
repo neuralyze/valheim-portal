@@ -641,10 +641,13 @@ class Corridor:
         return cost
 
     def search(self, start_xz: tuple[float, float], goal_xz: tuple[float, float]) -> list[tuple[float, float]]:
+        return self._search(start_xz, goal_xz, self._astar)
+
+    def _search(self, start_xz, goal_xz, astar):
         self.last_terminal = None
         s = self.nearest_allowed(*start_xz)
         g = self.nearest_allowed(*goal_xz)
-        path = self._astar(s, g)
+        path = astar(s, g)
         if path is None and _TERMINAL_REACH_MODE == "reachable":
             moved = self.reach_terminals(s, g, start_xz, goal_xz)
             if moved is not None:
@@ -652,21 +655,23 @@ class Corridor:
                     g = moved["cell"]
                 else:
                     s = moved["cell"]
-                path = self._astar(s, g)
+                path = astar(s, g)
                 if path is not None:
                     self.last_terminal = moved
         if path is None:
             raise ValueError("no route found")
         return path
 
-    def _astar(self, s: tuple[int, int], g: tuple[int, int]
+    def _astar(self, s: tuple[int, int], g: tuple[int, int], *, edge_cost=None
                ) -> list[tuple[float, float]] | None:
         si, sj = s
         gi, gj = g
         m = self.m
-        nb = [(-1, 0, 1.0), (1, 0, 1.0), (0, -1, 1.0), (0, 1, 1.0),
-              (-1, -1, math.sqrt(2)), (-1, 1, math.sqrt(2)),
-              (1, -1, math.sqrt(2)), (1, 1, math.sqrt(2))]
+        diagonal = math.sqrt(2.0)
+        nb = ((0, -1, 0, 1.0), (1, 1, 0, 1.0), (2, 0, -1, 1.0), (3, 0, 1, 1.0),
+              (4, -1, -1, diagonal), (5, -1, 1, diagonal),
+              (6, 1, -1, diagonal), (7, 1, 1, diagonal))
+        step_cost = self._step_cost
         cm = self.cell_m
         goal = gi * m + gj
         start = si * m + sj
@@ -685,14 +690,17 @@ class Corridor:
             if cur == goal:
                 break
             ci, cj = divmod(cur, m)
-            for di, dj, dd in nb:
+            for direction, di, dj, dd in nb:
                 ni, nj = ci + di, cj + dj
                 if not (0 <= ni < m and 0 <= nj < m):
                     continue
                 nk = ni * m + nj
                 if nk in closed:
                     continue
-                c = self._step_cost((ci, cj), (ni, nj), dd * cm)
+                if edge_cost is None:
+                    c = step_cost((ci, cj), (ni, nj), dd * cm)
+                else:
+                    c = edge_cost(cur, direction, (ci, cj), (ni, nj), dd * cm)
                 if c is None:
                     continue
                 if not math.isfinite(c) or c > sys.float_info.max - gc:

@@ -16,7 +16,7 @@ import route
 from crossing_graph_snapshot import native_routing_signature, routing_snapshot
 from crossing_graph_snapshot_cases import _native
 from crossing_route_catalog_cases import _same_routes
-from crossing_search import EdgeCosts, approach_tree, empty_bank_key
+from crossing_search import EdgeCosts, TerminalSearch, approach_tree, empty_bank_key
 
 
 def corridor(height=40.0, *, guidance=None):
@@ -170,6 +170,44 @@ class RouteGuidanceTests(unittest.TestCase):
         self.assertEqual(third.path_to(goal), direct)
         changed.guidance = None
         self.assertFalse(pool.compatible(changed))
+
+    def test_terminal_retries_keep_live_mask_and_reprice_mutated_guide(self):
+        corr = corridor()
+        corr.guidance = np.zeros((corr.m, corr.m))
+        retry = TerminalSearch()
+        a, b = (corr.cell_world(4, j) for j in (1, 7))
+        direct = corr.search(a, b)
+        retry(corr, a, b)
+        self.assertEqual(retry(corr, a, b), direct)
+
+        corr.forbid = np.zeros((corr.m, corr.m), dtype=bool)
+        blocked = (4, 4)
+        corr.forbid[blocked] = True
+        diverted = retry(corr, a, b)
+        self.assertEqual(diverted, corr.search(a, b))
+        self.assertNotEqual(diverted, direct)
+        self.assertNotIn(corr.cell_world(*blocked), diverted)
+
+        corr.forbid[blocked] = False
+        corr.guidance[3:6, 3:6] = 100.0
+        repriced = retry(corr, a, b)
+        self.assertEqual(repriced, corr.search(a, b))
+        self.assertNotEqual(repriced, diverted)
+        self.assertTrue(all(corr.guidance[corr.cell_of(*xz)] == 0.0 for xz in repriced))
+        self.assertIsNone(corr.last_terminal)
+
+    def test_same_terminal_does_not_price_a_poisoned_unused_edge(self):
+        corr = corridor()
+        corr.guidance = np.zeros((corr.m, corr.m))
+        retry = TerminalSearch()
+        a = corr.cell_world(4, 1)
+        b = corr.cell_world(4, 7)
+        retry(corr, a, b)
+        retry(corr, a, b)
+        corr.guidance[:] = math.ldexp(1.0, 1020)
+        self.assertEqual(retry(corr, a, a), [a])
+        with self.assertRaises(OverflowError):
+            retry(corr, a, b)
 
     def test_legacy_empty_bank_key_tracks_replacement_and_in_place_guidance(self):
         _physical, graph, bank = _native()

@@ -83,6 +83,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   centerline no longer substitutes for the survey artifact.
 - Named crossing retries reuse the approach records prepared before anchor
   selection, preserving their measured routing domains and field refusals.
+- Road terminal retries reuse unchanged edge prices across distinct
+  contacts. Each search still applies its current hard mask and terminal
+  rules; changed terrain or guidance is repriced.
 - Road clearance reports skip objects outside their own keep-out reach of
   the route bounds, then measure exact polyline distance for every candidate.
 - Road zone discovery skips interpolation inside unchanged zone bounds,

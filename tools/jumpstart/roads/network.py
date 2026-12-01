@@ -2760,6 +2760,8 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
     land_only = land_only or bool(edge.get("requirement_approach"))
     from collections import deque                          # noqa: PLC0415
     from itertools import product                          # noqa: PLC0415
+    from crossing_search import TerminalSearch              # noqa: PLC0415
+    route_search = TerminalSearch() if fixed_pts is None else None
     shore_ends = [end for end in ("a", "b")
                   if specmod.NODES[edge[end]].get("kind") == "waterfront_terminal"]
     preferred = {}
@@ -2845,7 +2847,7 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                 joint=state, extra_forbid=extra_forbid,
                 extra_guidance=extra_guidance, ceiling=ceiling, trim=trim,
                 trim_applied=trim_applied, line_out=line_out, _search_ends=ends,
-                _profile_fit=_profile_fit)
+                _profile_fit=_profile_fit, _route_search=route_search)
             # Recovery must not price a candidate that already lost its
             # owned landing: another profile cannot repair that geometry.
             landing_failure = None
@@ -3042,6 +3044,7 @@ def _build_with_chord_clearance(fld, edge: dict, corr: routemod.Corridor, pois: 
                   trim_applied: bool = False,
                   line_out: list | None = None,
                   _search_ends: dict | None = None,
+                  _route_search=None,
                   _profile_fit=None) -> dict:
     """Build a legal alignment, re-searching if a crossing chord cuts a POI.
 
@@ -3064,7 +3067,7 @@ def _build_with_chord_clearance(fld, edge: dict, corr: routemod.Corridor, pois: 
                 ceiling=ceiling,
                 trim=trim, trim_applied=trim_applied,
                 line_out=line_out, _search_ends=_search_ends,
-                _profile_fit=_profile_fit)
+                _profile_fit=_profile_fit, _route_search=_route_search)
         except _StraighteningRefusal as exc:
             if fixed_pts is not None:
                 raise
@@ -3185,6 +3188,7 @@ def _build_segment_once(fld, edge: dict, corr: routemod.Corridor, pois: list,
                   trim_applied: bool = False,
                   line_out: list | None = None,
                   _search_ends: dict | None = None,
+                  _route_search=None,
                   _profile_fit=None) -> tuple[dict, tuple]:
     """Route and profile one leg.
 
@@ -3345,7 +3349,9 @@ def _build_segment_once(fld, edge: dict, corr: routemod.Corridor, pois: list,
                 if end == "a":
                     raw = list(reversed(raw))
             else:
-                raw = corr.search(target("a"), target("b"))
+                start, goal = target("a"), target("b")
+                raw = (corr.search(start, goal) if _route_search is None
+                       else _route_search(corr, start, goal))
                 if corr.guidance is not None:
                     # Capture from THIS actual local corridor immediately, before
                     # ownership connectors, simplification or station resampling.

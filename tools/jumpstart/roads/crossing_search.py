@@ -1,4 +1,4 @@
-"""Internal caches for the pure physical crossing query; no world or scan I/O."""
+"""Internal exact road search caches; no world or scan I/O."""
 from __future__ import annotations
 
 import heapq
@@ -14,6 +14,9 @@ import route as _route
 
 _NATIVE_CORRIDOR = _route.Corridor
 _NATIVE_STEP = _route.Corridor._step_cost
+_NATIVE_SEARCH = _route.Corridor.search
+_NATIVE_SEARCH_IMPL = _route.Corridor._search
+_NATIVE_ASTAR = _route.Corridor._astar
 _NATIVE_BLOCKED = _route.Corridor.blocked
 _NATIVE_CODES = (_NATIVE_STEP.__code__, _NATIVE_BLOCKED.__code__)
 _EDGE_ARRAYS = ("water", "water_forbidden", "S", "rough", "soft", "Bi", "fillable",
@@ -97,6 +100,23 @@ class EdgeCosts:
                 and all(getattr(corr, name) is value
                         for name, value in zip(_EDGE_ARRAYS, self._arrays)))
 
+    def matches_costs(self, corr):
+        """Check borrowed inputs against this snapshot; masks aren't priced."""
+        import numpy as np
+
+        if (tuple(getattr(corr, name) for name in _EDGE_VALUES) != self._values
+                or corr.biome_penalty != self._penalties
+                or _edge_policy() != self._policy):
+            return False
+        for name, saved in zip(_EDGE_ARRAYS, self._arrays):
+            current = getattr(corr, name)
+            if current is saved:
+                continue
+            if (type(current) is not np.ndarray or saved is None
+                    or current.dtype != saved.dtype or not np.array_equal(current, saved)):
+                return False
+        return True
+
     def _cost(self, current, direction, a, b, distance):
         page_id, local = divmod(current, 256)
         page = self._pages.get(page_id)
@@ -116,6 +136,52 @@ class EdgeCosts:
             states[slot] = 2
             return value
         return None if state == 1 else costs[slot]
+
+
+class TerminalSearch:
+    """Share edge costs within one leg's contact retries, not A* decisions.
+
+    The first search keeps the cheap ordinary path. Subsequent searches take
+    one immutable cost snapshot at a time; a changed guide, water price or
+    terrain replaces it. The live hard mask and terminal rules still run for
+    each query, so a changed mask never inherits an earlier path or refusal.
+    """
+
+    def __init__(self):
+        self._searched = False
+        self._pool = None
+
+    def __call__(self, corr, start, goal):
+        search = corr.search
+        if (type(corr) is not _NATIVE_CORRIDOR
+                or getattr(search, "__func__", None) is not _NATIVE_SEARCH
+                or getattr(corr._search, "__func__", None) is not _NATIVE_SEARCH_IMPL
+                or getattr(corr._astar, "__func__", None) is not _NATIVE_ASTAR
+                or any(name in vars(corr) for name in
+                       ("search", "_search", "_astar", "_step_cost", "blocked"))
+                or _edge_policy() is None):
+            return search(start, goal)
+        if not self._searched:
+            self._searched = True
+            return search(start, goal)
+        pool = self._pool
+        if pool is None or not pool.matches_costs(corr):
+            self._pool = None
+            try:
+                self._pool = pool = EdgeCosts(corr)
+            except (ValueError, OverflowError):
+                return search(start, goal)
+
+        forbid = corr.forbid
+        cost = pool._cost
+
+        def step(current, direction, a, b, distance):
+            if forbid is not None and forbid[b]:
+                return None
+            return cost(current, direction, a, b, distance)
+
+        return corr._search(start, goal,
+                            lambda a, b: corr._astar(a, b, edge_cost=step))
 
 
 def approach_tree(trees, corr, start, *, base):
