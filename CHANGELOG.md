@@ -70,6 +70,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   swept voyage must clear terrain and dock colliders.
 - Shore construction rechecks the full ferry voyage against both piers
   rebuilt on the current applied ground before scheduling any writes.
+- Shore planning rejects demonstrably unbuildable dock foundations before
+  requesting native road terrain. An unread foundation is not a refusal
+  and leaves the road prerequisite in place.
 - Dry waterfront routing batches measured terrain probes, retaining the
   half-cell coverage margin, exact center heights, and first unread refusal.
 - Exhausted road-contact searches pass the first ranked recoverable refusal

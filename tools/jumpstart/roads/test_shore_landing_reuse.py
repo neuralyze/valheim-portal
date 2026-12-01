@@ -58,6 +58,30 @@ class LandingReuseTests(unittest.TestCase):
         self.assertTrue(result['boat']['connected'])
         self.assertLessEqual(max(counts.values()), 1)
 
+    def test_unbuildable_measured_dock_never_requests_native_road_terrain(self):
+        from dataclasses import replace
+        from shore_rays import ShoreRays
+
+        fields = constructed_coast()
+        field = fields['coast']
+        heights = field.heights.copy()
+        heights[field.n//2 + 5:, :] = 0.0  # Neither measured pile design reaches this bed.
+        fields['coast'] = replace(field, heights=heights)
+        root = (0., -3.)
+        requirement = dict(id='deep-unsupported', anchor='source', kind='jetty',
+                           cls='spur', width_tiles=2)
+        nodes = {'source': dict(xz=(0., -40.), patch='coast', island='spawn')}
+        aims = ShoreRays.aims
+
+        def ranked_test_arm(ray, length, need):
+            return [row for row in aims(ray, length, need) if row[1] == 0] if length == 40 else []
+
+        with (patch.object(S, '_shore_candidates', return_value=([root], None)),
+              patch.object(ShoreRays, 'aims', ranked_test_arm),
+              patch.object(S, 'road_preview', side_effect=RuntimeError('native road needs Heightmaps')),
+              self.assertRaisesRegex(S.ShoreSearchRefusal, 'Last foundation refusal')):
+            S.solve_site(requirement, nodes, fields, graph_factory=plain_graph)
+
     def test_native_heightmap_debt_is_requested_only_for_a_usable_berth(self):
         fields = constructed_coast()
         surface = S.GeneratedSurface(fields)

@@ -762,6 +762,7 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
         reachable = _source_reach(graph, anchor, xs, zs)
     vessel = requirement.get("vessel", VESSEL)
     need = WF.VESSELS[vessel]["draught_m"] + WF.KEEL_CLEARANCE_M + WF.BERTH_MARGIN_FLOOR_M
+    inner = WF.VESSELS[vessel]["hull_w"] + 2 * 0.75
     bed = A.Bed.applied(lambda x, z: surf.at(x, z)[0], "seed-scoped measured generated Heightmap")
     rejected = {"road": 0, "approach": 0, "water": 0, "hull": 0, "support": 0,
                 "aim_evaluations": 0}
@@ -826,6 +827,9 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                     rejected["approach"] += 1
                     continue
                 key = root, bearing
+                if key in road_cache and road_cache[key] is None:
+                    rejected["road"] += 1
+                    continue
                 # A fully measured berth refusal cannot be rescued by a road.
                 # Leave unread or live hulls in the original road-first order.
                 measured_hull = rays is not None and key not in road_cache
@@ -839,26 +843,36 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                         if depths and not (depths[2] and depths[3] and depths[0] >= need):
                             rejected["hull"] += 1
                             continue
-                if key not in road_cache:
-                    road_cache[key] = road_preview(
-                        graph, surf, node, root, bearing, width,
-                        source_approaches=source_approaches,
-                        native_preview=native_preview, source_id=anchor_id,
-                        terminal_id=requirement.get("node"))
-                if road_cache[key] is None:
-                    rejected["road"] += 1
-                    continue
-                if not measured_hull:
-                    bx, bz = _boat_pose(root, bearing, length, requirement["kind"], width, vessel)
-                    depths = surf.hull_depths(bearing, bx, bz, vessel)
-                if not (depths and depths[2] and depths[3] and depths[0] >= need):
-                    rejected["hull"] += 1
-                    continue
-                inner = WF.VESSELS[vessel]["hull_w"] + 2 * 0.75
                 geometry = dict(requirement, root=list(root), bearing=float(bearing),
                                 length_m=float(length), inner_width_m=inner)
+                structure = None
                 try:
-                    pile_prefab, pieces, verdict = select_foundation(geometry, bed)
+                    if measured_hull and depths:
+                        # No road can recover this fixed design's measured
+                        # seating or support. Missing dock samples are not a
+                        # result; in that case retain the road-first check.
+                        try:
+                            structure = select_foundation(geometry, bed)
+                        except MissingGeneratedCoverage:
+                            pass
+                    if key not in road_cache:
+                        road_cache[key] = road_preview(
+                            graph, surf, node, root, bearing, width,
+                            source_approaches=source_approaches,
+                            native_preview=native_preview, source_id=anchor_id,
+                            terminal_id=requirement.get("node"))
+                    if road_cache[key] is None:
+                        rejected["road"] += 1
+                        continue
+                    if not measured_hull:
+                        bx, bz = _boat_pose(root, bearing, length, requirement["kind"], width, vessel)
+                        depths = surf.hull_depths(bearing, bx, bz, vessel)
+                    if not (depths and depths[2] and depths[3] and depths[0] >= need):
+                        rejected["hull"] += 1
+                        continue
+                    if structure is None:
+                        structure = select_foundation(geometry, bed)
+                    pile_prefab, pieces, verdict = structure
                 except FoundationRefusal as exc:
                     rejected["support"] += 1
                     notes["foundation"] = str(exc)
