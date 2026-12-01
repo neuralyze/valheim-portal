@@ -227,6 +227,10 @@ class _SharedClearance:
         return result
 
 
+class _WaterRouteRefusal(ValueError):
+    """The measured proposal grid has no navigable path for this pair."""
+
+
 def _water_route(field, components, start, goal):
     """Propose a measured-water path; the swept-hull gate still decides."""
     step = 4.0
@@ -239,7 +243,7 @@ def _water_route(field, components, start, goal):
         rows, cols = np.nonzero(components[max(0, i-r):min(n, i+r+1),
                                           max(0, j-r):min(m, j+r+1)])
         if not len(rows):
-            raise ValueError(f"no measured navigable full-beam route cell within 96m of boat {point}")
+            raise _WaterRouteRefusal(f"no measured navigable full-beam route cell within 96m of boat {point}")
         rows += max(0, i-r); cols += max(0, j-r)
         k = int(np.argmin((rows-i)**2 + (cols-j)**2))
         return int(rows[k]), int(cols[k])
@@ -279,7 +283,7 @@ def _water_route(field, components, start, goal):
 
 
 def _no_water_route(field, start, goal):
-    return ValueError(f"no measured water route between {start} and {goal} inside complete requested {field.id}")
+    return _WaterRouteRefusal(f"no measured water route between {start} and {goal} inside complete requested {field.id}")
 
 
 def _endpoint_plan(site, seed, world):
@@ -390,7 +394,7 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
                                         sea_route=route)
                             proof = NT.measure_passage(pair, plans, fields,
                                                       surface=surface)
-                        except (SystemExit, ValueError) as exc:
+                        except (NT.PassageRefusal, _WaterRouteRefusal) as exc:
                             far_notes["passage"] = str(exc)
                             continue
                         source["pair_requirement"] = dict(pair, status="measured", measurement=proof)
@@ -412,7 +416,7 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
                                                source["length_m"], source["occupied_bounds"]],
                                  search_notes=far_notes)
                     return True
-                except SystemExit as exc:
+                except S.ShoreSearchRefusal as exc:
                     source_notes["passage"] = far_notes.get("passage", str(exc))
                     return False
             try:
@@ -421,7 +425,7 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
                              native_preview=native_preview, pad_keepouts=pad_keepouts,
                              resume_scope=source_scope, search_notes=source_notes)
                 return [selected["source"], selected["far"]]
-            except SystemExit as exc:
+            except S.ShoreSearchRefusal as exc:
                 failures.append(dict(component=fine_label, fine_component=fine_label,
                                      reason=str(exc),
                                      last_passage_refusal=[source_notes["passage"]]
@@ -482,6 +486,35 @@ def selftest():
         raise AssertionError("paired boats hid a grounded full-hull voyage")
     proposal = water_route(blocked, (-30, 0), (30, 0), S.VESSEL)
     assert proposal and any(abs(p[1]) >= 25 for p in proposal)
+
+    # A missing generated voyage sample must stop the paired search, not
+    # count as a negative candidate that an immutable checkpoint can skip.
+    from unittest.mock import patch
+    complete = CompleteLand(field, 195.0)
+    nodes = {"eastlobe": {"xz": (-100., 0.)}}
+    search = [dict(search_patch=field.id, probe_xz=[100., 0.],
+                   rendered_component=complete.at(100., 0.), min_area_m2=1.)]
+    missing_surface = S.GeneratedSurface({})
+    visited = []
+
+    def measured_endpoints(requirement, _nodes, _fields, *, accept, **_options):
+        side = a if requirement["node"] == "ferry-east" else b
+        visited.append(side["id"])
+        x = side["boat"]["x"]
+        candidate = dict(side, root=(x, 0.), bearing=0., length_m=20.,
+                         occupied_bounds=[x-1., x+1., -1., 1.])
+        if not accept(candidate):
+            raise AssertionError("unread voyage became a normal ferry candidate refusal")
+
+    with (patch.object(S, "_coverage"),  # This fixture supplies endpoints, not shore search.
+          patch.object(S, "solve_site", side_effect=measured_endpoints),
+          patch.object(S, "GeneratedSurface", return_value=missing_surface)):
+        try:
+            solve_pair(nodes, {field.id: field}, search, complete, native_preview=object())
+        except S.MissingGeneratedCoverage:
+            assert visited == [a["id"], b["id"]]
+        else:
+            raise AssertionError("unread voyage became a normal ferry candidate outcome")
     # Shift both sampling phases and crop edges across the same mixed tiles.
     terrain = np.full((81, 81), 18., dtype=np.float32)
     terrain[25:32, 26:63] = 31.
@@ -546,7 +579,7 @@ def _water_router(field, vessel, *, radius_m, shared=True):
             try:
                 view, components = crop(i0, j0, n)
                 return _water_route(view, components, start, goal)
-            except ValueError:
+            except _WaterRouteRefusal:
                 if n == field.n:
                     raise
                 padding *= 2

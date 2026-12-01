@@ -64,6 +64,10 @@ _PREPARED_SITES = ()
 
 
 
+class ShoreSearchRefusal(SystemExit):
+    """Measured shore alternatives cannot satisfy this site."""
+
+
 class GeneratedSurface(WF.Surface):
     """Only the explicitly scoped field, with the shared rendered-height sampler."""
     def __init__(self, fields):
@@ -727,7 +731,7 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
             if not components and component is None:
                 components = _source_components(graph, anchor, complete)
         if not components:
-            raise SystemExit(f"REFUSING {requirement['id']}: neither semantic anchor nor its allowed router source cell has a land component on complete rendered world")
+            raise ShoreSearchRefusal(f"REFUSING {requirement['id']}: neither semantic anchor nor its allowed router source cell has a land component on complete rendered world")
         labels = complete.labels_for(fld)
         component_mask = (labels == components[0] if len(components) == 1 else
                           np.isin(labels, components))
@@ -737,7 +741,7 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                                       south=requirement.get("south", False),
                                       component=component, component_mask=component_mask)
     if not candidates:
-        raise SystemExit(f"REFUSING {requirement['id']}: no measured shoreline on the required land component within {SEARCH_RADIUS_M:g}m of {anchor_id}; site requirement retained")
+        raise ShoreSearchRefusal(f"REFUSING {requirement['id']}: no measured shoreline on the required land component within {SEARCH_RADIUS_M:g}m of {anchor_id}; site requirement retained")
     surf = surface or GeneratedSurface(fields)
     xs, zs = np.asarray(candidates).T
     source_approaches = None
@@ -894,7 +898,7 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                 if accept is not None and not accept(candidate):
                     continue
                 return candidate
-    raise SystemExit(f"REFUSING {requirement['id']}: all {len(candidates)} measured shore candidates fail production road/approach/water/hull/support criteria: {rejected}; required site remains unmet"
+    raise ShoreSearchRefusal(f"REFUSING {requirement['id']}: all {len(candidates)} measured shore candidates fail production road/approach/water/hull/support criteria: {rejected}; required site remains unmet"
                      + (f"\nLast foundation refusal: {notes['foundation']}"
                         if "foundation" in notes else "")
                      + (f"\nLast structure/hull refusal: {notes['boat']}"

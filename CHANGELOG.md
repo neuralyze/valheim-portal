@@ -59,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Ferry searches using verified immutable writer maps can resume after
   fully exhausted shoreline roots. Interrupted roots are searched again,
   and the paired ferry still needs a fresh physical acceptance.
+- A missing ferry voyage measurement stops the search without recording the
+  candidate as rejected. Measured hull and route refusals still try alternatives.
 - Exhausted road-contact searches pass the first ranked recoverable refusal
   to route guidance instead of letting the last contact hide it. Contact order
   and physical acceptance checks are unchanged.
