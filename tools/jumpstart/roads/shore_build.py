@@ -20,6 +20,7 @@ if str(HERE.parent) not in sys.path:
 
 import shores as S
 import north_transport as NT
+from shore_solids import boat_clearance, voyage_contact
 
 ROAD_OF = {
     "harbour-south": "T13-temple-harboursouth",
@@ -35,6 +36,11 @@ ROAD_OF = {
 
 
 def plan_site(site, surface):
+    model, _ = _plan_site(site, surface, S.WF.measured_hulls(surface))
+    return model
+
+
+def _plan_site(site, surface, hulls):
     root, bearing = site["root"], site["bearing"]
     ground = lambda x, z: surface.at(x, z)[0]
     NT._root_access(ground(*root), S.DECK_Y, site["id"])
@@ -44,8 +50,7 @@ def plan_site(site, surface):
     if not verdict["ok"]:
         raise SystemExit(f"{site['id']}: actual applied-ground support refuses: {verdict['failures']}")
     boat = site["boat"]
-    from shore_solids import boat_clearance
-    clearance = boat_clearance(pieces, boat, hulls=S.WF.measured_hulls(surface))
+    clearance = boat_clearance(pieces, boat, hulls=hulls)
     if not clearance["ok"]:
         raise SystemExit(f"{site['id']}: actual emitted structure obstructs its measured hull: {clearance}")
     if site.get("large_ship") and boat["prefab"] not in NT.LARGE_VESSELS:
@@ -89,7 +94,7 @@ def plan_site(site, surface):
         walk.append([root[0] + ux*along, root[1] + uz*along])
         walk.append([root[0] + ux*along + lx*offset,
                      root[1] + uz*along + lz*offset])
-    return dict(terminal_id=site["id"], seed=S.worldseed.seed(), world=S.worldseed.world(),
+    model = dict(terminal_id=site["id"], seed=S.worldseed.seed(), world=S.worldseed.world(),
         root_xz=list(root), segment_id=segment, final_departure=False, lighthouse=None,
         walk_xz=walk,
         pile_prefab=site.get("pile_prefab", "wood_pole_log_4"),
@@ -97,13 +102,24 @@ def plan_site(site, surface):
         ops=[dock_op, boat_op], pieces=NT._piece_rows(commands),
         boats=[dict(prefab=boat["prefab"], pos=boat_op["params"]["pos"],
                     yaw_deg=boat["yaw"], hull=hull)])
+    return model, pieces
 
 
 def plan(sites, fields, surface):
     S.require_pairs(sites)
-    plans = {site["id"]: plan_site(site, surface) for site in sites}
-    passages = [NT.measure_passage(site["pair_requirement"], plans, fields, surface=surface)
-                for site in sites if site.get("pair_requirement")]
+    hulls = S.WF.measured_hulls(surface)
+    sites_by_id = {site["id"]: site for site in sites}
+    plans, geometry = {}, {}
+    for site_id, site in sites_by_id.items():
+        plans[site_id], geometry[site_id] = _plan_site(site, surface, hulls)
+    passages = []
+    for site in sites:
+        pair = site.get("pair_requirement")
+        if pair:
+            contact = voyage_contact(((end, geometry[end]) for end in (pair["a"], pair["b"])),
+                                     sites_by_id[pair["a"]]["boat"], hulls=hulls)
+            passages.append(NT.measure_passage(pair, plans, fields, surface=surface,
+                                               solid_contact=contact))
     return plans, passages
 
 

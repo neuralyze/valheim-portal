@@ -46,6 +46,21 @@ def site_on_coast(kind):
 
 
 class ShoreFoundationConsumerTests(unittest.TestCase):
+    def test_construction_refuses_depth_clear_voyage_through_buildable_dock(self):
+        source, _, fields, surface = site_on_coast("jetty")
+        source.update(id="ferry-terminal-east", node="ferry-east")
+        far = dict(source, id="ferry-terminal-eastisle", node="ferry-terminal-eastisle",
+                   root=[36., 0.], boat=dict(source["boat"], x=source["boat"]["x"]+36.))
+        pair = dict(id="ferry-east-isle", a=source["id"], b=far["id"],
+                    sea_route=[[site["boat"]["x"], site["boat"]["z"]]
+                               for site in (source, far)])
+        plans = {site["id"]: SB.plan_site(site, surface) for site in (source, far)}
+        depth_only = NT.measure_passage(pair, plans, fields, surface=surface)
+        source["pair_requirement"] = dict(pair, status="measured", measurement=depth_only)
+
+        with self.assertRaisesRegex(NT.PassageRefusal, "blocked swept hull by ferry-terminal"):
+            SB.plan([source, far], fields, surface)
+
     def test_shallow_choice_preserves_original_timber_commands(self):
         spec = geometry()
         bed = S.A.Bed.applied(lambda x, z: 28., "ordinary shallow applied bed")
