@@ -198,7 +198,7 @@ class RoadRequirementTests(unittest.TestCase):
 
         rows = requirements.complete_approaches(
             authored, nodes, decks, WIDTH_M, route=native_route, close=close,
-            prepared=candidates,
+            prepared=iter(candidates),
             resolve_current=lambda: resolve(authored, physical, decks, failures=failures)[0])
         self.assertEqual([r['status'] for r in rows], ['PLANNED', 'PLANNED'])
         self.assertEqual([p['id'] for p in rows[0]['parts'] if p['kind'] == 'declared_crossing'], ['S2'])

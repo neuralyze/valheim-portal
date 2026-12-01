@@ -11139,7 +11139,8 @@ def main(*, plan_state: dict | None = None) -> int:
     road_requirements.complete_approaches(
         [e for e in specmod.EDGES if e["id"] in selected_road_ids],
         specmod.NODES, specmod.DECLARED_CROSSINGS, WIDTH_M,
-        prepared=approach_edges, resolve_current=resolve_current_requirements, route=route_edge,
+        prepared=(edge for edge in edges if edge.get("requirement_approach")),
+        resolve_current=resolve_current_requirements, route=route_edge,
         close=close_native_population)
 
     # ---- WHERE THE CENSUS MUST STILL READ (CENSUS_BAND_DEPENDS_ON) ---------
