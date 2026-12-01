@@ -1835,29 +1835,24 @@ def _writer_water_once(seg: dict, fld, keepouts=None) -> dict:
     def ground(x, z):
         return ribbonmod.appliedmod.generated_at(patches, float(x), float(z))
 
+    def unchanged(_x, _z):
+        return 0.0
+
     def finished(sx, sz):
         pad_y = pads.finished_y(sx, sz)
         if pad_y is not None:
             return pad_y
-        g = ground(sx, sz)
-        return None if g is None else g + ribbonmod.delta_at(comps, sx, sz)
+        return ribbonmod.rim_height_after(sx, sz, ground(sx, sz), comps, unchanged)
     tol = ribbonmod.appliedmod.AUTHOR_TOLERANCE_M
     taken_after: dict[tuple[int, int], float] = {}
     taken_gen: dict[tuple[int, int], float] = {}
-    for (zx, zz), comp in comps.items():
-        cx0, cz0 = ribbonmod.tcdata.zone_centre(zx, zz)
-        for i, mod in enumerate(comp.modified_height):
-            if not mod:
-                continue
-            gy, gx = divmod(i, ribbonmod.tcdata.PITCH)
-            wx, wz = ribbonmod.tcdata.sample_world(cx0, cz0, gx, gy)
-            k = (int(round(wx)), int(round(wz)))
-            if k in taken_after:
-                continue
-            g = ground(float(k[0]), float(k[1]))
-            after = g + ribbonmod.delta_at(comps, float(k[0]), float(k[1]))
-            if abs(after - g) > tol:
-                taken_after[k], taken_gen[k] = after, g
+    for sx, sz, delta in ribbonmod.encoded_height_vertices(comps):
+        g = ground(sx, sz)
+        if g is None:
+            raise ValueError(f"{seg['id']}: generated height unread at stamped sample {(sx, sz)}")
+        after = g + delta
+        if abs(after - g) > tol:
+            taken_after[sx, sz], taken_gen[sx, sz] = after, g
     rim = J.rim_transfer(
         taken_after, lambda sx, sz: ground(float(sx), float(sz)), None,
         top=1_000_000,

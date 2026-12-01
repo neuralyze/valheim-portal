@@ -60,6 +60,7 @@ import math
 import os
 import re
 import shutil
+import struct
 import sys
 from pathlib import Path
 
@@ -5294,6 +5295,31 @@ RIM_AFTER_SURFACE_DEPENDS_ON = (
     "every_prior_claim_carried_into_the_zones_it_emits")
 
 
+_COMPILER_HEIGHT_FIELDS = struct.Struct("<ff")
+
+
+def _encoded_height_delta(comp, index: int) -> float:
+    level, smooth = _COMPILER_HEIGHT_FIELDS.unpack(
+        _COMPILER_HEIGHT_FIELDS.pack(comp.level_delta[index], comp.smooth_delta[index]))
+    return level + smooth
+
+
+def encoded_height_vertices(comps: dict):
+    """Changed height samples of the owning zone, at TerrainComp wire precision."""
+    for comp in comps.values():
+        cx, cz = comp.centre
+        for index, modified in enumerate(comp.modified_height):
+            if not modified:
+                continue
+            gy, gx = divmod(index, tcdata.PITCH)
+            # The positive fringe is shared with the next zone, which owns
+            # those samples in the applied-surface reader.
+            if gx == tcdata.PITCH - 1 or gy == tcdata.PITCH - 1:
+                continue
+            x, z = tcdata.sample_world(cx, cz, gx, gy)
+            yield int(x), int(z), _encoded_height_delta(comp, index)
+
+
 def rim_height_after(sx: int, sz: int, gen: float | None, comps: dict,
                      live_delta_at, carries_priors: bool = True,
                      own_samples: bool = True) -> float | None:
@@ -5317,7 +5343,7 @@ def rim_height_after(sx: int, sz: int, gen: float | None, comps: dict,
         if 0 <= gx < tcdata.PITCH and 0 <= gy < tcdata.PITCH:
             k = gy * tcdata.PITCH + gx
             if comp.modified_height[k]:
-                own = comp.level_delta[k]
+                own = _encoded_height_delta(comp, k)
         if own_samples and own is not None:
             return gen + own
         if not carries_priors:
@@ -5418,28 +5444,18 @@ def judge_rim(seg: dict, comps: dict, st: dict, patches: dict, live,
     taken_now: dict[tuple[int, int], float] = {}
     taken_gen: dict[tuple[int, int], float] = {}
     rim_gen_missing = 0
-    for (zx, zz), comp in comps.items():
-        cx0, cz0 = tcdata.zone_centre(zx, zz)
-        for i in range(tcdata.SAMPLES):
-            if not comp.modified_height[i]:
-                continue
-            gy, gx = divmod(i, tcdata.PITCH)
-            wx, wz = tcdata.sample_world(cx0, cz0, gx, gy)
-            sx, sz = int(round(wx)), int(round(wz))
-            gen = appliedmod.generated_at(patches, float(sx), float(sz))
-            if gen is None:
-                rim_gen_missing += 1
-                continue
-            after = gen + delta_at(comps, float(sx), float(sz))
-            now = gen + live.delta_at(float(sx), float(sz))
-            # OWNERSHIP THAT CHANGES HANDS WITHOUT MOVING THE GROUND CANNOT
-            # STEP ANYTHING, so the taken set is the samples this write MOVES.
-            # Using "every sample the compiler holds" would put the whole
-            # carried-forward union in here and put the rim a zone away.
-            if abs(after - now) > appliedmod.AUTHOR_TOLERANCE_M:
-                taken_after[(sx, sz)] = after
-                taken_now[(sx, sz)] = now
-                taken_gen[(sx, sz)] = gen
+    for sx, sz, delta in encoded_height_vertices(comps):
+        gen = appliedmod.generated_at(patches, float(sx), float(sz))
+        if gen is None:
+            rim_gen_missing += 1
+            continue
+        after = gen + delta
+        now = gen + live.delta_at(float(sx), float(sz))
+        # Carried compiler samples and unchanged handoffs do not move ground.
+        if abs(after - now) > appliedmod.AUTHOR_TOLERANCE_M:
+            taken_after[(sx, sz)] = after
+            taken_now[(sx, sz)] = now
+            taken_gen[(sx, sz)] = gen
 
     _gcache: dict[tuple[int, int], float | None] = {}
 

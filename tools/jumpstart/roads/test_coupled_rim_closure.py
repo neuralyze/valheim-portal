@@ -200,5 +200,50 @@ class CoupledRimTests(unittest.TestCase):
                                      J.SLIDE_PER_M + 1e-8)
 
 
+class EmittedRimTests(unittest.TestCase):
+    class Predecessor:
+        def __init__(self, delta):
+            self.delta = delta
+
+        def delta_at(self, x, z):
+            return self.delta(x, z) if callable(self.delta) else self.delta
+
+        def sample(self, x, z, by=None):
+            return self.delta_at(x, z), None
+
+    def judge(self, comps, patches, prior_delta=0.0):
+        stats = {"clip_at": [], "ray_skip_at": [], "closure_refused_at": []}
+        return R.judge_rim({}, comps, stats, patches, self.Predecessor(prior_delta),
+                           R.PadKeepOut([], []), {})
+
+    def test_rim_refuses_step_in_serialized_compiler_not_raw_raster(self):
+        from accept.instruments import GROUND_QUANTUM_M
+
+        comp = R.tcdata.Compiler(0, 0)
+        i = R.tcdata.PITCH // 2
+        raw = 4.5 - 1e-7
+        comp.set_height(i, i, raw)
+        level, smooth = R.tcdata.parse(comp.blob())["heights"][i * R.tcdata.PITCH + i]
+        self.assertEqual(level + smooth, 4.5)
+        # The original slope and unencoded proposal both clear the same gate.
+        rim_height = 44.5 - (J.SLIDE_PER_M + GROUND_QUANTUM_M + 5e-8)
+        patch = R._flat_patch(0, 0, lambda x, z: 40.0 if (x, z) == (0, 0) else rim_height)
+        before = rim_height - 40.0
+        self.assertFalse(J.step_over_limit(40.0 + raw - rim_height, J.SLIDE_PER_M))
+        judged = self.judge({(0, 0): comp}, {"z_0_0": patch},
+                            prior_delta=lambda x, z: before if (x, z) == (0, 0) else 0.0)
+        self.assertEqual(judged["rim"]["verdict"], "REFUSED")
+        self.assertEqual(judged["height_after"](0, 0), 40.0 + level + smooth)
+
+    def test_rim_does_not_charge_a_nonowning_boundary_sample(self):
+        west, east = R.tcdata.Compiler(0, 0), R.tcdata.Compiler(1, 0)
+        west.set_height(R.tcdata.PITCH - 1, R.tcdata.PITCH // 2, 1.0)
+        patches = {f"z_{x}_0": R._flat_patch(x, 0, lambda _x, _z: 40.0) for x in (0, 1)}
+        judged = self.judge({(0, 0): west, (1, 0): east}, patches, prior_delta=1.0)
+        self.assertEqual(judged["height_after"](32, 0), 41.0)
+        self.assertNotIn((32, 0), judged["taken_after"])
+        self.assertEqual(judged["rim"]["verdict"], "CLEAR")
+
+
 if __name__ == '__main__':
     unittest.main()
