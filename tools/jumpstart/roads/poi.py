@@ -567,13 +567,29 @@ def near_centreline(pois: list[Poi], nodes: list[tuple[float, float]],
     """
     if not pois:
         return []
-    d = polyline_dist(nodes, [p.x for p in pois], [p.z for p in pois])
-    out = []
-    for k, p in enumerate(pois):
+    pts = np.asarray(nodes, dtype=np.float64)[:, :2]
+    starts = pts[:-1]
+    # Match the arithmetic of polyline_dist at t=1. In floating point,
+    # a + (b - a) can lie just outside the original endpoint.
+    ends = starts + (pts[1:] - starts)
+    x0, z0 = map(float, np.minimum(starts.min(axis=0), ends.min(axis=0)))
+    x1, z1 = map(float, np.maximum(starts.max(axis=0), ends.max(axis=0)))
+    candidates = []
+    for p in pois:
         hard = p.hard_m(half_width_m)
-        gate = p.gate_m(half_width_m)
         ko = max(p.keepout_m(half_width_m), hard)
-        dk = float(d[k])
+        if (x0 - p.x > ko or p.x - x1 > ko or
+                z0 - p.z > ko or p.z - z1 > ko):
+            continue
+        candidates.append((p, hard, ko))
+    if not candidates:
+        return []
+    d = polyline_dist(pts, [p.x for p, _, _ in candidates],
+                     [p.z for p, _, _ in candidates])
+    out = []
+    for (p, hard, ko), distance in zip(candidates, d):
+        gate = p.gate_m(half_width_m)
+        dk = float(distance)
         if dk <= ko:
             out.append({"name": p.name, "xz": [round(p.x, 1), round(p.z, 1)],
                         "protected": p.protected, "declared_radius_m": p.declared_m,

@@ -83,6 +83,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   centerline no longer substitutes for the survey artifact.
 - Named crossing retries reuse the approach records prepared before anchor
   selection, preserving their measured routing domains and field refusals.
+- Road clearance reports skip objects outside their own keep-out reach of
+  the route bounds, then measure exact polyline distance for every candidate.
 - Native shore-road retries reuse profile fits only when the exact geometry,
   grade ladder, terrain, and held bounds match within the same candidate.
   Routing, candidate order, and physical acceptance checks are unchanged.
