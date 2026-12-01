@@ -2,6 +2,7 @@
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import Mock
 
 import numpy as np
 
@@ -62,6 +63,40 @@ class FixedProfileConstraintsTests(unittest.TestCase):
         self.assertIn(result['joined']['verdict'], ('CLEAR', 'JOINED'))
         np.testing.assert_array_equal(result['y'][[0, -1]], [30.6, 31.6])
         self.assertLessEqual(float(np.max(np.abs(np.diff(result['y'])) / np.diff(s))), .25 + 1e-9)
+
+
+class NativeProfileReuseTests(unittest.TestCase):
+    def test_exact_retry_reuses_fit_but_changed_held_height_is_rejudged(self):
+        from native_profile_cache import NativeProfileFits
+
+        native_fit = Mock(wraps=R.fit_ladder)
+        solve = NativeProfileFits(native_fit)
+        s = np.arange(21, dtype=np.float64)
+        pts = np.column_stack((s, np.zeros_like(s)))
+        terrain = np.full(len(s), 40.)
+        lo, hi = terrain - 7., terrain + 7.
+        held = np.zeros(len(s), dtype=bool)
+        held[[0, -1]] = True
+        lo[held] = hi[held] = terrain[held]
+        free = np.zeros_like(held)
+        params = dict(width_m=4., grade=.625, batter_m=12., lattice_m=1.,
+                      terminal_caps=(True, True))
+        initial = solve(terrain, s, lo, hi, free, [.12, .25], pts=pts, held=held,
+                        **params)
+        self.assertTrue(initial["terrain_feasible"])
+        initial["y"][:] = -100.
+        repeated = solve(terrain.copy(), s.copy(), lo.copy(), hi.copy(),
+                         free.copy(), [.12, .25], pts=pts.copy(), held=held.copy(),
+                         **params)
+        np.testing.assert_array_equal(repeated["y"], terrain)
+        self.assertEqual(native_fit.call_count, 1)
+
+        lo[-1] = hi[-1] = 48.
+        changed = solve(terrain, s, lo, hi, free, [.12, .25], pts=pts, held=held,
+                        **params)
+        self.assertFalse(changed["terrain_feasible"])
+        self.assertEqual(changed["joined"]["verdict"], "REFUSED")
+        self.assertEqual(native_fit.call_count, 2)
 
 
 if __name__ == '__main__':

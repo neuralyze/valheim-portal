@@ -58,6 +58,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Road writes recheck the whole survey band around the routed alignment and
   check ledger freshness only for zones in that band. A plan's covered
   centerline no longer substitutes for the survey artifact.
+- Native shore-road retries reuse profile fits only when the exact geometry,
+  grade ladder, terrain, and held bounds match within the same candidate.
+  Routing, candidate order, and physical acceptance checks are unchanged.
 - Writer-water continuation can advance through the original eligible
   bank-contact combinations after the existing repairs still refuse a
   candidate. It preserves first-contact/profile ordering, immutable landing

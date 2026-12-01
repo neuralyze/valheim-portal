@@ -18,6 +18,7 @@ import numpy as np
 from crossing_contract import BANK_LEVEL_M, transverse_window
 from crossing_physical import CoverageError
 from arrival_geometry import fixed_landing_rejection
+from native_profile_cache import NativeProfileFits
 
 
 def _plain(value):
@@ -304,13 +305,16 @@ class NativeShorePreview:
                     ordinary_origin = origin
         except ValueError:
             return None
+        profile_fit = (NativeProfileFits(kernel.routemod.fit_ladder)
+                       if self._native_writer else None)
+
         def build(**kwargs):
             old_path = sys.path[:]
             try:
                 joint = {}
                 record = kernel.build_segment(
                     field, edge, corridor, self._known_pois,
-                    census=None, joint=joint, **kwargs)
+                    census=None, joint=joint, _profile_fit=profile_fit, **kwargs)
                 return record, joint
             finally:
                 sys.path[:] = old_path

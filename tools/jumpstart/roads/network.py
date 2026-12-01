@@ -2700,7 +2700,8 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                   trim: dict[str, int] | None = None,
                   trim_applied: bool = False,
                   bank_contacts_excluded: list[dict] | None = None,
-                  line_out: list | None = None) -> dict:
+                  line_out: list | None = None,
+                  _profile_fit=None) -> dict:
     """Build/profile against owned terminals; retry another eligible contact.
 
     Local overrides never move another leg's shared anchor or terminal datum.
@@ -2797,7 +2798,8 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                 fld, edge, corr, pois, land_only, fixed_pts, census=census,
                 joint=state, extra_forbid=extra_forbid,
                 extra_guidance=extra_guidance, ceiling=ceiling, trim=trim,
-                trim_applied=trim_applied, line_out=line_out, _search_ends=ends)
+                trim_applied=trim_applied, line_out=line_out, _search_ends=ends,
+                _profile_fit=_profile_fit)
             # Recovery must not price a candidate that already lost its
             # owned landing: another profile cannot repair that geometry.
             landing_failure = None
@@ -2992,7 +2994,8 @@ def _build_with_chord_clearance(fld, edge: dict, corr: routemod.Corridor, pois: 
                   trim: dict[str, int] | None = None,
                   trim_applied: bool = False,
                   line_out: list | None = None,
-                  _search_ends: dict | None = None) -> dict:
+                  _search_ends: dict | None = None,
+                  _profile_fit=None) -> dict:
     """Build a legal alignment, re-searching if a crossing chord cuts a POI.
 
     Extra search clearance is guidance, never a changed physical boundary.
@@ -3013,7 +3016,8 @@ def _build_with_chord_clearance(fld, edge: dict, corr: routemod.Corridor, pois: 
                 joint=joint, extra_forbid=overlay, extra_guidance=extra_guidance,
                 ceiling=ceiling,
                 trim=trim, trim_applied=trim_applied,
-                line_out=line_out, _search_ends=_search_ends)
+                line_out=line_out, _search_ends=_search_ends,
+                _profile_fit=_profile_fit)
         except _StraighteningRefusal as exc:
             if fixed_pts is not None:
                 raise
@@ -3133,7 +3137,8 @@ def _build_segment_once(fld, edge: dict, corr: routemod.Corridor, pois: list,
                   trim: dict[str, int] | None = None,
                   trim_applied: bool = False,
                   line_out: list | None = None,
-                  _search_ends: dict | None = None) -> tuple[dict, tuple]:
+                  _search_ends: dict | None = None,
+                  _profile_fit=None) -> tuple[dict, tuple]:
     """Route and profile one leg.
 
     ``fld`` supplies the original measurement for all physical sampling;
@@ -3827,10 +3832,10 @@ def _build_segment_once(fld, edge: dict, corr: routemod.Corridor, pois: list,
     sa_grade, sa_batter, sa_lattice = writer_batter()
     terminal_caps, terminal_owners = _declared_terminal_caps(
         edge, pts, lo, free, abutments)
-    fl = routemod.fit_ladder(t, s, lo, hi, free, ladder, pts=pts,
-                             width_m=width_m, grade=sa_grade,
-                             batter_m=sa_batter, lattice_m=sa_lattice, held=held,
-                             terminal_caps=terminal_caps)
+    fit_ladder = routemod.fit_ladder if _profile_fit is None else _profile_fit
+    fl = fit_ladder(t, s, lo, hi, free, ladder, pts=pts, width_m=width_m,
+                    grade=sa_grade, batter_m=sa_batter, lattice_m=sa_lattice,
+                    held=held, terminal_caps=terminal_caps)
     fit, g_max = fl["fit"], fl["rung"]
     relaxed_to = (ladder[-1] if not fl["terrain_feasible"]
                   else None if g_max == design_rung else g_max)
