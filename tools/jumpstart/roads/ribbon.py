@@ -225,20 +225,42 @@ def segment_zones(nodes: list, is_bridge: list, width_m: float,
     """
     half = width_m / 2.0 + shoulder_m + batter_m
     zones: set[tuple[int, int]] = set()
-    prev = None
+    prev = last = None
+
+    def offsets(x, z):
+        return (tcdata.zone_of(x - half, z - half),
+                tcdata.zone_of(x, z),
+                tcdata.zone_of(x + half, z + half))
+
+    def add(sample):
+        nonlocal last
+        if sample != last:
+            low, mid, high = sample
+            zones.update((x, z) for x in {low[0], mid[0], high[0]}
+                         for z in {low[1], mid[1], high[1]})
+            last = sample
+
     for (x, z), br in zip(nodes, is_bridge):
         if br:
             prev = None
             continue
-        pts = [(x, z)]
-        if prev is not None:
+        if prev is None:
+            add(offsets(x, z))
+        else:
             px, pz = prev
-            n = max(1, int(math.ceil(math.hypot(x - px, z - pz))))
-            pts = [(px + (x - px) * k / n, pz + (z - pz) * k / n) for k in range(n + 1)]
-        for cx, cz in pts:
-            for dx in (-half, 0.0, half):
-                for dz in (-half, 0.0, half):
-                    zones.add(tcdata.zone_of(cx + dx, cz + dz))
+            dx, dz = x - px, z - pz
+            n = max(1, math.ceil(math.hypot(dx, dz)))
+            first = offsets(px, pz)
+            # Preserve k=n arithmetic even when rounding puts it in a
+            # different zone from the unsampled endpoint (x, z).
+            end = offsets(px + dx * n / n, pz + dz * n / n)
+            add(first)
+            # Each axis moves monotonically. If neither endpoint changes
+            # the zone at any offset, no intermediate 1 m sample can.
+            if first != end:
+                for k in range(1, n):
+                    add(offsets(px + dx * k / n, pz + dz * k / n))
+                add(end)
         prev = (x, z)
     return sorted(zones)
 
