@@ -576,18 +576,31 @@ class Corridor:
         i0, j0 = self.cell_of(x, z)
         if not self.wet[i0, j0] and not self.blocked(i0, j0):
             return i0, j0
-        r = int(search_m / self.cell_m)
         best = None
-        for di in range(-r, r + 1):
-            for dj in range(-r, r + 1):
-                i, j = i0 + di, j0 + dj
-                if not (0 <= i < self.m and 0 <= j < self.m):
-                    continue
-                if self.wet[i, j] or self.blocked(i, j):
-                    continue
-                d = di * di + dj * dj
-                if best is None or d < best[0]:
-                    best = (d, i, j)
+
+        def visit(i, j):
+            nonlocal best
+            d = (i - i0)**2 + (j - j0)**2
+            if best is not None and (d, i, j) >= best:
+                return
+            if not self.wet[i, j] and not self.blocked(i, j):
+                best = d, i, j
+
+        last = self.m - 1
+        reach = min(int(search_m / self.cell_m), max(i0, j0, last-i0, last-j0))
+        for r in range(1, reach + 1):
+            ilo, ihi, jlo, jhi = i0-r, i0+r, j0-r, j0+r
+            for i in (ilo, ihi):
+                if 0 <= i <= last:
+                    for j in range(max(jlo, 0), min(jhi, last) + 1):
+                        visit(i, j)
+            for j in (jlo, jhi):
+                if 0 <= j <= last:
+                    for i in range(max(ilo + 1, 0), min(ihi - 1, last) + 1):
+                        visit(i, j)
+            # The next ring cannot win, even on a row-major tie.
+            if best is not None and best[0] < (r + 1)**2:
+                break
         if best is None:
             raise ValueError(f"no allowed cell within {search_m} m of ({x}, {z})")
         return best[1], best[2]

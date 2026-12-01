@@ -129,6 +129,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Generated trunk crossings use the wet-clearance datum for both road banks
   and the deck. Their approach proof rejects slopes over the trunk design
   limit, and rooted surveys keep each nominated landmass distinct.
+- Road routing searches outward from blocked endpoints and stops once a
+  nearer cell cannot exist. Wet exclusions and row-major ties are unchanged.
 - Settlement pad writes refuse new unsafe exterior steps or unread rim
   samples before emission. The check uses generated ground plus the actual
   predecessor compiler state and tests heights at compiler precision.
