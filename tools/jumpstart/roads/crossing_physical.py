@@ -20,6 +20,7 @@ import worldseed
 from crossing_contract import (
     BANK_LEVEL_M, WIDTH_M, STATION_M, SIMPLIFY_TOL_M,
     bank_level_mask, straighten, transverse_window)
+from crossing_sampling import TILE_PITCH_M, generated_many
 
 
 class CoverageError(ValueError):
@@ -43,7 +44,7 @@ class PhysicalFields:
         # Frames are fixed measurement metadata. Index their extents once,
         # while retaining every overlapping source and reading heights afresh.
         self._tiles = {}
-        pitch = fieldmod.HEIGHTMAP_ZONE_M
+        pitch = TILE_PITCH_M
         for f in self.fields:
             x0, z0 = f.x0, f.z0
             x1, z1 = x0+f.n-1, z0+f.n-1
@@ -57,8 +58,7 @@ class PhysicalFields:
             tile: tuple(entries) for tile, entries in self._tiles.items()})
 
     def _covering(self, x, z, tolerance=0.0):
-        pitch = fieldmod.HEIGHTMAP_ZONE_M
-        tile = (math.floor(x/pitch), math.floor(z/pitch))
+        tile = (math.floor(x/TILE_PITCH_M), math.floor(z/TILE_PITCH_M))
         return (f for f, x0, x1, z0, z1 in self._tiles.get(tile, ())
                 if x0-tolerance <= x <= x1+tolerance
                 and z0-tolerance <= z <= z1+tolerance)
@@ -125,7 +125,6 @@ class PhysicalFields:
                                for x, z in zip(xs.flat, zs.flat)],
                               dtype=np.float64).reshape(xs.shape)
         else:
-            from crossing_sampling import generated_many
             values = generated_many(self.fields, self._tiles, xs, zs, CoverageError)
         if native and all(f.step == 1.0 and f.x0 == round(f.x0)
                           and f.z0 == round(f.z0) for f in self.fields):

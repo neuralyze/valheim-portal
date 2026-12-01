@@ -6,7 +6,8 @@ import sys
 
 import numpy as np
 
-import field as fieldmod
+# Crossing lookups use uncentred bins for dispatch only, not game zones.
+TILE_PITCH_M = 64.0
 
 
 _QUERY_CHUNK = 8192
@@ -15,10 +16,9 @@ _QUERY_CHUNK = 8192
 def _raise_vertex(tiles, x, z, error_type):
     """Replay only a refused vertex to retain scalar diagnostics and precedence."""
     x, z = int(x), int(z)
-    pitch = fieldmod.HEIGHTMAP_ZONE_M
     values = [f.at(x, z)
               for f, x0, x1, z0, z1 in
-              tiles.get((math.floor(x/pitch), math.floor(z/pitch)), ())
+              tiles.get((math.floor(x/TILE_PITCH_M), math.floor(z/TILE_PITCH_M)), ())
               if x0-1e-6 <= x <= x1+1e-6 and z0-1e-6 <= z <= z1+1e-6]
     if not values or not all(math.isfinite(v) for v in values):
         raise error_type(f"unread rendered Heightmap vertex ({x}, {z})")
@@ -35,13 +35,12 @@ def _vertices(tiles, xs, zs, error_type):
     high = np.full(count, -np.inf)
     seen = np.zeros(count, dtype=bool)
     bad = np.zeros(count, dtype=bool)
-    pitch = fieldmod.HEIGHTMAP_ZONE_M
     # Keep both float64 tile coordinates exactly, without the structured-row
     # sort used by unique(axis=0). Complex ordering is the same lexicographic
     # (x, z) ordering; assigning components avoids arithmetic on coordinates.
     keys = np.empty(count, dtype=np.complex128)
-    keys.real = np.floor(xs/pitch)
-    keys.imag = np.floor(zs/pitch)
+    keys.real = np.floor(xs/TILE_PITCH_M)
+    keys.imag = np.floor(zs/TILE_PITCH_M)
     tile_keys, inverse = np.unique(keys, return_inverse=True)
     for group, tile in enumerate(tile_keys):
         positions = np.flatnonzero(inverse == group)
