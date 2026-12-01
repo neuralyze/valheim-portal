@@ -123,7 +123,8 @@ class ObservedGroundTests(unittest.TestCase):
 
 
 class RoadWriterCensusTests(unittest.TestCase):
-    def run_writer(self, *, unread=False, regenerated_zone=None, include_census=True):
+    def run_writer(self, *, unread=False, regenerated_zone=None, include_census=True,
+                   body_distance=None, waiver=False):
         import junction
 
         class ReachedJunction(Exception):
@@ -133,8 +134,11 @@ class RoadWriterCensusTests(unittest.TestCase):
         cells = C.cells_for_band(nodes, 16.)
         if unread:
             cells.remove((1, 0))
+        bodies = [C.Body("standing-house", 41., 8. + body_distance, 40., 0., 1, 1,
+                         {"wood_floor": 1}, "fixture", "2026-01-01T00:00:00Z")
+                  ] if body_distance is not None else []
         census = C.Census("FIX", "FIX", "2026-01-01T00:00:00Z", "fixture",
-                          16., cells, [], observed_objects=[])
+                          16., cells, bodies, observed_objects=[])
         self.assertEqual(C.coverage_gate(nodes, census)["verdict"], "COVERED")
         record = dict(id="census-road", nodes=nodes, is_bridge=[False, False],
                       width_m=6., profile_y=[40., 40.],
@@ -155,6 +159,8 @@ class RoadWriterCensusTests(unittest.TestCase):
                     "--segments", str(road), "--actor", "test"]
             if include_census:
                 argv += ["--census", str(observed)]
+            if waiver:
+                argv += ["--census-waiver", "documented coverage exception"]
             stack.enter_context(redirect_stdout(io.StringIO()))
             # Isolate the census gate from independent profile/POI inputs and
             # stop before the next write precondition. No runtime is contacted.
@@ -188,6 +194,17 @@ class RoadWriterCensusTests(unittest.TestCase):
     def test_old_centerline_label_without_census_does_not_authorize_write(self):
         with self.assertRaisesRegex(SystemExit, "requires --census"):
             self.run_writer(include_census=False)
+
+    def test_fresh_full_band_does_not_authorize_a_known_body_conflict(self):
+        for waiver in (False, True):
+            with (self.subTest(waiver=waiver),
+                  self.assertRaisesRegex(
+                      SystemExit, r"protected census bodies inside hard clearance: 1\. "
+                      r"standing-house.*6\.0 m.*9\.0 m")):
+                self.run_writer(body_distance=6., waiver=waiver)
+
+    def test_body_at_the_hard_clearance_limit_does_not_refuse_the_write(self):
+        self.assertTrue(self.run_writer(body_distance=9.))
 
 
 if __name__ == "__main__":

@@ -11960,16 +11960,15 @@ def main() -> int:
     # the difference between a waiver and a default.
     ap.add_argument("--census",
                     help="the census artefact this plan was routed against. "
-                         "Re-checked HERE -- coverage and freshness -- "
+                         "Re-checked HERE for coverage, freshness and protected body clearance, "
                          "because a plan that was covered when it was written "
                          "is not covered any more once its zones have been "
                          "regenerated.")
     ap.add_argument("--census-waiver",
                     help="write a segment whose plan carries no census "
                          "verdict. Requires a reason, which is recorded in "
-                         "the ledger. Every road on Ulfsland was written this "
-                         "way; 42 of the 48 bodies that block a walker were "
-                         "already standing when their road was written.")
+                         "the ledger. Does not override a known protected "
+                         "body conflict in a supplied census.")
     ap.add_argument("--junction-accept",
                     help="JSON of {\"A|B\": {\"spread_m\": x, \"reason\": "
                          "\"...\"}} waivers for junction disagreements this "
@@ -12144,6 +12143,15 @@ def main() -> int:
                 f"this census was taken (e.g. {fresh['stale'][:2]}), so it is a "
                 f"reading of a different world. Re-survey, or pass "
                 f"--census-waiver with a reason.")
+        blocked = [row for row in near if row["violates_hard"]]
+        if blocked:
+            hit = blocked[0]
+            raise SystemExit(
+                f"REFUSING BEFORE THE WRITE: protected census bodies inside "
+                f"hard clearance: {len(blocked)}. {hit['name']} at {hit['xz']} "
+                f"is {hit['centreline_dist_m']} m from the centreline; "
+                f"requires {hit['hard_m']} m. Re-route or re-terminate "
+                "without moving the protected bodies.")
     elif not args.census_waiver:
         raise SystemExit(
             "REFUSING BEFORE THE WRITE: this road requires --census to "
