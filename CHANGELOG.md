@@ -121,6 +121,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   within one contact when terrain, routing policy, and masks match exactly.
 - Shore-road rebuilds for one contact reuse the unchanged native edge prices
   while applying the current guidance and hard masks on every terminal search.
+- Generated waterfronts reject road approaches that exceed their authored
+  road grade. Unowned shore landings can try the dry-road height; the road,
+  dock, ferry clearance and spawn plan all use the measured landing datum.
 - Settlement pad writes refuse new unsafe exterior steps or unread rim
   samples before emission. The check uses generated ground plus the actual
   predecessor compiler state and tests heights at compiler precision.

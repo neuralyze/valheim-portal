@@ -456,7 +456,8 @@ def _dock_contact(source, far, surface):
     def checker():
         bed = S.A.Bed.applied(lambda x, z: surface.at(x, z)[0],
                               "seed-scoped measured generated Heightmap")
-        pieces = ((site["id"], S.waterfront_pieces(site, bed)) for site in (source, far))
+        pieces = ((site["id"], S.waterfront_pieces(site, bed, level_y=S.deck_level(site)))
+                  for site in (source, far))
         return voyage_contact(pieces, source["boat"], hulls=S.WF.measured_hulls(surface))
 
     def contact(a, b):
@@ -477,7 +478,7 @@ def _reverse_arrival(site, surface, occupied):
         return None
     bed = S.A.Bed.applied(lambda x, z: surface.at(x, z)[0],
                           "seed-scoped measured generated Heightmap")
-    pieces = S.waterfront_pieces(site, bed)
+    pieces = S.waterfront_pieces(site, bed, level_y=S.deck_level(site))
     clearance = boat_clearance(pieces, boat, hulls=S.WF.measured_hulls(surface))
     if not clearance["ok"]:
         return None
@@ -634,7 +635,8 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
                                  progress=progress, native_preview=native_preview,
                                  pad_keepouts=pad_keepouts,
                                  resume_scope=[source_scope, source["root"], source["bearing"],
-                                               source["length_m"], source["occupied_bounds"]],
+                                               source["length_m"], source["occupied_bounds"],
+                                               S.deck_level(source)],
                                  search_notes=far_notes)
                     return True
                 except S.ShoreSearchRefusal as exc:
@@ -767,7 +769,8 @@ def selftest():
         visited.append(side["id"])
         x = side["boat"]["x"]
         candidate = dict(side, root=(x, 0.), bearing=0., length_m=20.,
-                         occupied_bounds=[x-1., x+1., -1., 1.])
+                          occupied_bounds=[x-1., x+1., -1., 1.],
+                          road_preview=dict(arrival_level_y=S.DECK_Y))
         if not accept(candidate):
             raise AssertionError("unread voyage became a normal ferry candidate refusal")
 

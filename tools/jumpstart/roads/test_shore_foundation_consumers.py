@@ -2,6 +2,7 @@
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import yaml
@@ -21,12 +22,10 @@ def geometry(kind="jetty", **changes):
     return spec
 
 
-def coast():
-    n = 257
+def coast(*, deck_y=S.DECK_Y, dry_run=0., n=257):
     axis = np.arange(n, dtype=float) - n // 2
     z = np.broadcast_to(axis[:, None], (n, n))
-    heights = np.where(z <= 0., S.DECK_Y,
-                       np.maximum(20., S.DECK_Y - .8*z)).astype(np.float32)
+    heights = np.maximum(20., deck_y - .8*np.maximum(z - dry_run, 0.)).astype(np.float32)
     field = S.W.Field("foundation-coast", 0., 0., n/2, 1., n,
                       heights, np.ones((n, n), np.uint8))
     fields = {field.id: field}
@@ -41,6 +40,7 @@ def site_on_coast(kind):
     bx, bz = S._boat_pose(spec["root"], spec["bearing"], spec["length_m"],
                           kind, spec["width_m"])
     spec.update(pile_prefab=prefab, structural=verdict,
+                road_preview=dict(arrival_level_y=S.DECK_Y),
                 boat=dict(prefab=S.VESSEL, x=bx, y=S.W.WATER_LEVEL, z=bz, yaw=0.))
     return spec, pieces, fields, surface
 
@@ -125,6 +125,80 @@ class ShoreFoundationConsumerTests(unittest.TestCase):
                 self.assertEqual(model["pieces"], NT._piece_rows(dock["wire"]))
                 self.assertTrue(any(p["prefab"] == "stone_pillar" for p in model["pieces"]))
                 self.assertFalse(any(op["op"] == "terrain_write" for op in model["ops"]))
+
+    def test_published_datum_controls_the_road_and_rebuilt_dock(self):
+        level_y = S.W.WATER_LEVEL + S.route.ROAD_FREEBOARD_M
+        _, surface = coast(deck_y=level_y, dry_run=4.)
+        site = geometry(length_m=32., island="coast", patch="foundation-coast",
+                        measurement_patch="foundation-coast", why="measured",
+                        arrive_bearing_deg=180.,
+                        road_preview=dict(arrival_level_y=level_y))
+        bed = S.A.Bed.applied(lambda x, z: surface.at(x, z)[0], "measured coast")
+        site["pile_prefab"], _, _ = S.select_foundation(site, bed, level_y=level_y)
+        bx, bz = S._boat_pose(site["root"], site["bearing"], site["length_m"],
+                             site["kind"], site["width_m"])
+        site["boat"] = dict(prefab=S.VESSEL, x=bx, y=S.W.WATER_LEVEL, z=bz, yaw=0.)
+        selected = yaml.safe_load(yaml.safe_dump(site))
+        road = S.road_nodes([selected])[site["node"]]
+        self.assertEqual(road["level_y"], level_y)
+        model = SB.plan_site(selected, surface)
+        self.assertTrue(model["boat_clearance"]["ok"])
+        self.assertEqual(model["ops"][0]["params"]["anchor"]["y"], level_y)
+        floor_top = S.A.facts()["wood_floor"].hi[1]
+        floors = [row for row in model["pieces"] if row["prefab"] == "wood_floor"]
+        self.assertTrue(floors)
+        for row in floors:
+            self.assertAlmostEqual(row["pos"][1] + floor_top, level_y, places=3)
+
+    def test_native_shore_requires_a_supported_class_appropriate_datum(self):
+        import ribbon
+        from road_requirements import ground_grade_refusal, measure_ground_grade
+        from shore_rays import ShoreRays
+        from shore_road_preview import NativeShorePreview
+        from test_native_shore_preview import SOURCE_ID, TERMINAL_ID
+
+        floor = S.W.WATER_LEVEL + S.route.ROAD_FREEBOARD_M
+        requirement = dict(id="measured-dry-floor", anchor=SOURCE_ID,
+                           node=TERMINAL_ID, kind="jetty", cls="spur", width_tiles=2)
+
+        def graph(field, cls):
+            corridor = S.route.Corridor(field, cell_m=4., grade_max=S.route.GRADE[cls])
+            return S.geography.RoadGraph(field, cls=cls,
+                forbid=np.zeros((corridor.m, corridor.m), dtype=bool))
+
+        aims = ShoreRays.aims
+
+        def fixed_contact(ray, length, need):
+            return [row for row in aims(ray, length, need) if row[1] == 0] if length == 32 else []
+
+        root = (0., 0.)
+        def solve(ground_level, *, source_datum=None):
+            fields, surface = coast(deck_y=ground_level, dry_run=4., n=1537)
+            field_id, = fields
+            source = dict(xz=(0., -100.), patch=field_id, island="numeric")
+            if source_datum is not None:
+                source["level_y"] = source_datum
+            preview = NativeShorePreview(native_writer=True)
+            kernel = preview._prepare()
+            kernel.writer_patches = lambda _f, zones: {
+                f"z_{x}_{z}": ribbon._flat_patch(x, z, lambda a, b: surface.at(a, b)[0])
+                for x, z in zones}
+            kernel.writer_keepouts = lambda zones: []
+            # Isolate one actual contact, not its route, emitted terrain or berth.
+            with (patch.object(S, "_shore_candidates", return_value=([root], None)),
+                  patch.object(ShoreRays, "aims", fixed_contact)):
+                return S.solve_site(requirement, {SOURCE_ID: source}, fields,
+                                    native_preview=preview, graph_factory=graph)
+
+        selected = solve(floor)
+        record = selected["road_preview"]["native_approach"]
+        self.assertIsNone(ground_grade_refusal(measure_ground_grade(record), "spur"))
+        self.assertEqual(S.road_nodes([selected])[TERMINAL_ID]["level_y"], floor)
+        self.assertTrue(selected["structural"]["ok"])
+        self.assertTrue(selected["boat_clearance"]["ok"])
+        self.assertEqual(selected["root"], list(root))
+        with self.assertRaisesRegex(S.ShoreSearchRefusal, r"emitted ground grade .* > 12%"):
+            solve(S.DECK_Y, source_datum=floor)
 
     def test_supported_stone_cannot_accept_a_boat_inside_its_pier(self):
         site, pieces, fields, surface = site_on_coast("jetty")

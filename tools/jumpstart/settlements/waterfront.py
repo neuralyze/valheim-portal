@@ -777,7 +777,7 @@ class _GeneratedSites(Mapping):
         rows = {}
         for site in shores.load():
             ux, uz = A._unit(site["bearing"])
-            rows[site["id"]] = dict(site, deck_top_y=shores.DECK_Y,
+            rows[site["id"]] = dict(site, deck_top_y=shores.deck_level(site),
                 head=(site["root"][0] + ux * site["length_m"],
                       site["root"][1] + uz * site["length_m"]),
                 berth_seed_xz=(site["boat"]["x"], site["boat"]["z"]))
@@ -2627,7 +2627,7 @@ def cmd_retire(args) -> int:
                 fld = f
     ground, bed = CP.profiles(fld)
     import shores
-    pieces = shores.waterfront_pieces(s, bed)
+    pieces = shores.waterfront_pieces(s, bed, level_y=shores.deck_level(s))
     keep = [p for p in pieces
             if not any(math.hypot(p.x - tx, p.z - tz) < 0.6
                        for tx, tz in spec["tiles"])]

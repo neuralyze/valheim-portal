@@ -43,9 +43,10 @@ def plan_site(site, surface):
 def _plan_site(site, surface, hulls):
     root, bearing = site["root"], site["bearing"]
     ground = lambda x, z: surface.at(x, z)[0]
-    NT._root_access(ground(*root), S.DECK_Y, site["id"])
+    level = S.deck_level(site)
+    NT._root_access(ground(*root), level, site["id"])
     bed = S.A.Bed.applied(ground, "this seed's rendered field plus current world's ordered applied terrain")
-    pieces = S.waterfront_pieces(site, bed)
+    pieces = S.waterfront_pieces(site, bed, level_y=level)
     verdict = S.A.verify(pieces, bed, note=site["id"])
     if not verdict["ok"]:
         raise SystemExit(f"{site['id']}: actual applied-ground support refuses: {verdict['failures']}")
@@ -61,7 +62,7 @@ def _plan_site(site, surface, hulls):
     segment = ROAD_OF.get(site["node"])
     commands = [S.A.command(piece) for piece in pieces]
     dock_op = NT._plan_op(site["id"], commands,
-                          [root[0], S.DECK_Y, root[1]], segment or "ferry-east-isle")
+                          [root[0], level, root[1]], segment or "ferry-east-isle")
     dock_op["meta"].update(shore_terminal=site["id"], structural_verdict=verdict,
                            pile_prefab=site.get("pile_prefab", "wood_pole_log_4"),
                            boat_clearance=clearance)

@@ -649,7 +649,8 @@ def build(fields: dict, default_patch: str) -> dict:
         fld = fields[spec["measurement_patch"]]
         ground, bed = profiles(fld)
         import shores
-        pieces = shores.waterfront_pieces(spec, bed)
+        level = shores.deck_level(spec)
+        pieces = shores.waterfront_pieces(spec, bed, level_y=level)
         from shore_solids import boat_clearance
         clearance = boat_clearance(pieces, spec["boat"])
         if not clearance["ok"]:
@@ -668,7 +669,7 @@ def build(fields: dict, default_patch: str) -> dict:
             id=spec["id"], role=spec["role"], kind=spec["kind"],
             provisional=False,
             root=list(spec["root"]), bearing_deg=spec["bearing"],
-            length_m=spec["length_m"], deck_y=A.DECK_Y,
+            length_m=spec["length_m"], deck_y=level,
             pile_prefab=spec.get("pile_prefab", "wood_pole_log_4"),
             boat_clearance=clearance,
             head_xz=[round(head_x, 1), round(head_z, 1)],

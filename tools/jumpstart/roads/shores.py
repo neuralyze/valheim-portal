@@ -262,6 +262,11 @@ def load(*, required=True):
     if len(sites) != len(REQUIREMENTS) + 1 or {s.get("node") for s in sites} != ({r["node"] for r in REQUIREMENTS} | {"ferry-terminal-eastisle"}):
         raise SystemExit(f"REFUSING {path}: missing, duplicate or extra named waterfront requirements")
     require_pairs(sites)
+    try:
+        for site in sites:
+            deck_level(site)
+    except ValueError as exc:
+        raise SystemExit(f"REFUSING {path}: {exc}; rerun shore producer") from exc
     if any(site.get("pile_prefab", "wood_pole_log_4") not in A.JETTY_PILE_PREFABS
            for site in sites):
         raise SystemExit(f"REFUSING {path}: unmeasured waterfront pile prefab")
@@ -273,7 +278,7 @@ def load(*, required=True):
     return sites
 
 
-def approach(surf, root, bearing, width_m, *, length_m=BANK_LEVEL_M):
+def approach(surf, root, bearing, width_m, *, length_m=BANK_LEVEL_M, level_y=DECK_Y):
     """The existing straight reciprocal road approach, on measured dry ground.
 
     The first metre meets the deck within the player's 0.35m step limit; the
@@ -283,7 +288,7 @@ def approach(surf, root, bearing, width_m, *, length_m=BANK_LEVEL_M):
     ux, uz = A._unit(bearing)
     lx, lz = uz, -ux
     bench_lats = footprint_offsets(width_m)
-    previous = DECK_Y
+    previous = level_y
     for along in np.arange(0.0, length_m + 0.5, 1.0):
         hs = [surf.at(root[0] - ux * along + lx * across,
                       root[1] - uz * along + lz * across)[0]
@@ -298,14 +303,14 @@ def approach(surf, root, bearing, width_m, *, length_m=BANK_LEVEL_M):
             return False
         previous = height
         # The constructor holds this whole level bench, including shoulders,
-        # at DECK_Y. Shoulders may use the unchanged cut/fill allowance; they
-        # need not satisfy the carriageway's natural-relief comfort rule.
+        # at the selected level. Shoulders may use the unchanged cut/fill
+        # allowance instead of the carriageway's natural-relief rule.
         # Sample through the real surface so missing coverage stays explicit.
         for across in bench_lats:
             h = surf.at(root[0] - ux * along + lx * across,
                         root[1] - uz * along + lz * across)[0]
             if (not math.isfinite(h) or h < W.WATER_LEVEL
-                    or abs(h - DECK_Y) > route.CUT_FILL_MAX):
+                    or abs(h - level_y) > route.CUT_FILL_MAX):
                 return False
     # The ordinary ground ribbon has a round cap beyond its terminal root.
     # Those native integer samples are still road-owned terrain: a dry
@@ -322,7 +327,7 @@ def approach(surf, root, bearing, width_m, *, length_m=BANK_LEVEL_M):
                 continue
             h = surf.at(float(x), float(z))[0]
             if (not math.isfinite(h) or h < W.WATER_LEVEL
-                    or abs(h - DECK_Y) > route.CUT_FILL_MAX):
+                    or abs(h - level_y) > route.CUT_FILL_MAX):
                 return False
     return True
 
@@ -384,18 +389,18 @@ def emitted_pieces(pieces):
             for p in pieces]
 
 
-def waterfront_pieces(spec, bed):
+def waterfront_pieces(spec, bed, *, level_y=DECK_Y):
     """Regenerate one selected design, on the exact poses the native wire emits."""
     pile_prefab = spec.get("pile_prefab", "wood_pole_log_4")
     if pile_prefab not in A.JETTY_PILE_PREFABS:
         raise ValueError(f"{spec['id']}: unmeasured waterfront pile prefab {pile_prefab!r}")
     if spec["kind"] == "slip":
         pieces = A.slip(spec["root"], spec["bearing"], spec["length_m"],
-                        spec["inner_width_m"], DECK_Y, bed,
+                        spec["inner_width_m"], level_y, bed,
                         name=spec["id"], pile_prefab=pile_prefab)
     else:
         pieces = A.jetty(spec["root"], spec["bearing"], spec["length_m"],
-                         DECK_Y, bed, width_tiles=spec.get("width_tiles", 2),
+                         level_y, bed, width_tiles=spec.get("width_tiles", 2),
                          name=spec["id"], pile_prefab=pile_prefab)
     pieces = emitted_pieces(pieces)
     A.refuse_on_seating(pieces, bed, spec["id"])
@@ -409,7 +414,7 @@ class FoundationRefusal(ValueError):
         super().__init__(f"{site}: measured pile foundations refused: {attempts}")
 
 
-def select_foundation(spec, bed):
+def select_foundation(spec, bed, *, level_y=DECK_Y):
     """Timber first; only an actual seating/support refusal permits stone.
 
     A persisted choice is binding, never authority for skipping physical checks
@@ -420,7 +425,7 @@ def select_foundation(spec, bed):
     attempts = []
     for pile_prefab in choices:
         try:
-            pieces = waterfront_pieces(dict(spec, pile_prefab=pile_prefab), bed)
+            pieces = waterfront_pieces(dict(spec, pile_prefab=pile_prefab), bed, level_y=level_y)
         except A.SeatingRefusal as exc:
             attempts.append(dict(pile_prefab=pile_prefab, seating_refusal=str(exc)))
             continue
@@ -674,9 +679,10 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                progress=None, native_preview=None, pad_keepouts=None,
                resume_scope=None, search_notes=None):
     """Search ALL measured same-component shoreline samples, not a pinned seed."""
+    from shore_road_preview import NativeShorePreview
     if native_preview is None:
-        from shore_road_preview import NativeShorePreview
         native_preview = NativeShorePreview(pad_keepouts=pad_keepouts)
+    native_writer = isinstance(native_preview, NativeShorePreview) and native_preview._native_writer
     if requirement.get("large_ship") and not requirement.get("vessel"):
         import north_transport
         failures = []
@@ -767,6 +773,32 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
     rejected = {"road": 0, "approach": 0, "water": 0, "hull": 0, "support": 0,
                 "aim_evaluations": 0}
     notes = {} if search_notes is None else search_notes
+    levels = (DECK_Y,)
+    if native_writer:
+        from road_requirements import ground_grade_refusal, measure_ground_grade
+        build_preview = native_preview
+
+        def checked_preview(**query):
+            result = build_preview(**query)
+            if result is None:
+                return None
+            record = result["native_approach"]
+            why = ground_grade_refusal(measure_ground_grade(record), requirement["cls"])
+            if why is not None:
+                notes["road_grade"] = f"{record['id']}: {why}"
+                return None
+            return result
+
+        # Put the authored-grade check inside the contact receipt so that
+        # resumption does not replay a physically rejected road proposal.
+        native_preview = checked_preview
+
+        # The site is not published yet. Give an ordinary dry approach a
+        # level entrance without moving an existing source bank or pad.
+        floor = W.WATER_LEVEL + route.ROAD_FREEBOARD_M
+        if (node.get("level_y") is None and not node.get("crossing")
+                and not node.get("source_footprint") and floor > DECK_Y):
+            levels = (floor, DECK_Y)
     road_cache = {}
     from shore_rays import ShoreRays
     roots = zip(candidates, reachable)
@@ -778,10 +810,8 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
         ordered = enumerate(roots, 1)
     if surface is None and graph_factory is None and resume_scope == "ordinary-shore":
         from functools import partial
-        from shore_road_preview import NativeShorePreview
         checkpoint_contact = getattr(progress, "preview_contact", None)
-        if (checkpoint_contact is not None and type(native_preview) is NativeShorePreview
-                and native_preview._native_writer):
+        if checkpoint_contact is not None and native_writer:
             native_preview = partial(checkpoint_contact, native_preview)
     for root_index, (root, reached) in ordered:
         if not reached:
@@ -817,7 +847,7 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                     "root": list(root), "length": length, "bearing": None,
                     "elapsed_seconds": round(time.monotonic() - started, 1),
                     "counters": rejected})
-            for _, bearing in sorted(aims):
+            for bearing, level in ((b, y) for _, b in sorted(aims) for y in levels):
                 if progress is not None:
                     progress({"requirement_id": requirement["id"], "phase": "search",
                         "root_index": root_index, "root_total": len(candidates),
@@ -825,15 +855,16 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                         "vessel": vessel,
                         "elapsed_seconds": round(time.monotonic() - started, 1),
                         "counters": rejected})
-                landing_ok = None if landing_cache is None else landing_cache.get(bearing)
+                landing_key = bearing, level
+                landing_ok = None if landing_cache is None else landing_cache.get(landing_key)
                 if landing_ok is None:
-                    landing_ok = approach(surf, root, bearing, width)
+                    landing_ok = approach(surf, root, bearing, width, level_y=level)
                     if landing_cache is not None:
-                        landing_cache[bearing] = landing_ok
+                        landing_cache[landing_key] = landing_ok
                 if not landing_ok:
                     rejected["approach"] += 1
                     continue
-                key = root, bearing
+                key = root, bearing, level
                 if key in road_cache and road_cache[key] is None:
                     rejected["road"] += 1
                     continue
@@ -859,12 +890,12 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                         # seating or support. Missing dock samples are not a
                         # result; in that case retain the road-first check.
                         try:
-                            structure = select_foundation(geometry, bed)
+                            structure = select_foundation(geometry, bed, level_y=level)
                         except MissingGeneratedCoverage:
                             pass
                     if key not in road_cache:
                         road_cache[key] = road_preview(
-                            graph, surf, node, root, bearing, width,
+                            graph, surf, node, root, bearing, width, level_y=level,
                             source_approaches=source_approaches,
                             native_preview=native_preview, source_id=anchor_id,
                             terminal_id=requirement.get("node"))
@@ -878,7 +909,7 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                         rejected["hull"] += 1
                         continue
                     if structure is None:
-                        structure = select_foundation(geometry, bed)
+                        structure = select_foundation(geometry, bed, level_y=level)
                     pile_prefab, pieces, verdict = structure
                 except FoundationRefusal as exc:
                     rejected["support"] += 1
@@ -920,6 +951,8 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                     continue
                 return candidate
     raise ShoreSearchRefusal(f"REFUSING {requirement['id']}: all {len(candidates)} measured shore candidates fail production road/approach/water/hull/support criteria: {rejected}; required site remains unmet"
+                     + (f"\nLast road-grade refusal: {notes['road_grade']}"
+                        if "road_grade" in notes else "")
                      + (f"\nLast foundation refusal: {notes['foundation']}"
                         if "foundation" in notes else "")
                      + (f"\nLast structure/hull refusal: {notes['boat']}"
@@ -963,11 +996,20 @@ def derive(nodes, fields, *, ferry_search, complete, progress=None,
     return sites
 
 
+def deck_level(site):
+    """The measured shore road's held datum, not the generic crossing datum."""
+    preview = site.get("road_preview") or {}
+    level = preview.get("arrival_level_y")
+    if type(level) not in (float, int) or not math.isfinite(level) or level <= W.WATER_LEVEL:
+        raise ValueError(f"{site['id']}: missing or invalid measured shore-deck datum")
+    return float(level)
+
+
 def road_nodes(sites):
     out = {s["node"]: dict(xz=tuple(s["root"]), island=s["island"], patch=s["patch"],
         measurement_patch=s["measurement_patch"],
         pile_prefab=s.get("pile_prefab", "wood_pole_log_4"),
-        kind="waterfront_terminal", owner="Crossings", level_y=DECK_Y,
+        kind="waterfront_terminal", owner="Crossings", level_y=deck_level(s),
         arrive_bearing_deg=s["arrive_bearing_deg"], jetty_bearing_deg=s["bearing"],
         ribbon_width_m=s["width_m"], keep_clear=[], provenance=s["why"], why=s["why"])
         for s in sites}
