@@ -133,6 +133,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   neighboring nudge no longer hides an unsafe bank step.
 - Crossing seating and deck checks read both emitted height deltas, with
   later road writes taking precedence at the shared bank surface.
+- Bridge assembly can try denser support bents when wider spacing fails
+  structural checks. Walking and bank-step limits still apply.
 - Road routing searches outward from blocked endpoints and stops once a
   nearer cell cannot exist. Wet exclusions and row-major ties are unchanged.
 - Within one shore contact, road retries reuse a measured writer result only

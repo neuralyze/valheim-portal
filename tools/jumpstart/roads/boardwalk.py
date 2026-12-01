@@ -2928,7 +2928,7 @@ def census_selftest(path: Path | None = None) -> int:
 # a min of 10"), and ~25 against a 2x safety floor of 20 is a 25% margin, not
 # a comfortable one.  When a span's own geometry lands under it the answer is
 # ANOTHER BENT, not a lower safety factor: a bent is four poles and a cap.
-BENT_SPACINGS_M = (8.0, 6.0, 4.0)
+BENT_SPACINGS_M = (8.0, 6.0, 4.0, 2.0)
 
 # THE DECK IS AS WIDE AS THE BENCH IT CONTINUES -- DECK_WIDTH_DEPENDS_ON.
 #
