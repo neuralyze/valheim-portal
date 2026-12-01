@@ -301,7 +301,7 @@ def _heading(a, b):
     return math.degrees(math.atan2(b[0] - a[0], b[1] - a[1])) % 360
 
 
-def _berth_routes(route, boat, surface, *, departure):
+def _berth_routes(route, boat, surface, *, departure, solid_contact=None):
     """Splice directed connections inside the existing measured berth envelope."""
     import north_transport as NT
 
@@ -313,8 +313,16 @@ def _berth_routes(route, boat, surface, *, departure):
         return NT._hull_usable(surface.hull_depths(bearing, x, z, vessel), vessel)
 
     def stations_clear(points, first, last):
-        return all(pose_clear(*point, bearing)
-                   for point, bearing in NT._route_stations(points, first, last))
+        previous = None
+        for point, bearing in NT._route_stations(points, first, last):
+            if not pose_clear(*point, bearing):
+                return False
+            if solid_contact is not None:
+                pose = (*point, bearing)
+                if previous != pose and solid_contact(previous or pose, pose) is not None:
+                    return False
+                previous = pose
+        return True
 
     leads = []
     for offset in range(-180, 180, 5):
@@ -349,7 +357,7 @@ def _berth_routes(route, boat, surface, *, departure):
                 yield [*route[:len(route)-i], lead, berth]
 
 
-def _measure_pair(source, far, fields, surface, plans, propose):
+def _measure_pair(source, far, fields, surface, plans, propose, *, solid_contact=None):
     """Prefer the original proposals; repair blocked berth approaches last."""
     import north_transport as NT
 
@@ -359,7 +367,8 @@ def _measure_pair(source, far, fields, surface, plans, propose):
 
     def measure(route):
         proposal = dict(pair, sea_route=route)
-        return proposal, NT.measure_passage(proposal, plans, fields, surface=surface)
+        return proposal, NT.measure_passage(proposal, plans, fields, surface=surface,
+                                            solid_contact=solid_contact)
 
     def repaired(route, refusal, used=()):
         # A local connector cannot repair an offshore failure. Each end can
@@ -367,7 +376,8 @@ def _measure_pair(source, far, fields, surface, plans, propose):
         for departure, boat, berth in ((False, b, goal), (True, a, start)):
             if departure in used or math.dist(refusal.position, berth) > _BERTH_ENVELOPE_M:
                 continue
-            for candidate in _berth_routes(route, boat, surface, departure=departure):
+            for candidate in _berth_routes(route, boat, surface, departure=departure,
+                                           solid_contact=solid_contact):
                 try:
                     return measure(candidate)
                 except NT.PassageRefusal as exc:
@@ -388,6 +398,24 @@ def _measure_pair(source, far, fields, surface, plans, propose):
         if answer is not None:
             return answer
         raise
+
+
+def _dock_contact(source, far, surface):
+    """Use the same emitted parts that passed each selected berth's foundation gate."""
+    import shores as S
+    from shore_solids import voyage_contact
+
+    @lru_cache(maxsize=1)
+    def checker():
+        bed = S.A.Bed.applied(lambda x, z: surface.at(x, z)[0],
+                              "seed-scoped measured generated Heightmap")
+        pieces = ((site["id"], S.waterfront_pieces(site, bed)) for site in (source, far))
+        return voyage_contact(pieces, source["boat"], hulls=S.WF.measured_hulls(surface))
+
+    def contact(a, b):
+        return checker()(a, b)
+
+    return contact
 
 
 def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
@@ -480,7 +508,8 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
                     surface = S.GeneratedSurface(fields)
                     try:
                         pair, proof = _measure_pair(source, far, fields, surface, plans,
-                                                    propose_water_route)
+                                                    propose_water_route,
+                                                    solid_contact=_dock_contact(source, far, surface))
                     except (NT.PassageRefusal, _WaterRouteRefusal) as exc:
                         far_notes["passage"] = str(exc)
                         return False
@@ -559,6 +588,21 @@ def selftest():
                 sea_route=[[-30.0, 0.0], [30.0, 0.0]])
     proof = NT.measure_passage(pair, plans, {field.id: field}, surface=surface)
     assert proof["min_depth_m"] >= proof["required_depth_m"]
+    from shore_solids import voyage_contact
+    pile = S.A.Placed("stone_pillar", 0., a["boat"]["y"], 0., 0., "dock/pile")
+    solid_contact = voyage_contact([("test pier", [pile])], a["boat"],
+                                   hulls=S.WF.measured_hulls(surface))
+    try:
+        NT.measure_passage(pair, plans, {field.id: field}, surface=surface,
+                           solid_contact=solid_contact)
+    except NT.PassageRefusal as exc:
+        assert "test pier stone_pillar" in str(exc)
+    else:
+        raise AssertionError("a depth-clear voyage passed through a dock pile")
+    detour = [[-30., 0.], [-30., 24.], [30., 24.], [30., 0.]]
+    actual, _ = _measure_pair(a, b, {field.id: field}, surface, plans,
+                              lambda *_: detour, solid_contact=solid_contact)
+    assert actual["sea_route"] == detour
     from dataclasses import replace
     shoal = heights.copy()
     shoal[(abs(xx) < 8) & (abs(zz) < 25)] = 29.0

@@ -63,6 +63,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   candidate as rejected. Measured hull and route refusals still try alternatives.
 - Ferry routing retries blocked berth approaches with measured heading-aware
   connectors. The complete voyage must still pass the original swept-hull check.
+- Ferry planning checks the moving hull against both berths' generated dock
+  colliders, so a deep route cannot pass through a pier or its supports.
 - Dry waterfront routing batches measured terrain probes, retaining the
   half-cell coverage margin, exact center heights, and first unread refusal.
 - Exhausted road-contact searches pass the first ranked recoverable refusal

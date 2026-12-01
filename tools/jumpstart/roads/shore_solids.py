@@ -7,6 +7,16 @@ from accept.instruments import rotate
 from accept.sections import harbours
 
 
+def _piece_barriers(piece, geometry):
+    parts = geometry.get(piece.prefab)
+    if not parts:
+        return [], "no_geometry"
+    half_yaw = math.radians(piece.yaw) / 2.0
+    quaternion = (0.0, math.sin(half_yaw), 0.0, math.cos(half_yaw))
+    return harbours.barriers_for_placement(
+        piece.prefab, (piece.x, piece.y, piece.z), quaternion, parts, rotate, {})
+
+
 def boat_clearance(pieces, boat, *, hulls=None, geometry=None):
     """Conservative full-hull clearance at the exact emitted berth pose.
 
@@ -28,15 +38,7 @@ def boat_clearance(pieces, boat, *, hulls=None, geometry=None):
     pose = (float(boat['x']), float(boat['z']), float(boat['yaw']))
     blocked, missing = [], set()
     for index, piece in enumerate(pieces):
-        parts = geometry.get(piece.prefab)
-        if not parts:
-            missing.add(piece.prefab)
-            continue
-        half_yaw = math.radians(piece.yaw) / 2.0
-        quaternion = (0.0, math.sin(half_yaw), 0.0, math.cos(half_yaw))
-        barriers, source_pose = harbours.barriers_for_placement(
-            piece.prefab, (piece.x, piece.y, piece.z), quaternion,
-            parts, rotate, {})
+        barriers, source_pose = _piece_barriers(piece, geometry)
         if not barriers:
             missing.add(piece.prefab)
             continue
@@ -53,3 +55,44 @@ def boat_clearance(pieces, boat, *, hulls=None, geometry=None):
     return dict(ok=not blocked and not missing, blocked=blocked,
                 missing_geometry=sorted(missing), vertical_band=list(band),
                 boat_pose=list(pose), vessel=vessel)
+
+
+def voyage_contact(sites, boat, *, hulls=None, geometry=None):
+    """Return the first continuous hull-solid contact for a motion span."""
+    hulls = harbours.hull_table() if hulls is None else hulls
+    geometry = harbours._corpus()[0] if geometry is None else geometry
+    hull = hulls.get(boat["prefab"])
+    if (hull is None or not hull.separating_axes or hull.air_m is None
+            or not math.isfinite(hull.air_m) or hull.air_m < 0):
+        raise ValueError(f"{boat['prefab']}: complete measured hull and air draft required")
+    keel, air = boat["y"] - hull.draught_m, boat["y"] + hull.air_m
+    radius = hull.radius_m
+    structures = []
+    for site, pieces in sites:
+        parts = []
+        for piece in pieces:
+            barriers, _ = _piece_barriers(piece, geometry)
+            if not barriers:
+                raise ValueError(f"{site}: missing voyage collider geometry for {piece.prefab}")
+            for barrier in barriers:
+                if min(barrier.y_hi, air) <= max(barrier.y_lo, keel):
+                    continue
+                xs, zs = zip(*barrier.poly)
+                parts.append((min(xs)-radius, min(zs)-radius, max(xs)+radius, max(zs)+radius, barrier))
+        if parts:
+            xs1, zs1, xs2, zs2, _ = zip(*parts)
+            structures.append((site, (min(xs1), min(zs1), max(xs2), max(zs2)), parts))
+
+    def first_contact(a, b):
+        x0, x1, z0, z1 = min(a[0], b[0]), max(a[0], b[0]), min(a[1], b[1]), max(a[1], b[1])
+        for site, (left, bottom, right, top), parts in structures:
+            if x0 > right or x1 < left or z0 > top or z1 < bottom:
+                continue
+            for left, bottom, right, top, barrier in parts:
+                if x0 > right or x1 < left or z0 > top or z1 < bottom:
+                    continue
+                if harbours.swept_hull_near_polygon(hull, a, b, barrier.poly):
+                    return f"{site} {barrier.prefab} {barrier.part}"
+        return None
+
+    return first_contact

@@ -473,8 +473,8 @@ class PassageRefusal(SystemExit):
         self.position = tuple(position)
 
 
-def measure_passage(pair, terminals, fields, *, surface=None):
-    """Measure ONE declared pair with the same full-hull predicate as writing."""
+def measure_passage(pair, terminals, fields, *, surface=None, solid_contact=None):
+    """Measure a passage against the full swept hull and supplied solid geometry."""
     from accept.sections import harbours as H
     by_id = (terminals if isinstance(terminals, dict) else
              {p["terminal_id"]: p for p in terminals})
@@ -507,7 +507,15 @@ def measure_passage(pair, terminals, fields, *, surface=None):
     poses = []
     for xz, yaw in _route_stations(points, a["yaw_deg"], b["yaw_deg"]):
         depths = surface.hull_depths(yaw, *xz, vessel)
-        poses.append((*xz, yaw))
+        pose = (*xz, yaw)
+        previous = poses[-1] if poses else None
+        if solid_contact is not None and previous != pose:
+            contact = solid_contact(previous or pose, pose)
+            if contact is not None:
+                raise PassageRefusal(
+                    f"{pair['id']}: blocked swept hull by {contact} at {xz}, heading {yaw:.2f}",
+                    position=xz)
+        poses.append(pose)
         count += 1
         if not _hull_usable(depths, vessel):
             measured = None if depths is None else depths[0]

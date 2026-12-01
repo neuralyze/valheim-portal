@@ -8,7 +8,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent), str(HERE.parent/'crossings')]
 import assemble as A
 from accept.sections import harbours
-from shore_solids import boat_clearance
+from shore_solids import boat_clearance, voyage_contact
 
 
 class ShoreSolidTests(unittest.TestCase):
@@ -77,6 +77,22 @@ class ShoreSolidTests(unittest.TestCase):
                                  hulls={}, geometry=self.geometry)
         self.assertFalse(verdict['ok'])
         self.assertEqual(verdict['missing_geometry'], [boat['prefab']])
+
+    def test_clear_berth_poses_do_not_hide_a_pile_between_them(self):
+        boat = self.boat()
+        distance = math.ceil(self.hull.radius_m) + 3
+        pile = self.pillar(boat, local_x=0.0, local_z=distance)
+        end = dict(boat, z=boat['z'] + 2 * distance)
+        self.assertTrue(self.judge([pile], boat)['ok'])
+        self.assertTrue(self.judge([pile], end)['ok'])
+        contact = voyage_contact([('test dock', [pile])], boat,
+                                 hulls=self.hulls, geometry=self.geometry)
+        start_pose = (boat['x'], boat['z'], boat['yaw'])
+        end_pose = (end['x'], end['z'], end['yaw'])
+        self.assertIn('test dock stone_pillar', contact(start_pose, end_pose))
+        dx = self.hull.radius_m + 2
+        self.assertIsNone(contact((start_pose[0] + dx, *start_pose[1:]),
+                                  (end_pose[0] + dx, *end_pose[1:])))
 
 
 if __name__ == '__main__':
