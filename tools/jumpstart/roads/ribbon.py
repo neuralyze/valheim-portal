@@ -504,6 +504,62 @@ SECOND_CLAIMANT_DEPENDS_ON = ("winner_profile", "claimant_profile",
                               "separation", "slide_limit")
 
 
+def _grid_foot(nodes, br, k, X, Z, ax, az, dx, dz, length_sq, caps):
+    tt = ((X - ax) * dx + (Z - az) * dz) / length_sq
+    ok = _projection_eligible(nodes, br, k, X, Z, tt, terminal_caps=caps)
+    np.clip(tt, 0.0, 1.0, out=tt)
+    px, pz = ax + dx * tt, az + dz * tt
+    return tt, px, pz, np.hypot(X - px, Z - pz), ok
+
+
+def nearby_station_grid(nodes, br, arc, x, z, reach_m, *, terminal_caps):
+    """Nearest ground distances and stations within reach on a zone lattice.
+
+    The untrimmed writer also uses feet farther away. The branch join only
+    compares edges with both vertices within reach, so it can visit each run
+    on a small rectangle. Visit runs in the writer's order to preserve ties.
+    """
+    shape = (len(z), len(x))
+    lat = np.full(shape, np.inf)
+    station = np.zeros(shape)
+    # Preserve the writer's zone-level reject. Inside that zone, give the
+    # per-run rectangle an extra metre for endpoint and distance roundoff.
+    start, end = nodes[:-1], nodes[1:]
+    extent = reach_m + 1.0
+    limit_x0, limit_x1 = x[0] - reach_m, x[-1] + reach_m
+    limit_z0, limit_z1 = z[0] - reach_m, z[-1] + reach_m
+    lo = np.minimum(start, end)
+    hi = np.maximum(start, end)
+    runs = np.flatnonzero(~(br[:-1] | br[1:])
+                         & (hi[:, 0] >= limit_x0) & (lo[:, 0] <= limit_x1)
+                         & (hi[:, 1] >= limit_z0) & (lo[:, 1] <= limit_z1))
+    if not len(runs):
+        return lat, station
+    lo, hi = lo[runs], hi[runs]
+    xl = x.searchsorted(lo[:, 0] - extent)
+    xh = x.searchsorted(hi[:, 0] + extent, side="right")
+    zl = z.searchsorted(lo[:, 1] - extent)
+    zh = z.searchsorted(hi[:, 1] + extent, side="right")
+    for k, left, right, bottom, top in zip(runs, xl, xh, zl, zh):
+        ax, az = map(float, nodes[k])
+        bx, bz = map(float, nodes[k + 1])
+        dx, dz = bx - ax, bz - az
+        length_sq = dx * dx + dz * dz
+        if length_sq <= 1e-12:
+            continue
+        X, Z = x[None, left:right], z[bottom:top, None]
+        ts, _, _, distance, ok = _grid_foot(
+            nodes, br, k, X, Z, ax, az, dx, dz, length_sq, terminal_caps)
+        sub = np.s_[bottom:top, left:right]
+        local = lat[sub]
+        keep = (distance <= reach_m) & (distance < local)
+        if ok is not None:
+            keep &= ok
+        local[keep] = distance[keep]
+        station[sub][keep] = arc[k] + math.sqrt(length_sq) * ts[keep]
+    return lat, station
+
+
 def lateral_and_y_grid(nodes: np.ndarray, prof: np.ndarray, br: np.ndarray,
                        X: np.ndarray, Z: np.ndarray, reach_m: float,
                        absorb_grade: float = BATTER_GRADE,
@@ -630,13 +686,8 @@ def lateral_and_y_grid(nodes: np.ndarray, prof: np.ndarray, br: np.ndarray,
         if L2 <= 1e-12:
             continue
         seglen = math.sqrt(L2)
-        tt = ((X - ax) * dx + (Z - az) * dz) / L2
-        # One footprint rule for scalar, winner and second-claimant feet.
-        ok = _projection_eligible(nodes, br, k, X, Z, tt,
-                                  terminal_caps=terminal_caps)
-        np.clip(tt, 0.0, 1.0, out=tt)
-        px, pz = ax + dx * tt, az + dz * tt
-        d = np.hypot(X - px, Z - pz)
+        tt, px, pz, d, ok = _grid_foot(
+            nodes, br, k, X, Z, ax, az, dx, dz, L2, terminal_caps)
         m = d < lat if ok is None else ((d < lat) & ok)
         yk = (float(prof[k])
               + (float(prof[k + 1]) - float(prof[k])) * tt)
@@ -723,12 +774,8 @@ def lateral_and_y_grid(nodes: np.ndarray, prof: np.ndarray, br: np.ndarray,
             L2 = dx * dx + dz * dz
             if L2 <= 1e-12:
                 continue
-            tt = ((X - ax) * dx + (Z - az) * dz) / L2
-            ok = _projection_eligible(nodes, br, k, X, Z, tt,
-                                      terminal_caps=terminal_caps)
-            np.clip(tt, 0.0, 1.0, out=tt)
-            px, pz = ax + dx * tt, az + dz * tt
-            d = np.hypot(X - px, Z - pz)
+            tt, px, pz, d, ok = _grid_foot(
+                nodes, br, k, X, Z, ax, az, dx, dz, L2, terminal_caps)
             yk = (float(prof[k])
                   + (float(prof[k + 1]) - float(prof[k])) * tt)
             # A LOSER, WITHIN REACH, THAT THIS GROUND CANNOT ABSORB.  `d >

@@ -1021,15 +1021,14 @@ def self_adjacency_lattice(pts, is_bridge, width_m: float, *, grade: float,
     zones = R.segment_zones([list(p) for p in nodes], list(br), width_m,
                             batter_m=batter_m) if n >= 2 else []
     ax = (np.arange(tc.PITCH) - tc.PITCH // 2) * tc.SCALE
-    zero = np.zeros(n)
     cols = {k: [] for k in ("s1", "s2", "run1", "run2", "x1", "z1", "x2",
                             "z2")}
     for zx, zz in zones:
         cx, cz = tc.zone_centre(zx, zz)
-        X = (cx + ax)[None, :] + np.zeros((tc.PITCH, 1))
-        Z = (cz + ax)[:, None] + np.zeros((1, tc.PITCH))
-        LAT, _y, S = R.lateral_and_y_grid(nodes, zero, br, X, Z, reach,
-                                          grade, h, terminal_caps=caps)[:3]
+        x, z = cx + ax, cz + ax
+        LAT, S = R.nearby_station_grid(nodes, br, arcs, x, z, reach,
+                                      terminal_caps=caps)
+        X, Z = np.broadcast_arrays(x[None, :], z[:, None])
         run = claim_run_m(LAT, h)
         inb = LAT <= reach
         for a, b in (((slice(None), slice(None, -1)),
