@@ -47,6 +47,37 @@ class PadArrivalProfileTests(unittest.TestCase):
         self.enterContext(patch.object(N, '_ARRIVAL_STARTS', {}))
         self.enterContext(patch.object(N, '_PLAN_PAD_KEEPOUTS', lambda: self.pads))
 
+    def test_dry_road_can_meet_low_pad_without_lowering_road_freeboard(self):
+        # The pad is lower than the minimum ground-road height. At the
+        # pad edge the unchanged slide limit cannot span the difference.
+        self.field.h.fill(33.)
+        self.pad['datum_y'] = 29.9
+        self.pads = R.pad_keepouts_from_chain([], [], planned=[self.pad])
+        self.enterContext(patch.object(
+            N, '_PLAN_PAD_KEEPOUTS', lambda: self.pads))
+        self.enterContext(patch.object(N, '_PAD_DATUMS', {'terrace': 29.9}))
+
+        self.corr = N.routemod.Corridor(
+            self.field, cell_m=1., grade_max=N.routemod.GRADE_CEILING)
+        half = N.routemod.footprint_half_m(N.WIDTH_M['spur'])
+        self.corr.forbid = N.pad_forbid_mask(
+            [self.pad], self.corr.x0, self.corr.z0, self.corr.cell_m, self.corr.m, half)
+        self.corr.arrival_forbid = np.zeros_like(self.corr.forbid)
+        floor = N.WATER_LEVEL + N.routemod.ROAD_FREEBOARD_M
+        gate = N.routemod._junction()
+        self.assertGreater(floor - self.pad['datum_y'], gate.slide_allow(0.))
+
+        seg = N.build_segment(self.field, self.edge, self.corr, [], census=None)
+        self.assertFalse(any(seg['is_bridge']))
+        self.assertGreaterEqual(min(seg['profile_y']), floor - 1e-6)
+        walk, = self.pads.arrival_walks(seg)
+        self.assertEqual(walk['nums']['destination'], 'terrace')
+        self.assertEqual(walk['datum'], 29.9)
+        run = walk['gap_m'] - half
+        self.assertGreater(run, 1.0)
+        self.assertLessEqual(abs(seg['profile_y'][-1] - walk['datum']),
+                             gate.slide_allow(run) + 1e-6)
+
     def test_short_spur_can_meet_datum_but_full_fixed_line_cannot(self):
         local = N.arrival_reach(
             (-3.5, .5), self.nodes['target']['xz'], [self.pad],

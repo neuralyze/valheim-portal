@@ -87,6 +87,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the route bounds, then measure exact polyline distance for every candidate.
 - Road zone discovery skips interpolation inside unchanged zone bounds,
   preserving all sampled boundary zones and bridge breaks.
+- Road approaches can leave a longer ground transition to a low pad without
+  lowering dry-road freeboard. The full profile and rendered arrival still
+  have to pass the existing checks.
 - Native shore-road retries reuse profile fits only when the exact geometry,
   grade ladder, terrain, and held bounds match within the same candidate.
   Routing, candidate order, and physical acceptance checks are unchanged.

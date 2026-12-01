@@ -956,7 +956,8 @@ def enforce_pad_edge(pts, edge: dict, level_half_m: float, *,
 #
 # THE RULE: from the searched terminus, a straight spur toward the node's own
 # point, ending `ARRIVAL_EPS_M` outside the pad grown by the level half-width
-# -- where the cap's level ground meets the pad's edge -- and stopped short
+# -- where the cap's level ground meets the pad's edge unless the road's
+# dry freeboard needs a longer transition across ground -- and stopped short
 # at any cell the search itself may not enter for a reason other than the
 # pads (water, a POI keep-out, unread census ground, this leg's own water
 # stand-off, another site's pad).  The pad is then a junction participant
@@ -996,7 +997,8 @@ def terminal_pads(node_id: str, level_half_m: float,
 
 
 def arrival_spur(end_xz, node_xz, pads: list[dict], level_half_m: float,
-                 clear=None, station_m: float = STATION_M) -> dict:
+                 clear=None, station_m: float = STATION_M, *,
+                 standoff_m: float = 0.0) -> dict:
     """The stations that carry a terminus from where the search could start
     to the edge of the pad it serves (ARRIVAL_DEPENDS_ON), in order away from
     the terminus.  `clear(x, z)` returns None where a spur may pass and the
@@ -1023,7 +1025,7 @@ def arrival_spur(end_xz, node_xz, pads: list[dict], level_half_m: float,
     if not hits:
         rec["why"] = "the line from the terminus to the node meets no pad"
         return rec
-    want = min(hits) - ARRIVAL_EPS_M
+    want = min(hits) - ARRIVAL_EPS_M - standoff_m
     rec["gap_before_m"] = round(min(hits), 2)
     rec["gap_after_m"] = round(min(hits), 2)
     if _ARRIVAL_MODE == "off":
@@ -1091,6 +1093,46 @@ def _spur_clear(corr, others: list[dict], level_half_m: float,
     return clear
 
 
+def _freeboard_standoff(spur, end, mine, level_half_m, keepouts):
+    """Propose enough ground run to reach a low pad without lowering the road.
+
+    This is a necessary height interval, not a geometry or writer verdict.
+    The native profile and rendered arrival walk must still pass on the
+    shortened spur; don't use standoff to bypass a blocked pad approach.
+    """
+    if not spur["stations"] or spur["blocked_by"] is not None:
+        return 0.0
+    floor = WATER_LEVEL + routemod.ROAD_FREEBOARD_M
+    J = routemod._junction()
+    margin = routemod.JUNCTION_DATUM_MARGIN_M
+    data = [(keepouts.by_id.get(str(p["site_id"])) or {}).get("pad_y")
+            for p in mine]
+    if not any(y is not None and floor - float(y) + margin > J.slide_allow(0.)
+               for y in data):
+        return 0.0
+    from accept.sections import settlements as gate  # noqa: PLC0415
+
+    def nearest(x, z):
+        return min((gate.rect_distance_m(x, z, p["x"], p["z"], p["hw"], p["hd"]),
+                    str(p["site_id"]), y) for p, y in zip(mine, data) if y is not None)
+
+    x, z = spur["stations"][-1]
+    gap, owner, y = nearest(x, z)
+    rise = floor - float(y) + margin
+    if rise <= J.slide_allow(max(0.0, gap - level_half_m)):
+        return 0.0
+    dx, dz = float(end[0]) - x, float(end[1]) - z
+    length = math.hypot(dx, dz)
+    step = 0.05
+    for k in range(1, math.floor((length - 0.1) / step) + 1):
+        trim = k * step
+        gap, candidate_owner, _ = nearest(x + trim / length * dx, z + trim / length * dz)
+        if (candidate_owner == owner and gap <= gate.ARRIVAL_REACH_M
+                and rise <= J.slide_allow(max(0.0, gap - level_half_m))):
+            return trim
+    return 0.0
+
+
 def arrive_on_pads(pts, edge: dict, level_half_m: float, corr,
                    extra_forbid: np.ndarray | None = None) -> dict:
     """`arrival_spur` at both ends of a searched line, against the search's
@@ -1108,6 +1150,15 @@ def arrive_on_pads(pts, edge: dict, level_half_m: float, corr,
         end = pts[0] if which == "a" else pts[-1]
         node = specmod.NODES.get(node_id) or {}
         r = arrival_spur(end, node.get("xz", end), mine, level_half_m, clear)
+        if mine and _PLAN_PAD_KEEPOUTS is not None:
+            trim = _freeboard_standoff(r, end, mine, level_half_m, _PLAN_PAD_KEEPOUTS())
+            if trim:
+                candidate = arrival_spur(end, node.get("xz", end), mine,
+                                         level_half_m, clear, standoff_m=trim)
+                if candidate["stations"] and candidate["blocked_by"] is None:
+                    r = candidate
+                    r["standoff_m"] = trim
+                    r["why"] = "left a measured transition run to the low pad"
         add = [(float(x), float(z)) for x, z in r.pop("stations")]
         r["added_stations"] = len(add)
         if add:
