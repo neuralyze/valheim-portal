@@ -144,6 +144,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cannot fit its authored ground grade.
 - Crossing search reuses verified Heightmap tiles from immutable measurements.
   Partial tiles still report the same missing or disagreeing samples.
+- Long switchback routes keep their corners without exhausting the Python
+  recursion stack during polyline simplification.
 - Crossing previews read the emitted terrain heights. A sub-centimetre
   neighboring nudge no longer hides an unsafe bank step.
 - Crossing seating and deck checks read both emitted height deltas, with

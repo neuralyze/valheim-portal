@@ -741,18 +741,32 @@ def simplify(nodes: list[tuple[float, float]], tol_m: float = 1.5) -> list[tuple
     produce a scalloped edge the operator sees from the first step."""
     if len(nodes) < 3:
         return list(nodes)
-    a, b = np.array(nodes[0]), np.array(nodes[-1])
-    ab = b - a
-    L = np.hypot(*ab)
-    pts = np.array(nodes)
-    if L < 1e-9:
-        d = np.hypot(*(pts - a).T)
-    else:
-        d = np.abs(np.cross(np.broadcast_to(ab, pts.shape), pts - a)) / L
-    k = int(d.argmax())
-    if d[k] <= tol_m:
-        return [nodes[0], nodes[-1]]
-    return simplify(nodes[:k + 1], tol_m)[:-1] + simplify(nodes[k:], tol_m)
+    points = np.asarray(nodes)
+    kept = [nodes[0]]
+    pending = [(0, len(nodes) - 1)]
+    while pending:
+        first, last = pending.pop()
+        if last - first > 1:
+            x, z = points[first]
+            dx, dz = points[last] - points[first]
+            length = np.hypot(dx, dz)
+            xs = points[first:last + 1, 0] - x
+            zs = points[first:last + 1, 1] - z
+            if length < 1e-9:
+                distances = np.hypot(xs, zs)
+            else:
+                distances = np.abs(dx * zs - dz * xs) / length
+            pivot = int(distances.argmax())
+            if not distances[pivot] <= tol_m:
+                split = first + pivot
+                if not first < split < last:
+                    raise ValueError("cannot split road with invalid coordinates or tolerance")
+                # Visit the left bracket first, preserving native tie/order.
+                pending.append((split, last))
+                pending.append((first, split))
+                continue
+        kept.append(nodes[last])
+    return kept
 
 
 def resample(nodes: list[tuple[float, float]], spacing_m: float = 2.0
