@@ -19,9 +19,11 @@ import ribbon as R
 def fixture():
     identities = [
         dict(id='approach-opaque-17', **{'from': 'named-town', 'to': 'bank-east'},
-             cls='trunk', width_m=6.),
+             cls='trunk', width_m=6., nodes=[[0., 0.], [1., 0.]],
+             profile_y=[31., 31.], is_bridge=[False, False]),
         dict(id='approach-opaque-23', **{'from': 'bank-west', 'to': 'named-harbour'},
-             cls='trunk', width_m=6.)]
+             cls='trunk', width_m=6., nodes=[[4., 0.], [5., 0.]],
+             profile_y=[31., 31.], is_bridge=[False, False])]
     physical = {str(i): dict(seg=r['id'], identity=dict(r), identity_proven=True,
                             half_width_m=3., nodes=[(i * 4., 0.), (i * 4. + 1., 0.)])
                 for i, r in enumerate(identities)}
@@ -112,6 +114,13 @@ class NamedRoadAcceptanceTests(unittest.TestCase):
         data = fixture()
         data[0]['segments'].pop()
         self.assertFalse(self.prove(data)['pass'])
+
+    def test_saved_acceptance_refuses_plan_with_relaxed_ground_grade(self):
+        data = fixture()
+        data[0]['segments'][0].update(profile_y=[31., 31.25], grade_max_measured=0.)
+        report = self.prove(data)
+        self.assertFalse(report['pass'])
+        self.assertTrue(any('25% > 8%' in issue for issue in report['source_issues']))
 
     def test_voyage_only_connection_cannot_satisfy_a_road(self):
         data = fixture()

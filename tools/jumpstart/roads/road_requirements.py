@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import heapq
+import math
 
 
 def inventory(spec):
@@ -67,6 +68,45 @@ def class_adequate(actual, required):
     return actual in GRADE and required in GRADE and GRADE[actual] <= GRADE[required]
 
 
+def measure_ground_grade(segment: dict) -> float | None:
+    """Measure the final station profile, not the selected rung or rounded summary."""
+    nodes, heights, bridge = (segment.get(key) for key in ('nodes', 'profile_y', 'is_bridge'))
+    if not all(isinstance(values, (list, tuple)) for values in (nodes, heights, bridge)):
+        return None
+    if not (len(nodes) == len(heights) == len(bridge) >= 2):
+        return None
+    worst = 0.0
+    try:
+        x0, z0 = nodes[0]
+        y0, deck0 = heights[0], bridge[0]
+        if not math.isfinite(y0) or not isinstance(deck0, bool):
+            return None
+        for i in range(1, len(nodes)):
+            x1, z1 = nodes[i]
+            y1, deck1 = heights[i], bridge[i]
+            run = math.hypot(x1 - x0, z1 - z0)
+            if not (run > 0 and math.isfinite(run) and math.isfinite(y1)
+                    and isinstance(deck1, bool)):
+                return None
+            if not (deck0 or deck1):
+                worst = max(worst, abs(y1 - y0) / run)
+            x0, z0, y0, deck0 = x1, z1, y1, deck1
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return worst if math.isfinite(worst) else None
+
+
+def ground_grade_refusal(measured: float | None, required: str) -> str | None:
+    from route import GRADE
+    limit = GRADE.get(required)
+    if measured is None or limit is None:
+        return 'missing or invalid emitted ground grade evidence'
+    # Match the numerical tolerance of the native profile judgement.
+    if measured > limit + 1e-6:
+        return f'emitted ground grade {100 * measured:.6g}% > {100 * limit:.6g}%'
+    return None
+
+
 def resolve(authored, selected_ids, excluded, segments, crossings, widths,
             served_nodes, deck_width, *, only=(), pri=(), no_road=None,
             failures=(), refusal_of=None):
@@ -101,7 +141,11 @@ def resolve(authored, selected_ids, excluded, segments, crossings, widths,
         if a not in served or b not in served:
             continue
         width = float(seg.get('width_m', widths[seg['cls']]))
-        physical.append((seg, a, b, width))
+        grade = measure_ground_grade(seg)
+        if grade is None:
+            failure_by_id[seg['id']] = 'missing or invalid emitted ground grade evidence'
+            continue
+        physical.append((seg, a, b, width, grade))
         for n in (a, b):
             handoffs.setdefault(n, set()).add(width)
     decks = []
@@ -126,10 +170,14 @@ def resolve(authored, selected_ids, excluded, segments, crossings, widths,
             row['why'] = 'unselected by --only/--pri; explicit partial-run debt'
             continue
         adj = {}
+        grade_refusals = {}
         def add(a, b, part, cost):
             adj.setdefault(a, []).append((b, part, cost))
-        for seg, a, b, width in physical:
+        for seg, a, b, width, grade in physical:
             if width < row['width_m'] or not class_adequate(seg['cls'], e['cls']):
+                continue
+            if reason := ground_grade_refusal(grade, e['cls']):
+                grade_refusals[seg['id']] = reason
                 continue
             new = int(seg['id'].startswith('approach-'))
             for u, v, reverse in ((a, b, False), (b, a, True)):
@@ -158,9 +206,10 @@ def resolve(authored, selected_ids, excluded, segments, crossings, widths,
                                          tie + (part['id'] + ':' + dest,), dest,
                                          parts + [part]))
         if row['status'] == 'REFUSED':
-            row['why'] = failure_by_id.get(e['id'],
+            refusals = failure_by_id | grade_refusals
+            row['why'] = refusals.get(e['id'],
                 'no admitted adequate-width physical ground/deck path; missing, unserved or refused parts')
-            row['physical_refusals'] = dict(sorted(failure_by_id.items()))
+            row['physical_refusals'] = dict(sorted(refusals.items()))
     scope = dict(complete=not (only or pri), basis='complete_unfiltered_authored_population',
                  only=list(only or ()), pri=list(pri or ()),
                  authored_ids=[e['id'] for e in authored], selected_ids=sorted(selected_ids),

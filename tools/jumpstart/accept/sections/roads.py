@@ -246,6 +246,8 @@ def named_road_source(seed, world):
 def named_road_plan_status(doc, authored, excluded=None, no_road=None,
                            crossing_doc=None):
     """Plan debts only: PLANNED here does not certify a saved walk."""
+    from road_requirements import class_adequate, ground_grade_refusal, measure_ground_grade
+
     scope = doc.get("road_requirement_scope") or {}
     issues = []
     expected = {r["id"]: r for r in authored}
@@ -271,7 +273,10 @@ def named_road_plan_status(doc, authored, excluded=None, no_road=None,
         issues.append("no-road input evidence mismatch")
     for rid in sorted(set(expected) - set(counts)):
         issues.append(f"missing requirement {rid}")
-    physical = Counter(s.get("id") for s in doc.get("segments") or [])
+    physical = defaultdict(list)
+    for seg in doc.get("segments") or []:
+        physical[seg.get("id")].append(seg)
+    ground_grades = {}
     decks = defaultdict(list)
     if crossing_doc is not None:
         for crossing in crossing_doc.get("declared") or []:
@@ -306,14 +311,18 @@ def named_road_plan_status(doc, authored, excluded=None, no_road=None,
             seen.add(key)
             cursor = part.get("to")
             if part.get("kind") == "road":
-                if physical[part.get("id")] != 1:
+                matches = physical.get(part.get("id"), ())
+                if len(matches) != 1:
                     issues.append(f"{rid}: missing or duplicate physical part {part.get('id')}")
                     continue
-                road = next(s for s in doc["segments"] if s.get("id") == part["id"])
+                road = matches[0]
                 reverse = part.get("reverse")
                 ends = (road.get("to"), road.get("from")) if reverse else (
                     road.get("from"), road.get("to"))
-                from road_requirements import class_adequate
+                if part['id'] not in ground_grades:
+                    ground_grades[part['id']] = measure_ground_grade(road)
+                if grade := ground_grade_refusal(ground_grades[part['id']], row.get('cls')):
+                    issues.append(f"{rid}: {part['id']}: {grade}")
                 if (not isinstance(reverse, bool)
                         or (part.get("from"), part.get("to")) != ends
                         or not class_adequate(road.get("cls"), row.get("cls"))

@@ -100,6 +100,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keeping every native profile and ownership check.
 - Road batter and collar checks index placed-object positions for each
   terrain stamp, preserving the same inclusive one-metre clearance.
+- Named road plans verify each part's emitted ground grade against the
+  authored road class. A steeper fallback can no longer fulfill a trunk
+  requirement, and a compliant alternate remains eligible.
 - Crossing lookup owns its spatial index pitch, so native coverage and
   interpolation work with the ordinary road-field reader.
 - Road clearance reports skip objects outside their own keep-out reach of

@@ -17,8 +17,11 @@ def edge(id='T10', a='town', b='west', cls='trunk'):
 
 
 def road(id, a, b, cls='trunk', **extra):
-    return dict(id=id, **{'from': a, 'to': b}, cls=cls,
-                width_m=WIDTH_M[cls], length_m=20.0, **extra)
+    row = dict(id=id, **{'from': a, 'to': b}, cls=cls, width_m=WIDTH_M[cls],
+               length_m=20.0, nodes=[[0., 0.], [20., 0.]],
+               profile_y=[32., 33.], is_bridge=[False, False])
+    row.update(extra)
+    return row
 
 
 def crossing(id='S1', a='east-bank', b='west-bank'):
@@ -108,6 +111,35 @@ class RoadRequirementTests(unittest.TestCase):
         rows, _ = resolve([edge('local', 'town', 'near')], [road('local', 'town', 'near')], [])
         self.assertEqual(rows[0]['status'], 'PLANNED')
         self.assertEqual(rows[0]['parts'][0]['id'], 'local')
+
+    def test_relaxed_trunk_profile_cannot_serve_trunk_but_can_serve_spur(self):
+        steep = road('local', 'town', 'near', profile_y=[32., 34.],
+                     grade_limit=0.25, grade_max_measured=0.05)
+        rows, _ = resolve([edge('local', 'town', 'near'),
+                           edge('local-spur', 'town', 'near', cls='spur')], [steep], [])
+        self.assertEqual([r['status'] for r in rows], ['REFUSED', 'PLANNED'])
+        self.assertIn('10% > 8%', rows[0]['physical_refusals']['local'])
+
+    def test_grade_refusal_preserves_viable_crossing_alternate(self):
+        steep = dict(self.parts[0], id='existing-east', length_m=10., profile_y=[32., 37.])
+        decks = [crossing(), crossing('S2', 'east2', 'west2')]
+        alternate = [road('approach-east2', 'town', 'east2'),
+                     road('approach-west2', 'west2', 'west')]
+        rows, _ = resolve([edge()], [steep, self.parts[1], *alternate], decks)
+        self.assertEqual([p['id'] for p in rows[0]['parts']],
+                         ['approach-east2', 'S2', 'approach-west2'])
+
+    def test_grade_uses_ground_edges_and_actual_run(self):
+        profile = dict(nodes=[[0., 0.], [3., 4.], [7., 4.]],
+                       profile_y=[32., 32.4, 37.], is_bridge=[False, False, True])
+        row = edge('local', 'town', 'near')
+        for change, expected in (({}, 'PLANNED'),
+                                 ({'profile_y': [32., 32.4001, 37.]}, 'REFUSED'),
+                                 ({'is_bridge': [False, False]}, 'REFUSED')):
+            with self.subTest(change=change):
+                part = road('local', 'town', 'near', **(profile | change))
+                rows, _ = resolve([row], [part], [])
+                self.assertEqual(rows[0]['status'], expected)
 
     def test_generated_candidates_cover_both_bridges_and_reverse_roles_share(self):
         nodes = {n: dict(island=isl, patch='measured', xz=[0, 0])
