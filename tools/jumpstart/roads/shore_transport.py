@@ -277,6 +277,9 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
                     goal = [far["boat"]["x"], far["boat"]["z"]]
                     plans = {s["id"]: _endpoint_plan(s, worldseed.seed(), worldseed.world())
                              for s in (source, far)}
+                    # The proposal changes, not the measured terrain or hull.
+                    # Bound the mask cache to this pair rather than the search.
+                    surface = S.GeneratedSurface(fields)
                     # Try the shortest chord first; if blocked, search measured
                     # water around the obstacle, then judge its complete sweep.
                     proposals = [[start, goal]]
@@ -286,7 +289,7 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
                             pair = dict(id="ferry-east-isle", a=source["id"], b=far["id"],
                                         sea_route=route)
                             proof = NT.measure_passage(pair, plans, fields,
-                                                      surface=S.GeneratedSurface(fields))
+                                                      surface=surface)
                         except (SystemExit, ValueError) as exc:
                             last[:] = [str(exc)]
                             continue
