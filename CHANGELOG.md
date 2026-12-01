@@ -127,6 +127,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed shore approaches use their measured clearance from generator sites.
   Coarse route-search padding no longer hides clear dock contacts; standing
   bodies, pads, surveyed limits, and water masks still block them.
+- Roads that meet a declared dock on its measured approach stop their
+  endcap at the dock handoff instead of extending it into the water.
 - Waterfront reload remeasures the stored road profile against the authored
   class, so older overgrade publications must be regenerated before use.
 - Generated trunk crossings use the wet-clearance datum for both road banks

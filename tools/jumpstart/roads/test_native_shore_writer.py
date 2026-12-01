@@ -14,7 +14,7 @@ from test_native_shore_preview import mixed_channel_fixture, native_call
 
 
 class NativeShoreWriterTests(unittest.TestCase):
-    def preview(self, *, inlet=False, missing=False):
+    def preview(self, *, inlet=False, seaward=False, missing=False):
         preview = NativeShorePreview(native_writer=True)
         kernel = preview._prepare()
         import ribbon
@@ -26,6 +26,8 @@ class NativeShoreWriterTests(unittest.TestCase):
             def ground(x, z):
                 if inlet and x == 2. and z == -24.:
                     return 29.9
+                if seaward and z >= 3.:
+                    return 28.9
                 return 30.6 + .2 * np.clip(-z - 6., 0., 4.)
 
             return {f'z_{x}_{z}': ribbon._flat_patch(x, z, ground)
@@ -61,6 +63,19 @@ class NativeShoreWriterTests(unittest.TestCase):
         np.testing.assert_array_equal(points[-1], [0., 0.])
         np.testing.assert_array_equal(graph.corr.forbid, forbids)
         self.assertEqual(sys.path, original_path)
+
+    def test_road_hands_off_at_dock_without_paving_the_water_beyond_it(self):
+        graph, surface, source = mixed_channel_fixture(inland_channel=False)
+        record = native_call(NativeShorePreview(), graph, surface, source)['native_approach']
+        kernel = self.preview(seaward=True)._prepare()
+        kernel._PLAN_PATCHES = kernel.writer_patches
+        kernel._PLAN_KEEPOUTS = kernel.writer_keepouts
+
+        result = kernel.writer_water(record, graph.corr.fld)
+
+        self.assertEqual(kernel.final_verdict(result), 'CLEAR', result)
+        self.assertEqual(record['nodes'][-1], [0., 0.])
+        self.assertAlmostEqual(record['profile_y'][-1], 30.6)
 
     def test_reroutable_integer_inlet_does_not_discard_the_owned_shore(self):
         graph, surface, source = mixed_channel_fixture(inland_channel=False)

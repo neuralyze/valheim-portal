@@ -3245,13 +3245,28 @@ def _declared_terminal_caps(edge, points, required_y, bridge, abutments):
         node = specmod.NODES[node_id]
         active = next((a for a in abutments
                        if a["end"] == end and a["node"] == node_id), None)
-        if (active is None or node.get("kind") != "abutment"
-                or not node.get("crossing")
+        if (active is None
                 or bool(bridge[k])
                 or not np.array_equal(points[k], node["xz"])
                 or float(required_y[k]) != float(node["level_y"])):
             continue
-        owners[end] = _declared_bank_owner(node_id)
+        if node.get("kind") == "abutment" and node.get("crossing"):
+            owners[end] = _declared_bank_owner(node_id)
+        elif (node.get("kind") == "waterfront_terminal"
+                and node.get("owner") == "Crossings"
+                and active["level_run_m"] == BANK_LEVEL_M
+                and node.get("jetty_bearing_deg") is not None):
+            bearing = float(node["jetty_bearing_deg"])
+            path = iter(points) if end == "a" else reversed(points)
+            if (not math.isfinite(bearing) or arrival_geometry.fixed_landing_rejection(
+                    path, node["xz"], bearing, BANK_LEVEL_M) is not None):
+                continue
+            # The dock, not the ground ribbon, continues on the seaward side.
+            owners[end] = dict(kind="waterfront_terminal", node=node_id,
+                               root_xz=list(map(float, node["xz"])),
+                               datum_y=float(node["level_y"]), jetty_bearing_deg=bearing)
+        else:
+            continue
         caps[0 if end == "a" else 1] = False
     return tuple(caps), owners
 
