@@ -921,7 +921,7 @@ def derive(nodes, fields, *, ferry_search, complete, progress=None,
             site = solve_site(requirement, nodes, fields, complete=complete,
                 accept=lambda candidate: clears_sites(candidate, sites),
                 progress=progress, native_preview=native_preview,
-                pad_keepouts=pad_keepouts)
+                pad_keepouts=pad_keepouts, resume_scope="ordinary-shore")
             if progress is not None:
                 progress.complete_requirement(requirement["id"], site)
         elif (site.get("id") != requirement["id"]

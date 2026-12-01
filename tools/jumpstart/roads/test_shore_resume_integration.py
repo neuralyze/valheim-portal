@@ -123,9 +123,10 @@ class ResumeIntegrationTests(unittest.TestCase):
         fields = {field.id: field, 'trunk-primary': field}
         nodes = {'stathub': dict(xz=(0., -40.), patch='trunk-primary', island='spawn')}
         requirement = next(r for r in S.REQUIREMENTS if r['id'] == 'dock-stationhub')
+        make_road_graph = S.geography.RoadGraph
         def graph(field, cls):
             corridor = route.Corridor(field, cell_m=4., grade_max=route.GRADE[cls])
-            return S.geography.RoadGraph(field, cls=cls,
+            return make_road_graph(field, cls=cls,
                 forbid=np.zeros((corridor.m, corridor.m), dtype=bool))
         with tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stdout(io.StringIO()):
             path = Path(temporary)/'progress.json'
@@ -191,6 +192,38 @@ class ResumeIntegrationTests(unittest.TestCase):
             self.assertEqual(seen, [roots[1]])
             self.assertTrue(result["structural"]["ok"])
             self.assertEqual(ShoreProgress(checkpoint, basis).load_completed(), {})
+
+        # The authoritative reducer must propagate the same immutable scope
+        # for a non-ferry requirement. Interrupt after the exhausted root,
+        # then prove it is never visited again on the same basis.
+        from shore_connectivity import CompleteLand
+        from shore_road_preview import NativeShorePreview
+        import shore_transport
+
+        complete = CompleteLand(field, 750.)
+        with (tempfile.TemporaryDirectory() as temporary,
+              contextlib.redirect_stdout(io.StringIO()),
+              patch.object(S, "REQUIREMENTS", [requirement]),
+              patch.object(S.geography, "RoadGraph", side_effect=graph),
+              patch.object(S, "_shore_candidates", return_value=(roots, None)),
+              patch.object(shore_transport, "solve_pair", side_effect=Interrupted)):
+            checkpoint = Path(temporary) / "ordinary.json"
+            args = dict(complete=complete, ferry_search=[],
+                        native_preview=NativeShorePreview())
+            with self.assertRaises(Interrupted):
+                S.derive(nodes, fields, **args, progress=Boundary(checkpoint, basis))
+            self.assertEqual(ShoreProgress(checkpoint, basis).load_completed(), {})
+
+            class Resumed(ShoreProgress):
+                def __call__(self, event):
+                    self_test.assertNotEqual(event.get("root_index"), 1)
+                    super().__call__(event)
+
+            self_test = self
+            resumed = Resumed(checkpoint, basis)
+            with self.assertRaises(Interrupted):  # The unrelated ferry starts after the dock.
+                S.derive(nodes, fields, **args, progress=resumed)
+            self.assertEqual(tuple(resumed.load_completed()[requirement["id"]]["root"]), roots[1])
 
 
 if __name__ == '__main__':
