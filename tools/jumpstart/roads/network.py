@@ -10585,6 +10585,7 @@ def main(*, plan_state: dict | None = None) -> int:
              if _NODE_ANCHORS else "")
           + f"; mode {_NODE_ANCHOR_MODE}; key = network.NODE_ANCHOR_DEPENDS_ON")
 
+    @routemod.reuse_self_lattices()
     def route_edge(edge: dict) -> None:
         """One leg through every plan-time gate: admitted into the plan, or
         recorded as refused with its number."""

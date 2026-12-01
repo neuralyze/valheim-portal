@@ -56,7 +56,10 @@ from __future__ import annotations
 import heapq
 import math
 import sys
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field as dc_field
+from functools import lru_cache
 
 import numpy as np
 from scipy import ndimage
@@ -989,6 +992,41 @@ def unabsorbable_m(dy, run_sum, grade: float, lattice_m: float):
     return np.abs(dy) - grade * (np.asarray(run_sum) + lattice_m)
 
 
+_SELF_LATTICE_CACHE = ContextVar("self_lattice_cache", default=None)
+
+
+@contextmanager
+def reuse_self_lattices():
+    """Retain recent, exactly measured geometries for one native leg solve.
+
+    The lattice depends on geometry and the solve's fixed writer policy, not
+    on profile heights, arrival constraints or the current routing guidance.
+    Readers still compare the whole claimed lattice with this computation.
+    """
+    token = _SELF_LATTICE_CACHE.set(lru_cache(maxsize=8)(_sealed_self_lattice))
+    try:
+        yield
+    finally:
+        _SELF_LATTICE_CACHE.reset(token)
+
+
+def _sealed_self_lattice(points, bridges, width_m, grade, batter_m, lattice_m,
+                         dy_cap, caps):
+    nodes = np.frombuffer(points, dtype=np.float64).reshape(-1, 2)
+    br = np.frombuffer(bridges, dtype=bool)
+    result = _measure_self_lattice(nodes, br, width_m, grade, batter_m,
+                                   lattice_m, dy_cap, caps)
+
+    def seal(a):
+        return np.frombuffer(a.tobytes(), dtype=a.dtype).reshape(a.shape)
+
+    for key, value in result.items():
+        if key != "pts" and isinstance(value, np.ndarray):
+            result[key] = seal(value)
+    result["edges"] = {key: seal(value) for key, value in result["edges"].items()}
+    return result
+
+
 def self_adjacency_lattice(pts, is_bridge, width_m: float, *, grade: float,
                            batter_m: float, lattice_m: float,
                            dy_cap: float,
@@ -1007,14 +1045,27 @@ def self_adjacency_lattice(pts, is_bridge, width_m: float, *, grade: float,
     its two feet, slackened per rung by the grade those feet can stand off
     them -- see `station_pairs`.  `terminal_caps` only controls the true
     termini's outside half-planes, using the writer's projection law."""
-    R = _writer()
-    tc = R.tcdata
+    # No reuse outside an explicitly scoped solver. Returned containers are
+    # private to the reader; only immutable native arrays can be shared.
     nodes = np.asarray(pts, dtype=np.float64).reshape(-1, 2)
-    n = len(nodes)
-    br = (np.zeros(n, dtype=bool) if is_bridge is None
+    br = (np.zeros(len(nodes), dtype=bool) if is_bridge is None
           else np.asarray(is_bridge, dtype=bool))
     caps = ((True, True) if terminal_caps is None
             else tuple(bool(v) for v in terminal_caps))
+    cache = _SELF_LATTICE_CACHE.get()
+    if cache is None or br.shape != (len(nodes),):
+        return _measure_self_lattice(nodes, br, width_m, grade, batter_m,
+                                     lattice_m, dy_cap, caps)
+    result = cache(nodes.tobytes(), br.tobytes(), width_m, grade, batter_m,
+                   lattice_m, dy_cap, caps)
+    return {**result, "edges": result["edges"].copy()}
+
+
+def _measure_self_lattice(nodes, br, width_m, grade, batter_m, lattice_m,
+                          dy_cap, caps):
+    R = _writer()
+    tc = R.tcdata
+    n = len(nodes)
     h = footprint_half_m(width_m)
     reach = h + batter_m
     arcs = np.asarray(R.node_arcs(nodes, br), dtype=np.float64)
