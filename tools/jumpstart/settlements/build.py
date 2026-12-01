@@ -830,11 +830,19 @@ def union_prior(b, comps: dict, op_y: dict) -> dict:
     Restoring is right either way -- the samples describe a pad somebody
     intended -- but the log should say which case it was.
     """
-    sys.path.insert(0, str(JUMPSTART / "roads"))
+    return _union_pad_predecessors(_applied_ground(b), comps)
+
+
+def _applied_ground(b):
+    roads = str(JUMPSTART / "roads")
+    if roads not in sys.path:
+        sys.path.insert(0, roads)
     from applied import Applied  # noqa: PLC0415
 
-    # OUR OWN LEDGER HANDLE, not a second one: this runs inside a write.
-    ap = Applied(world=WORLD, led=b.led)
+    return Applied(world=WORLD, led=b.led)
+
+
+def _union_pad_predecessors(ap, comps):
     prior: dict[tuple[int, int], list[dict]] = {}
     for w in ap.writes:
         if w["zone"] in comps:
@@ -3611,12 +3619,58 @@ def flatten_pad(place: dict, name: str) -> tuple[dict, dict, dict, dict]:
     w, d = FL.pad_extent(place)
     zones = FL.zones_for(float(solved["x"]), float(solved["z"]),
                          w + 2 * APRON_M, d + 2 * APRON_M)
-    patches = FL.run_patchscan(sorted(set(zones)), SEED,
-                               FL.SCRATCH / f"patch_{name}.bin")
+    # Read neighbours of stamped vertices without adding their zones to the write.
+    scan_zones = FL.zones_for(float(solved["x"]), float(solved["z"]),
+                              w + 2 * APRON_M + 2.5, d + 2 * APRON_M + 2.5)
+    patches = FL.run_patchscan(scan_zones, SEED, FL.SCRATCH / f"patch_{name}.bin")
     comps: dict[tuple[int, int], object] = {}
     op_y: dict[tuple[int, int], float] = {}
     stats = FL.build(place, patches, zones, PAINT, APRON_M, comps, op_y)
     return stats, comps, op_y, patches
+
+
+def _pad_exterior_rim(comps, patches, applied) -> dict:
+    """Judge only this pad's changes, not the inherited compiler population."""
+    from applied import AUTHOR_TOLERANCE_M, generated_at  # noqa: PLC0415
+    from junction import rim_transfer  # noqa: PLC0415
+
+    current = {}
+    written = {}
+    unread = set()
+    delta_fields = struct.Struct("<ff")
+
+    def height_now(x, z):
+        k = (x, z)
+        if k not in current:
+            gen = generated_at(patches, x, z)
+            current[k] = None if gen is None else gen + applied.sample(x, z)[0]
+        return current[k]
+
+    def height_after(x, z):
+        k = (x, z)
+        return written[k] if k in written else height_now(x, z)
+
+    for zone, compiler in comps.items():
+        for i, modified in enumerate(compiler.modified_height):
+            if not modified:
+                continue
+            gy, gx = divmod(i, tcdata.PITCH)
+            x, z = map(int, tcdata.sample_world(*compiler.centre, gx, gy))
+            if tcdata.zone_of(x, z) != zone:
+                continue
+            gen = generated_at(patches, x, z)
+            if gen is None:
+                unread.add((x, z))
+                continue
+            # Match the precision of the eventual compiler blob.
+            level, smooth = delta_fields.unpack(
+                delta_fields.pack(compiler.level_delta[i], compiler.smooth_delta[i]))
+            written[x, z] = gen + (level + smooth)
+    moved = {xz: y for xz, y in written.items()
+             if abs(y - height_now(*xz)) > AUTHOR_TOLERANCE_M}
+    report = rim_transfer(moved, height_now, height_after=height_after)
+    report["unread_pad_vertices"] = len(unread)
+    return report
 
 
 def generated_sha(patch) -> str:
@@ -4849,6 +4903,16 @@ def emit_pad(b, place: dict, unit: dict, site: str,
             + ". The pad comes from `unit_records` -> `written_pad`; a pad that "
               "does not cover its body was not derived there. Do not delete "
               "the building.")
+    applied = _applied_ground(b)
+    rim = _pad_exterior_rim(comps, patches, applied)
+    out["pad_rim"] = rim
+    unread = rim["rim_samples_unreadable"] + rim["unread_pad_vertices"]
+    if rim["caused"] or unread:
+        raise SystemExit(
+            f"REFUSED {unit['id']}: exterior rim causes {rim['caused']} "
+            f"new step(s), worst {rim['worst_caused_m']} m at "
+            f"{rim['worst_caused_at']}, {unread} unread sample(s). "
+            "Re-solve the pad without moving existing ground claims.")
     # IS A BODY ALREADY STANDING ON THE GROUND THIS WRITE MOVES?  See
     # GROUND_FREEZE_ACROSS_INVOCATIONS_DEPENDS_ON.  Only on the FRESH-pad
     # path: `regrade=True` is `build.py pad`, whose whole purpose is to
@@ -4933,7 +4997,7 @@ def emit_pad(b, place: dict, unit: dict, site: str,
     # first one's levelling -- and the ledger's clobber guard refuses exactly
     # that, which is how this was caught rather than discovered by the
     # operator standing on a re-ungraded pad.
-    merged = union_prior(b, comps, op_y)
+    merged = _union_pad_predecessors(applied, comps)
     if merged:
         out["merged"] = {f"{z[0]},{z[1]}": {
             "merged_from": m["merged_from"],

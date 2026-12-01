@@ -63,6 +63,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Native shore-road retries reuse profile fits only when the exact geometry,
   grade ladder, terrain, and held bounds match within the same candidate.
   Routing, candidate order, and physical acceptance checks are unchanged.
+- Settlement pad writes refuse new unsafe exterior steps or unread rim
+  samples before emission. The check uses generated ground plus the actual
+  predecessor compiler state and tests heights at compiler precision.
 - Writer-water continuation can advance through the original eligible
   bank-contact combinations after the existing repairs still refuse a
   candidate. It preserves first-contact/profile ordering, immutable landing
