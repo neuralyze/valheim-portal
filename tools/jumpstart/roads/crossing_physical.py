@@ -835,7 +835,7 @@ class PhysicalFields:
         if not (0 <= ix < ribbon.tcdata.PITCH and 0 <= iz < ribbon.tcdata.PITCH):
             return None
         k = iz*ribbon.tcdata.PITCH+ix
-        return comp.level_delta[k] if comp.modified_height[k] else None
+        return ribbon._encoded_height_delta(comp, k) if comp.modified_height[k] else None
 
     def _pair_height(self,pair,x,z):
         x0,z0 = math.floor(x),math.floor(z)

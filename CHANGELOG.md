@@ -131,6 +131,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   limit, and rooted surveys keep each nominated landmass distinct.
 - Crossing previews read the emitted terrain heights. A sub-centimetre
   neighboring nudge no longer hides an unsafe bank step.
+- Crossing seating and deck checks read both emitted height deltas, with
+  later road writes taking precedence at the shared bank surface.
 - Road routing searches outward from blocked endpoints and stops once a
   nearer cell cannot exist. Wet exclusions and row-major ties are unchanged.
 - Within one shore contact, road retries reuse a measured writer result only

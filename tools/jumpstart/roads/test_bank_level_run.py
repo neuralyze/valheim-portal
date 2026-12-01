@@ -94,6 +94,30 @@ class BankLevelRunTests(unittest.TestCase):
         comp.set_height(*neighbor, 0.009)
         self.assertTrue(physical._judge_written({(0, 0): comp}, patches, ())["ok"])
 
+    def test_seating_surface_matches_serialized_road_union_at_zone_edge(self):
+        from ribbon import tcdata as tc
+
+        heights = np.full((131, 131), 40.0)
+        field = F.Field("bank-seating", 0., 0., 65.5, 1., 131,
+                        heights, np.zeros(heights.shape, dtype=np.uint16))
+        physical = P.PhysicalFields({field.id: field}, {}, keepout_discs=[])
+        west, east, later = tc.Compiler(0, 0), tc.Compiler(1, 0), tc.Compiler(1, 0)
+        west_cell = tc.vertex_mask_index(*west.centre, 31., 0.)
+        east_cell = tc.vertex_mask_index(*east.centre, 32., 0.)
+        west.set_height(*west_cell, 0.2, 0.3)
+        west.set_height(*tc.vertex_mask_index(*west.centre, 32., 0.), 7.0)
+        east.set_height(*east_cell, 2.0)
+        later.set_height(*east_cell, 0.0, 1.0 / 3.0)
+        pair = ({"comps": {(0, 0): west, (1, 0): east}},
+                {"comps": {(1, 0): later}})
+
+        def decoded(comp, cell):
+            gx, gy = cell
+            return sum(tc.parse(comp.blob())["heights"][gy * tc.PITCH + gx])
+
+        expected = 40.0 + 0.25 * decoded(west, west_cell) + 0.75 * decoded(later, east_cell)
+        self.assertAlmostEqual(physical._pair_height(pair, 31.75, 0.0), expected, places=12)
+
 
 class DeclaredWetCrossingTests(unittest.TestCase):
     @staticmethod
