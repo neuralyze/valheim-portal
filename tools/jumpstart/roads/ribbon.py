@@ -3595,6 +3595,29 @@ def foreign_road_band(road_claim_at, models_by_emission: dict, generated_at):
     return at
 
 
+def _placed_lookup(points):
+    """Index one stamp's placed positions; retain the inclusive square test."""
+    buckets = {}
+    for px, pz in points:
+        if math.isfinite(px) and math.isfinite(pz):
+            key = (math.floor(px / 8), math.floor(pz / 8))
+            buckets.setdefault(key, []).append((px, pz))
+
+    def contains(wx, wz):
+        # A square of radius 1 m cannot reach beyond adjacent 8 m cells.
+        # Avoid deriving the cell bounds from wx +/- radius: subtraction
+        # can round onto the inclusive test at a cell boundary.
+        ix, iz = math.floor(wx / 8), math.floor(wz / 8)
+        for x in range(ix - 1, ix + 2):
+            for z in range(iz - 1, iz + 2):
+                for px, pz in buckets.get((x, z), ()):
+                    if abs(wx - px) <= PLACED_CLEAR_M and abs(wz - pz) <= PLACED_CLEAR_M:
+                        return True
+        return False
+
+    return contains
+
+
 def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
           pad_keepouts: "PadKeepOut",
           protected_pieces: list[tuple[float, float]] | None = None,
@@ -3944,6 +3967,7 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
     batter_at: dict[tuple[int, int], tuple[int, int, int, int, float]] = {}
     road_cells: set[tuple[int, int]] = set()
     reach = edge + batter_m
+    placed_near = _placed_lookup(placed_objects) if placed_objects else None
 
     def foreign_road(wx: float, wz: float):
         """ANOTHER road's claim on this cell, read as FOREIGN_BATTER_DEPENDS_ON
@@ -4033,9 +4057,7 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
         # is on the BATTER alone by construction: the carriageway's deltas
         # are unchanged by this repair, so they cannot newly float anything,
         # while every batter sample is ground that has never moved before.
-        if any(abs(wx - px) <= PLACED_CLEAR_M
-               and abs(wz - pz) <= PLACED_CLEAR_M
-               for px, pz in (placed_objects or ())):
+        if placed_near is not None and placed_near(wx, wz):
             return "placed"
         return None
 

@@ -98,6 +98,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reach, preserving exact station ties and terrain-join constraints.
 - A road solve reuses immutable branch measurements for identical geometry,
   keeping every native profile and ownership check.
+- Road batter and collar checks index placed-object positions for each
+  terrain stamp, preserving the same inclusive one-metre clearance.
 - Crossing lookup owns its spatial index pitch, so native coverage and
   interpolation work with the ordinary road-field reader.
 - Road clearance reports skip objects outside their own keep-out reach of
