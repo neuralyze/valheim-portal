@@ -169,6 +169,41 @@ def _footprint(custom=False):
             "matches_expected": bool(same and (custom or work[1] < work[0]))}
 
 
+def _immutable_tiles():
+    def freeze(f):
+        f.h = np.frombuffer(f.h.tobytes(), dtype=f.h.dtype).reshape(f.h.shape)
+        f.biome = np.frombuffer(f.biome.tobytes(), dtype=f.biome.dtype).reshape(f.biome.shape)
+        return f
+
+    left = freeze(_field("left", -64, 0, 64))
+    right = freeze(_field("right", 0, 0, 64))
+    # Keep the agreeing source's value even when its overlapping peer differs
+    # by less than tolerance. A later replacement must invalidate warm data.
+    peer = _field("z-peer", -64, 0, 64)
+    peer.h = left.h + np.float32(0.00001)
+    freeze(peer)
+    physical = _physical(left, right, peer)
+    x = [-63.5, 3.125, -0.5]
+    z = [0.25, 8.5, 2.25]
+    expected = _scalar(physical, x, z)
+    before = physical.sample_many(x, z)[0]
+    warm = physical.sample_many(x, z)[0]
+
+    # Repoint one immutable frame to different bytes, without changing its
+    # extent. The original scalar overlap error must win in query order.
+    peer.h = np.frombuffer((peer.h + 1).tobytes(), dtype=peer.h.dtype).reshape(peer.h.shape)
+    scalar_error = _outcome(lambda: _scalar(physical, [0.5, -62.5, -65.], [1, 1, 1]))
+    actual_error = _outcome(lambda: physical.sample_many([0.5, -62.5, -65.], [1, 1, 1]))
+    # A failed tile-wide probe is not a refusal for a valid request.
+    partial = _physical(freeze(_field("partial", -65, 0, 3)))
+    edge = partial.sample_many([-64.5, -63.], [0.5, 1.])[0]
+    return {"case": "immutable_tile_parity_replacement_and_partial_fallback",
+            "matches_expected": (np.array_equal(before.view("u8"), expected.view("u8"))
+                                 and np.array_equal(warm.view("u8"), expected.view("u8"))
+                                 and actual_error == scalar_error and scalar_error[0] == "CoverageError"
+                                 and np.array_equal(edge, _scalar(partial, [-64.5, -63.], [0.5, 1.])))}
+
+
 def bulk_cases():
     physical = _physical(_field("asymmetric", -7, -5, 13))
     integer_only = _physical(_field("single", -64, -64, 1))
@@ -203,5 +238,6 @@ def bulk_cases():
         _parity("bulk_nonfinite_query_scalar_floor_error", physical,
                 [0, np.inf], [0, 0]),
         _query_work(),
+        _immutable_tiles(),
         _footprint(), _footprint(custom=True),
     ]

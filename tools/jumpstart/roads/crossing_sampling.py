@@ -1,16 +1,23 @@
-"""Bounded, uncached native Heightmap sampling for crossing geometry."""
+"""Exact native Heightmap sampling for crossing geometry."""
 from __future__ import annotations
 
+from collections import OrderedDict
 import math
 import sys
 
 import numpy as np
+from crossing_route_catalog import native_frame_binding
 
 # Crossing lookups use uncentred bins for dispatch only, not game zones.
 TILE_PITCH_M = 64.0
 
 
 _QUERY_CHUNK = 8192
+_MAX_VERIFIED_TILES = 128
+_TILE_SIZE = int(TILE_PITCH_M)
+_LOCAL_Z, _LOCAL_X = np.indices((_TILE_SIZE, _TILE_SIZE), dtype=np.float64)
+_LOCAL_X = _LOCAL_X.ravel()
+_LOCAL_Z = _LOCAL_Z.ravel()
 
 
 def _raise_vertex(tiles, x, z, error_type):
@@ -77,17 +84,73 @@ def _vertices(tiles, xs, zs, error_type):
     return first
 
 
-def generated_many(fields, tiles, xs, zs, error_type):
+class VerifiedVertices:
+    """Bounded reuse of fully read tiles from an immutable measurement."""
+
+    def __init__(self):
+        self._policy = self._tiles = None
+        self._values = OrderedDict()
+
+    def bind(self, tiles):
+        policy = (_vertices, _vertices.__code__, _raise_vertex, _raise_vertex.__code__)
+        if policy != self._policy or tiles is not self._tiles:
+            self._values.clear()
+            self._policy, self._tiles = policy, tiles
+        return self._values
+
+
+def _verified_vertices(tiles, xs, zs, error_type, cache):
+    # The query order determines which coverage error is reported. A tile
+    # with any missing or disagreeing vertices uses the original batch reader.
+    keys = np.empty(xs.size, dtype=np.complex128)
+    keys.real = np.floor(xs / TILE_PITCH_M)
+    keys.imag = np.floor(zs / TILE_PITCH_M)
+    tile_keys, inverse = np.unique(keys, return_inverse=True)
+    result = np.empty(xs.size, dtype=np.float64)
+    for group, tile in enumerate(tile_keys):
+        key = int(tile.real), int(tile.imag)
+        if max(abs(key[0]), abs(key[1])) >= 2**46:
+            return _vertices(tiles, xs, zs, error_type)
+        x0, z0 = key[0] * _TILE_SIZE, key[1] * _TILE_SIZE
+        # Distant frames cannot influence this tile. Check all overlapping
+        # owners, including any source replaced since the preceding query.
+        binding = native_frame_binding(entry[0] for entry in tiles.get(key, ()))
+        if binding is None:
+            return _vertices(tiles, xs, zs, error_type)
+        stored = cache.get(key)
+        if stored is not None and stored[0] == binding:
+            values = stored[1]
+            cache.move_to_end(key)
+        else:
+            try:
+                values = _vertices(tiles, x0 + _LOCAL_X, z0 + _LOCAL_Z, error_type)
+            except error_type:
+                values = None
+            cache[key] = binding, values
+            cache.move_to_end(key)
+            if len(cache) > _MAX_VERIFIED_TILES:
+                cache.popitem(last=False)
+        if values is None:
+            return _vertices(tiles, xs, zs, error_type)
+        positions = np.flatnonzero(inverse == group)
+        cols = (xs[positions] - x0).astype(np.intp)
+        rows = (zs[positions] - z0).astype(np.intp)
+        result[positions] = values[rows * _TILE_SIZE + cols]
+    return result
+
+
+def generated_many(fields, tiles, xs, zs, error_type, *, vertices=None):
     """Match PhysicalFields.generated on broadcast coordinates, in C order.
 
     ``fields`` must be its sorted tuple of exact native Field instances and
     ``tiles`` its immutable-frame index (including every overlapping source).
-    Heights are read anew on every call; no sampled data is retained. The
+    Reuse is optional and restricted to bytes-backed native frames. The
     caller retains scalar dispatch for subclasses with custom ``at`` behavior.
     """
     xs, zs = np.broadcast_arrays(np.asarray(xs, dtype=np.float64),
                                  np.asarray(zs, dtype=np.float64))
     result = np.empty(xs.shape, dtype=np.float64)
+    cache = vertices.bind(tiles) if vertices is not None and xs.size else None
     for start in range(0, xs.size, _QUERY_CHUNK):
         stop = min(start+_QUERY_CHUNK, xs.size)
         x, z = xs.flat[start:stop], zs.flat[start:stop]
@@ -103,7 +166,9 @@ def generated_many(fields, tiles, xs, zs, error_type):
         active = weights != 0
         heights = np.zeros(weights.shape, dtype=np.float64)
         if np.any(active):
-            heights[active] = _vertices(tiles, cx[active], cz[active], error_type)
+            qx, qz = cx[active], cz[active]
+            heights[active] = (_vertices(tiles, qx, qz, error_type) if cache is None
+                               else _verified_vertices(tiles, qx, qz, error_type, cache))
         total = np.zeros(end, dtype=np.float64)
         # CPython 3.12+ sum(float...) compensates rounding error. Preserve it:
         # a one-ulp difference can change whether a footprint touches water.

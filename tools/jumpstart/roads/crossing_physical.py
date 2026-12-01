@@ -20,7 +20,7 @@ import worldseed
 from crossing_contract import (
     BANK_LEVEL_M, WIDTH_M, STATION_M, SIMPLIFY_TOL_M,
     bank_level_mask, straighten, transverse_window)
-from crossing_sampling import TILE_PITCH_M, generated_many
+from crossing_sampling import TILE_PITCH_M, VerifiedVertices, generated_many
 
 
 class CoverageError(ValueError):
@@ -56,6 +56,7 @@ class PhysicalFields:
                     self._tiles.setdefault((ix, iz), []).append(entry)
         self._tiles = MappingProxyType({
             tile: tuple(entries) for tile, entries in self._tiles.items()})
+        self._vertices = VerifiedVertices()
 
     def _covering(self, x, z, tolerance=0.0):
         tile = (math.floor(x/TILE_PITCH_M), math.floor(z/TILE_PITCH_M))
@@ -125,7 +126,8 @@ class PhysicalFields:
                                for x, z in zip(xs.flat, zs.flat)],
                               dtype=np.float64).reshape(xs.shape)
         else:
-            values = generated_many(self.fields, self._tiles, xs, zs, CoverageError)
+            values = generated_many(self.fields, self._tiles, xs, zs, CoverageError,
+                                    vertices=self._vertices)
         if native and all(f.step == 1.0 and f.x0 == round(f.x0)
                           and f.z0 == round(f.z0) for f in self.fields):
             # Successful generated() checked precisely these required vertices.
@@ -380,7 +382,7 @@ class PhysicalFields:
                     (type(None), bool, int, float, str, bytes, tuple, list, dict))
                 token.append((module, functions, constants))
             for cls in (fieldmod.Field, route.Corridor,
-                        search.ApproachTree, search.EdgeCosts):
+                        search.ApproachTree, search.EdgeCosts, VerifiedVertices):
                 token.append((cls, tuple(function_token(value)
                     for name, value in vars(cls).items()
                     if isinstance(value, types.FunctionType)
