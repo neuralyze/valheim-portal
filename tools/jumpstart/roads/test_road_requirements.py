@@ -173,6 +173,8 @@ class RoadRequirementTests(unittest.TestCase):
                  for n, isl in [('town', 'east'), ('east-bank', 'east'), ('east2', 'east'),
                                 ('west', 'west'), ('west-bank', 'west'), ('west2', 'west')]}
         decks = [crossing(), crossing('S2', 'east2', 'west2')]
+        candidates = [dict(e, patch='bounded') for e in
+                      requirements.approaches(authored, nodes, decks, WIDTH_M)]
         physical = list(self.parts)
         self.assertEqual(resolve(authored, physical, decks)[0][0]['status'], 'PLANNED')
         routed = []
@@ -188,18 +190,19 @@ class RoadRequirementTests(unittest.TestCase):
         def native_route(candidate):
             routed.append(candidate['id'])
             pair = frozenset((candidate['a'], candidate['b']))
-            if pair in {frozenset(('town', 'east2')), frozenset(('west2', 'west'))}:
+            if candidate['patch'] == 'bounded' and pair in {
+                    frozenset(('town', 'east2')), frozenset(('west2', 'west'))}:
                 physical.append(road(candidate['id'], candidate['a'], candidate['b']))
             else:
                 failures.append(dict(id=candidate['id'], why='native approach refusal'))
 
         rows = requirements.complete_approaches(
             authored, nodes, decks, WIDTH_M, route=native_route, close=close,
+            prepared=candidates,
             resolve_current=lambda: resolve(authored, physical, decks, failures=failures)[0])
         self.assertEqual([r['status'] for r in rows], ['PLANNED', 'PLANNED'])
         self.assertEqual([p['id'] for p in rows[0]['parts'] if p['kind'] == 'declared_crossing'], ['S2'])
         self.assertEqual([p['id'] for p in rows[1]['parts'] if p['kind'] == 'declared_crossing'], ['S2'])
-        candidates = requirements.approaches(authored, nodes, decks, WIDTH_M)
         self.assertCountEqual(routed, [e['id'] for e in candidates])
         self.assertEqual(len(routed), len(set(routed)))
         self.assertEqual(len(closed), 2)
@@ -210,8 +213,10 @@ class RoadRequirementTests(unittest.TestCase):
                  for n, isl in [('town', 'east'), ('east-bank', 'east'),
                                 ('west', 'west'), ('west-bank', 'west')]}
         routed = []
+        candidates = requirements.approaches(authored, nodes, [crossing()], WIDTH_M)
         rows = requirements.complete_approaches(
             authored, nodes, [crossing()], WIDTH_M, route=lambda e: routed.append(e['id']),
+            prepared=candidates,
             close=lambda: None, resolve_current=lambda: resolve(authored, [])[0])
         self.assertEqual(rows[0]['status'], 'REFUSED')
         self.assertTrue(routed)

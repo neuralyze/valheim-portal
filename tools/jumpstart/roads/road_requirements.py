@@ -170,14 +170,17 @@ def resolve(authored, selected_ids, excluded, segments, crossings, widths,
 
 
 def complete_approaches(selected, nodes, crossings, widths, *,
-                        resolve_current, route, close):
+                        prepared, resolve_current, route, close):
     """Exhaust finite, predeclared candidates against FINAL native admission.
 
     A reused path can disappear in joint/water closure. Re-resolve only after
     that same closure, route every still-untried alternative for the resulting
     debt, and close the combined native population again. No retry counter or
     initial PLANNED result can hide an untried bank.
+    Recomputed candidates select IDs only. Route the rows prepared before
+    anchors so field bindings and refusals survive final native closure.
     """
+    by_id = {edge['id']: edge for edge in prepared}
     attempted = set()
     while True:
         close()
@@ -190,4 +193,4 @@ def complete_approaches(selected, nodes, crossings, widths, *,
             return rows
         for edge in untried:
             attempted.add(edge['id'])
-            route(edge)
+            route(by_id[edge['id']])

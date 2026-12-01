@@ -81,6 +81,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Road writes recheck the whole survey band around the routed alignment and
   check ledger freshness only for zones in that band. A plan's covered
   centerline no longer substitutes for the survey artifact.
+- Named crossing retries reuse the approach records prepared before anchor
+  selection, preserving their measured routing domains and field refusals.
 - Native shore-road retries reuse profile fits only when the exact geometry,
   grade ladder, terrain, and held bounds match within the same candidate.
   Routing, candidate order, and physical acceptance checks are unchanged.
