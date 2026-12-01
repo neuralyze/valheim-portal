@@ -749,13 +749,21 @@ class PhysicalFields:
         # checks below must prove its join. Pinning it to native ground was an
         # extra, non-production constraint (and made low shores spuriously empty).
         design_grade = route.GRADE["trunk"]
-        fitted = route.fit_ladder(natural,arc,lo,hi,bridge,[design_grade],
-            pts=points,width_m=width,grade=ribbon.BATTER_GRADE,
-            batter_m=ribbon.BATTER_MAX_M,lattice_m=1.0)
-        if not fitted["terrain_feasible"] or fitted["joined"]["verdict"] == "REFUSED":
+        residuals = route.fit_profile(
+            natural,arc,design_grade,lo=lo,hi=hi)["infeasible_spans"]
+        # Ground residuals cannot pass the only allowed rung. A bridge-only
+        # residual still goes through the full native adjacency solver.
+        if any(not bridge[a:b+1].all() for a,b in residuals):
+            fitted = None
+        else:
+            fitted = route.fit_ladder(natural,arc,lo,hi,bridge,[design_grade],
+                pts=points,width_m=width,grade=ribbon.BATTER_GRADE,
+                batter_m=ribbon.BATTER_MAX_M,lattice_m=1.0)
+        if (fitted is None or not fitted["terrain_feasible"]
+                or fitted["joined"]["verdict"] == "REFUSED"):
             return dict(ok=False,stage="approach_profile",
                 why=[f"no canonical approach at the authored {design_grade:.0%} trunk grade"],
-                infeasible_spans=fitted["fit"]["infeasible_spans"])
+                infeasible_spans=residuals)
         seg = dict(id=f"geography-{crossing['id']}-bank-{side}",cls="trunk",
             nodes=points.tolist(),profile_y=fitted["y"].tolist(),
             is_bridge=bridge.tolist(),width_m=width,length_m=float(arc[-1]),

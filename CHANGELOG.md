@@ -129,6 +129,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Generated trunk crossings use the wet-clearance datum for both road banks
   and the deck. Their approach proof rejects slopes over the trunk design
   limit, and rooted surveys keep each nominated landmass distinct.
+- Crossing planning skips the branch solver when the approach already
+  cannot fit its authored ground grade.
 - Crossing previews read the emitted terrain heights. A sub-centimetre
   neighboring nudge no longer hides an unsafe bank step.
 - Crossing seating and deck checks read both emitted height deltas, with
