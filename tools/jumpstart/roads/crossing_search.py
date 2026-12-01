@@ -239,6 +239,34 @@ def approach_tree(trees, corr, start, *, base):
     return tree
 
 
+def dry_mask_disconnects(corr, start, goal):
+    """Prove no dry path in the native graph, without pricing any steps.
+
+    Eight-neighbour cell connectivity deliberately ignores grade, cost and
+    clearance. Its graph contains every native dry edge, so a split can reject
+    a search, but a shared component still needs the original search.
+    """
+    if (start == goal or type(corr) is not _NATIVE_CORRIDOR
+            or not corr.forbid_all_water or corr.guidance is not None
+            or _edge_policy() is None
+            or any(name in vars(corr) for name in ("_step_cost", "blocked"))):
+        return False
+    import numpy as np
+    from scipy.ndimage import label
+
+    blocked = np.logical_or(corr.water, corr.water_forbidden)
+    np.logical_or(blocked, corr.forbid, out=blocked)
+    # Edge admissibility tests the destination cell. Do not use the
+    # component proof when a caller starts on a cell which cannot be entered.
+    if blocked[start]:
+        return False
+    if blocked[goal]:
+        return True
+    np.logical_not(blocked, out=blocked)
+    pieces, _ = label(blocked, structure=np.ones((3, 3), dtype=bool))
+    return bool(pieces[start] != pieces[goal])
+
+
 def empty_bank_key(graph, corr, bank, minimum_run):
     """Identity of routing inputs, not rendered wet/compiled-road refusals."""
     import hashlib
