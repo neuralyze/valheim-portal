@@ -2940,7 +2940,8 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                 fld, edge, corr, pois, True, census=census, joint=state,
                 extra_forbid=extra_forbid, extra_guidance=extra_guidance,
                 ceiling=ceiling, trim=trim, trim_applied=trim_applied,
-                line_out=line_out, bank_contacts_excluded=bank_contacts_excluded)
+                line_out=line_out, bank_contacts_excluded=bank_contacts_excluded,
+                _profile_fit=_profile_fit)
             if result.get("residual_infeasible"):
                 raise ValueError("dry waterfront profile remains infeasible at "
                                  f"{result['residual_infeasible']}")
