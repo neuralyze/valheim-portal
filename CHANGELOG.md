@@ -201,6 +201,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When the coarse placement grid misses a coastal shelf, the solver uses
   measured Heightmap data to propose sites for a fresh native scan. The
   original placement, shoreline and foundation checks still apply.
+- Geography can replace an isolated secondary routing point with one on
+  the same measured landmass that serves every required sector. Crossing
+  candidates still have to pass the physical checks.
 - Water repairs refit the emitted crossing profile without moving the deck,
   its bank heights, or the road alignment.
 - Long switchback routes keep their corners without exhausting the Python

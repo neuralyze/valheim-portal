@@ -595,6 +595,64 @@ def _sector_samples(fld, inland_m: float, *, root=None):
             "ii": ii, "jj": jj}
 
 
+def _secondary_routing_root(fld, plan, nominated_root, *, forbid=None):
+    """Find a routing witness on the nominated landmass, not a new landmass.
+
+    The secondary root is a terrain nomination, not an installed site. Keep
+    it if its strong component serves every authored sector. Otherwise find
+    the nearest dry inland sample whose component serves them all. Crossing
+    selection will still have to join that component using measured banks.
+    """
+    import numpy as np
+
+    inland = roads_survey().INLAND_M
+    graph = RoadGraph(fld, forbid, root=nominated_root)
+    samples = _sector_samples(fld, inland, root=nominated_root)
+    interior = samples["di"] >= inland
+    xs, zs = samples["xs"][interior], samples["zs"][interior]
+    ang = samples["ang"][interior]
+    corr = graph.corr
+    j = np.rint((xs - corr.x0) / corr.cell_m).astype(int)
+    i = np.rint((zs - corr.z0) / corr.cell_m).astype(int)
+    inside = (i >= 0) & (j >= 0) & (i < corr.m) & (j < corr.m)
+    xs, zs, ang, i, j = (a[inside] for a in (xs, zs, ang, i, j))
+    pi, pj = graph.si[i, j], graph.sj[i, j]
+    labels = graph.lab[pi, pj]
+    usable = ((graph.dist[i, j] * corr.cell_m <= graph.snap_m)
+              & graph.ok[pi, pj])
+    covering = None
+    counts = {}
+    for sector, name in plan.items():
+        eligible = usable & (np.abs((ang - sector + 180.) % 360. - 180.) < 22.5)
+        counts[name] = int(np.count_nonzero(eligible & (labels == graph.network_id)))
+        sector_labels = np.unique(labels[eligible])
+        covering = sector_labels if covering is None else np.intersect1d(covering, sector_labels)
+    if all(counts.values()):
+        return tuple(nominated_root), None
+
+    # Require a directly allowed root on the original coarse land component
+    # as well as the original measured metre-grid land. No cross-water snap.
+    roots = (graph.ok[i, j] & ~corr.wet[i, j]
+             & (graph.land_lab[i, j] == graph.trunk_land_id)
+             & np.isin(graph.lab[i, j], covering))
+    candidates = np.flatnonzero(roots)
+    if not candidates.size:
+        raise SystemExit(
+            f"REFUSING secondary trunk {fld.id!r}: no dry routing root on "
+            f"its nominated land serves every required sector at {inland:g} m "
+            f"inland; nominated component ({graph.network_cells} cells) "
+            f"reachable samples by sector: {counts}")
+    x, z = nominated_root
+    k = candidates[np.argmin(np.hypot(xs[candidates] - x, zs[candidates] - z))]
+    root = float(xs[k]), float(zs[k])
+    return root, {
+        "field_id": fld.id, "nominated_xz": list(nominated_root),
+        "routing_xz": list(root), "nominated_component_cells": graph.network_cells,
+        "nominated_sector_samples": counts,
+        "selected_component_cells": int(graph.sizes[graph.lab[i[k], j[k]]]),
+    }
+
+
 def extremity_nodes(fld, plan: dict[int, str], *,
                     inland_m: float | None = None,
                     seed_varying: set | None = None,
@@ -1381,6 +1439,10 @@ def derive(field_path: str | Path,
                 f"REFUSING geography: nominated {role} field {field_id!r} "
                 "was not measured")
         roots[field_id] = tuple(record["root_xz"])
+    far_id = _patch_id(fields, worldseed.TRUNK_SECONDARY)
+    roots[far_id], secondary_root = _secondary_routing_root(
+        fields[far_id], EXTREMITY_PLAN[ISLAND_OF_WINDOW[worldseed.TRUNK_SECONDARY]],
+        roots[far_id])
     for island, plan in EXTREMITY_PLAN.items():
         nodes.update(extremity_nodes(
             worldseed.resolve(fields, window_of_island(island)), plan,
@@ -1389,7 +1451,6 @@ def derive(field_path: str | Path,
             island=island))
 
     near_id = _patch_id(fields, worldseed.TRUNK_PRIMARY)
-    far_id = _patch_id(fields, worldseed.TRUNK_SECONDARY)
     windows = {near_id: cs.load_field(field_path, near_id),
                far_id: cs.load_field(field_path, far_id)}
     reach_near, _sn = traversable_reach(
@@ -1423,6 +1484,7 @@ def derive(field_path: str | Path,
         "provenance": {
             "height_field": field_path,
             "crossing_physical_source": crossing_physical.provenance,
+            "secondary_routing_root": secondary_root,
             "extremities": ("roads/survey.py::survey_patch -- farthest sample per "
                            "45 deg sector at least INLAND_M from open water, on "
                            + ("the measured root's land component" if roots else
@@ -1792,6 +1854,28 @@ def selftest_rooted_reach() -> int:
         at = graph.at([x], [0.0])
         return bool(at["reached"][0] and at["on_trunk_landmass"][0])
 
+    sectors = {0: "north", 90: "east", 180: "south", 270: "west"}
+    pocket_root = (-228., -38.)
+    ring = clear.copy()
+    ci, cj = rooted.corr.cell_of(*pocket_root)
+    ring[ci-2:ci+3, cj-2:cj+3] = True
+    ring[ci, cj] = False
+    try:
+        extremity_nodes(fld, sectors, forbid=ring, root=pocket_root, island="west")
+    except SystemExit:
+        pocket_refused = True
+    else:
+        pocket_refused = False
+    new_root, _ = _secondary_routing_root(fld, sectors, pocket_root, forbid=ring)
+    rerooted = extremity_nodes(fld, sectors, forbid=ring, root=new_root, island="west")
+    try:
+        _secondary_routing_root(fld, sectors, root_point, forbid=blocked)
+    except SystemExit:
+        blocked_refused = True
+    else:
+        blocked_refused = False
+    preserved_root, _ = _secondary_routing_root(fld, sectors, root_point, forbid=clear)
+
     cases = (
         ("largest unrelated island does not establish the small root",
          not roaded(largest, -210.0)),
@@ -1811,6 +1895,12 @@ def selftest_rooted_reach() -> int:
          and not unrooted_trunks["bridgeable"]),
         ("a generator location belongs to its rooted component",
          location_role == "spawn"),
+        ("a nominated pocket is replaced only by a routing root on its own island",
+         pocket_refused and set(rerooted) == set(sectors.values())
+         and all(node["raw_xz"][0] < -150.0 for node in rerooted.values())),
+        ("no same-island root means refusal, not substitution of the larger island",
+         blocked_refused),
+        ("an eligible nominated root remains unchanged", preserved_root == root_point),
     )
     for name, ok in cases:
         print(f"  {'PASS' if ok else 'FAIL'} {name}")
