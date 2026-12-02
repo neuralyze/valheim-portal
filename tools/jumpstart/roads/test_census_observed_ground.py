@@ -122,6 +122,24 @@ class ObservedGroundTests(unittest.TestCase):
         self.assertEqual(guarded["drained"], 0)
 
 
+class SurveyBandTests(unittest.TestCase):
+    def test_diagonal_band_includes_cell_corner_between_stations(self):
+        nodes = [(22., 43.), (42., 23.)]
+        corner_cell = (1, 1)
+        # The closest point to (32, 32) is (32.5, 32.5). A station
+        # sweep would miss the cell even though the road band enters it.
+        for line in (nodes, nodes[::-1], [nodes[0], (32.5, 32.5), nodes[1]]):
+            with self.subTest(line=line):
+                self.assertIn(corner_cell, C.cells_for_band(line, .8))
+                self.assertNotIn(corner_cell, C.cells_for_band(line, .7))
+
+    def test_closed_band_keeps_both_touching_cells_on_lattice_edge(self):
+        self.assertEqual(C.cells_for_band([(16., 1.), (16., 15.)], 0.),
+                         [(0, 0), (1, 0)])
+        self.assertEqual(C.cells_for_band([(16., 16.)], 0.),
+                         [(0, 0), (0, 1), (1, 0), (1, 1)])
+
+
 class RoadWriterCensusTests(unittest.TestCase):
     def run_writer(self, *, unread=False, regenerated_zone=None, include_census=True,
                    body_distance=None, waiver=False):

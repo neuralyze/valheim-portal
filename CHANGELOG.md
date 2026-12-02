@@ -144,6 +144,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refusals. Only a measured step onto the destination can guide a riser regrade.
 - Later road writes check the recorded terminal direction of older roads
   that end at a pad centre, without using those records to authorize regrading.
+- Road surveys include cells touched between route stations or along a
+  cell boundary, so an unread edge cell cannot be skipped.
 - Crossing planning skips the branch solver when the approach already
   cannot fit its authored ground grade.
 - A crossing with a provably wet approach at either bank is rejected before

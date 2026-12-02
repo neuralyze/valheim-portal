@@ -211,11 +211,9 @@ def cell_centre(i: int, j: int) -> tuple[float, float]:
 def cells_for_band(nodes, half_m: float) -> list[tuple[int, int]]:
     """The disjoint cells whose SQUARE comes within `half_m` of the polyline.
 
-    Square-to-segment distance, not centre-to-centre and not per-node: a cell
-    whose corner clips the band holds a body that stands in the road, and a
-    per-node test with 2 m stations and 16 m cells leaves diagonal gaps on a
-    bend.  This is `clear.census_cells`' rule, taken off the STATIONS of a
-    provisional line rather than off a built road's carriageway.
+    A square can touch the road band even when its centre lies outside.
+    Test the entire line segment against each closed square, independently
+    of how densely the provisional road was sampled.
     """
     pts = np.asarray(nodes, dtype=np.float64)
     if pts.ndim != 2 or len(pts) == 0:
@@ -224,9 +222,9 @@ def cells_for_band(nodes, half_m: float) -> list[tuple[int, int]]:
     for k in range(len(pts)):
         ax, az = float(pts[k][0]), float(pts[k][1])
         bx, bz = (float(pts[k + 1][0]), float(pts[k + 1][1])) if k + 1 < len(pts) else (ax, az)
-        i0 = int(math.floor((min(ax, bx) - half_m) / CELL_M))
+        i0 = math.ceil((min(ax, bx) - half_m) / CELL_M) - 1
         i1 = int(math.floor((max(ax, bx) + half_m) / CELL_M))
-        j0 = int(math.floor((min(az, bz) - half_m) / CELL_M))
+        j0 = math.ceil((min(az, bz) - half_m) / CELL_M) - 1
         j1 = int(math.floor((max(az, bz) + half_m) / CELL_M))
         for i in range(i0, i1 + 1):
             for j in range(j0, j1 + 1):
@@ -239,19 +237,25 @@ def cells_for_band(nodes, half_m: float) -> list[tuple[int, int]]:
 
 
 def _seg_box_dist(ax, az, bx, bz, cx, cz, h) -> float:
-    """Distance from segment AB to the axis-aligned square of half-extent `h`
-    about (cx, cz).  Sampled along the segment at a pitch that cannot step over
-    the square: h is the coarsest safe pitch, and 0.5 h is used."""
-    n = max(1, int(math.ceil(math.hypot(bx - ax, bz - az) / (0.5 * h))))
-    best = math.inf
-    for t in range(n + 1):
-        f = t / n
-        px, pz = ax + (bx - ax) * f, az + (bz - az) * f
-        dx = max(abs(px - cx) - h, 0.0)
-        dz = max(abs(pz - cz) - h, 0.0)
-        best = min(best, math.hypot(dx, dz))
-        if best == 0.0:
-            break
+    """Exact closest distance between a segment and a closed square."""
+    ax, az, bx, bz = ax - cx, az - cz, bx - cx, bz - cz
+    dx, dz = bx - ax, bz - az
+    # Three separating axes: the two square axes and the segment normal.
+    if (min(ax, bx) <= h and max(ax, bx) >= -h
+            and min(az, bz) <= h and max(az, bz) >= -h
+            and abs(dx * az - dz * ax) <= h * (abs(dx) + abs(dz))):
+        return 0.0
+    best = min(math.hypot(max(abs(ax) - h, 0.0), max(abs(az) - h, 0.0)),
+               math.hypot(max(abs(bx) - h, 0.0), max(abs(bz) - h, 0.0)))
+    length_sq = dx * dx + dz * dz
+    if length_sq:
+        # Outside an intersection, a closest pair includes either a segment
+        # endpoint (above) or a square corner projected onto the segment.
+        for x in (-h, h):
+            for z in (-h, h):
+                t = ((x - ax) * dx + (z - az) * dz) / length_sq
+                if 0.0 < t < 1.0:
+                    best = min(best, math.hypot(x - (ax + t * dx), z - (az + t * dz)))
     return best
 
 
