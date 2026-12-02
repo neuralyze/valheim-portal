@@ -250,6 +250,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nearby candidates without caching heights or changing physical limits.
 - Settlement aprons account for adjacent planned foundations before taking
   ground that a later pad needs for a safe transition.
+- Settlement foundation preflight refuses unsafe terrain before clearing
+  vegetation. The live object census still checks the ground after clearing.
 - Settlement planning reads native terrain through the shared array decoder,
   so large scans no longer expand every height and biome into Python objects.
 - Restore the scalar Heightmap and empty-bank regression cases used by

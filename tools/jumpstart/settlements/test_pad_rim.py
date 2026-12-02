@@ -1,4 +1,9 @@
 """Exercise the real pad stamp and its pre-write exterior-step decision."""
+import contextlib
+import io
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
 from contextlib import ExitStack
 from types import SimpleNamespace
 import unittest
@@ -133,6 +138,65 @@ class SettlementPadRimTests(unittest.TestCase):
             ):
                 SB._foundation_compilers([({"id": "foundation"}, place, [(0, 0)])],
                                          patches, ground, {}, lambda _x, _z: False)
+
+    def test_apply_does_not_clear_ground_for_a_refused_foundation(self):
+        import live
+        import ribbon
+
+        tc = SB.tcdata
+        prior = tc.Compiler(0, 0)
+        prior.set_height(28, 32, .1)
+        blob = prior.blob()
+        key = SB.sha(blob)
+        ledger = SB._FakeLedger([{
+            "op": "terrain_write", "seq": 1, "actor": "Fixture",
+            "params": {"name": "road_shelf", "role": "road_segment",
+                       "profile": {"nodes": [[-4., 0.], [-10., 0.]]},
+                       "entries": [{"zone": [0, 0], "centre": [0., 0.],
+                                    "blob_sha256": key}]}},
+        ], {key: blob})
+        placed = SB.FL._fx_place("town-hall", 0., 0., 6., 6., 42.)
+        unit = dict(id="town-hall", x=0., z=0., target_y=42.)
+        plan_claim = dict(site_id=unit["id"], name=unit["id"], x=0., z=0.,
+                          hw=3., hd=3., datum_y=42.)
+        fixture = Mock(led=ledger, actor="Fixture")
+        fixture.close.return_value = {"status": "complete"}
+
+        def measure(zones, *_):
+            return {f"z_{x}_{z}": SB.FL.patchheights.Patch(
+                f"z_{x}_{z}", *tc.zone_centre(x, z), 32.5, 1., tc.PITCH,
+                [40.] * tc.SAMPLES, [1] * tc.SAMPLES) for x, z in zones}
+
+        def clear_ground(builder, *_):
+            builder.emit("objects_clear")
+            return {"seqs": {}}, None
+
+        with TemporaryDirectory() as tmp, ExitStack() as stack:
+            plan = Path(tmp) / "plan.json"
+            plan.write_text('{"towns":{"town":{}}}')
+            argv = ["build.py", "apply", "--site", "town", "--plan-json",
+                    str(plan), "--no-portals"]
+            output = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            for owner, name, changes in (
+                (sys, "argv", {"new": argv}),
+                (SB, "PLACEMENTS", {"new": Path(tmp)}),
+                (live, "LiveBuilder", {"new": lambda **_: contextlib.nullcontext(fixture)}),
+                (SB.worldseed, "apply", {"return_value": (SB.SEED, SB.WORLD)}),
+                (SB, "SCRATCH", {"new": Path(tmp)}),
+                (SB, "require_plan_scope", {"return_value": {"seed": "fixture", "world": "fixture"}}),
+                (SB, "placements_doc", {"return_value": {"placements": [placed]}}),
+                (SB, "unit_records", {"return_value": [unit]}),
+                (SB, "locations_dump", {"return_value": str(plan)}),
+                (SB.clearance, "load", {"return_value": None}),
+                (ribbon, "planned_pad_claims", {"return_value": [plan_claim]}),
+                (SB.FL, "placed_body_cover", {"return_value": {"verdict": "covered"}}),
+                (SB.FL, "run_patchscan", {"side_effect": measure}),
+                (SB, "prepare_unit_ground", {"side_effect": clear_ground}),
+            ):
+                stack.enter_context(patch.object(owner, name, **changes))
+            self.assertNotEqual(SB.main(), 0)
+        self.assertRegex(output.getvalue(), r"immutable rim edge .*1\.9000 m.*0\.7813 m")
+        fixture.emit.assert_not_called()
 
     def test_earlier_apron_preserves_two_edge_connection_to_later_pad(self):
         from junction import SLIDE_PER_M, step_over_limit

@@ -3812,7 +3812,7 @@ def _foundation_reservations(pads, ids, scan):
 
 
 def emit_foundation(b, doc, units, site, loc, planned):
-    """Compile fresh ground as one write per connected foundation, before bodies."""
+    """Preflight, clear and write one connected foundation, before bodies."""
     from functools import cache
     from applied import generated_at
     from junction import SLIDE_PER_M
@@ -3877,6 +3877,9 @@ def emit_foundation(b, doc, units, site, loc, planned):
     freeze = frozen_ground(sorted(comps), occupied, unread)
     if freeze["verdict"] != "clear":
         raise SystemExit(f"REFUSED {name}: settlement ground is frozen: {freeze}")
+    # Native rim/clamp/ownership refusals need no irreversible clear. Keep
+    # the live object census after the scoped natural clearing, as before.
+    prepared = [(u, *prepare_unit_ground(b, doc, u, site, loc)) for u in units]
     for zone in FL.ungenerated_zones(b.srv.rc, sorted(zones)):
         x, z = tcdata.zone_centre(*zone)
         gen = dict(op="zones_generate", params={"pos": [x,z], "max_m": 1,
@@ -3946,7 +3949,7 @@ def emit_foundation(b, doc, units, site, loc, planned):
         rec["meta"]["why"] = "Compile overlapping same-datum pad cores and a safe transition together."
     result = b.emit("terrain_write", params=rec["params"], wire=rec["wire"],
                     requires=rec["requires"], expect=rec["expect"], meta=rec["meta"])
-    return result["seq"], [e["zone"] for e in entries], rim
+    return prepared, result["seq"], [e["zone"] for e in entries], rim
 
 
 def generated_sha(patch) -> str:
@@ -6678,8 +6681,7 @@ def main() -> int:
                 if omitted:
                     raise SystemExit(f"connected foundation also needs {sorted(omitted)}; "
                                      "select the whole foundation before building")
-                prepared = [(u, *prepare_unit_ground(b, doc, u, a.site, loc)) for u in group]
-                seq, zones, rim = emit_foundation(b, doc, group, a.site, loc, planned)
+                prepared, seq, zones, rim = emit_foundation(b, doc, group, a.site, loc, planned)
             except SystemExit as exc:
                 for u in group:
                     refused.append({"unit": u["id"], "stage": "ground", "reason": str(exc)})
