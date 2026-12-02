@@ -254,6 +254,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer than the native span limit.
 - Crossing previews read the emitted terrain heights. A sub-centimetre
   neighboring nudge no longer hides an unsafe bank step.
+- Crossing previews also reject unsafe bank steps caused entirely by
+  sub-centimetre terrain changes.
 - Crossing seating and deck checks read both emitted height deltas, with
   later road writes taking precedence at the shared bank surface.
 - Bridge assembly can try denser support bents when wider spacing fails
