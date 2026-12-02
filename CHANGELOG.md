@@ -163,6 +163,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fresh seed scans derive road trunk roles from the complete rendered
   Heightmap, not coarse island rank. A missing bridgeable secondary is
   reported as unmet rather than assigned to an unrelated island.
+- Ferry searches resume past previously refused native road contacts on
+  unchanged measured inputs. Interrupted and passing contacts still run.
 - Crossing search reuses verified Heightmap tiles from immutable measurements.
   Partial tiles still report the same missing or disagreeing samples.
 - Long switchback routes keep their corners without exhausting the Python

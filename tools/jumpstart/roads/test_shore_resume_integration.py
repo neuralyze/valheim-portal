@@ -110,6 +110,55 @@ class ResumeIntegrationTests(unittest.TestCase):
                     requirements, known_pois=[body])
             self.assertEqual(ShoreProgress(path, after).load_completed(), {})
 
+    def test_ferry_resume_skips_refused_native_contact_not_interrupted_contact(self):
+        from shore_road_preview import NativeShorePreview
+
+        class ReviewDue(BaseException):
+            pass
+
+        half = 800.5
+        axis = -half + 0.5 + np.arange(1601)
+        z = np.broadcast_to(axis[:, None], (1601, 1601))
+        heights = np.where(z <= 0, S.DECK_Y,
+                           np.maximum(25., S.DECK_Y - z * .8)).astype(np.float32)
+        field = S.W.Field("shore-trunk-primary", 0, 0, half, 1, 1601, heights,
+                          np.ones((1601, 1601), dtype=np.uint8))
+        fields = {field.id: field}
+        nodes = {"anchor": dict(xz=(0., -40.), patch=field.id, island="spawn")}
+        req = dict(id="ferry-terminal-eastisle", node="ferry-terminal-eastisle",
+                   anchor="anchor", kind="jetty", cls="spur", width_tiles=2, survey_patch=field.id)
+        heights_field = S.F.Field(field.id, field.cx, field.cz, field.half,
+                                  field.step, field.n, field.heights, field.biomes)
+        corridor = route.Corridor(heights_field, cell_m=4., grade_max=route.GRADE["spur"])
+        graph = S.geography.RoadGraph(heights_field, cls="spur",
+                                      forbid=np.zeros((corridor.m, corridor.m), dtype=bool))
+        basis = {"requirement_ids": ["ferry-east-isle"],
+                 "immutable_writer_patches_sha256": "a" * 64}
+        calls = []
+
+        def native(**query):
+            calls.append((query["root"], query["bearing"], query["level_y"]))
+            if len(calls) > 1:
+                raise ReviewDue
+            return None
+
+        with (tempfile.TemporaryDirectory() as temporary,
+              contextlib.redirect_stdout(io.StringIO()),
+              patch.object(S, "_shore_candidates", return_value=([(0., -4.)], None)),
+              patch.object(NativeShorePreview, "_evaluate", side_effect=native)):
+            checkpoint = Path(temporary) / "pair.json"
+            args = dict(graph_factory=lambda field, cls: graph,
+                        native_preview=NativeShorePreview(native_writer=True))
+            first_scope = [["ferry-source", "isle"], [10., 20.], 45., 60.]
+            for scope in (first_scope, first_scope, [*first_scope[:-1], 64.]):
+                with self.assertRaises(ReviewDue):
+                    S.solve_site(req, nodes, fields, **args, resume_scope=scope,
+                                 progress=ShoreProgress(checkpoint, basis))
+        refused, interrupted, replayed, other_source = calls
+        self.assertNotEqual(refused, interrupted)
+        self.assertEqual(replayed, interrupted)
+        self.assertEqual(other_source, refused)
+
     def test_source_context_is_restored_after_nested_candidate_refusal(self):
         half = 800.5
         axis = -half + 0.5 + np.arange(1601)

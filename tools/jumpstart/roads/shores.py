@@ -686,6 +686,8 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                progress=None, native_preview=None, pad_keepouts=None,
                resume_scope=None, search_notes=None):
     """Search ALL measured same-component shoreline samples, not a pinned seed."""
+    # A resume scope binds the entire deterministic search, including any
+    # supplied graph factory. Callers with an unbound graph must omit it.
     from shore_road_preview import NativeShorePreview
     if native_preview is None:
         native_preview = NativeShorePreview(pad_keepouts=pad_keepouts)
@@ -822,13 +824,12 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
     if resume_scope is not None and checkpoint_roots is not None and surface is None:
         ordered = checkpoint_roots([resume_scope, requirement, node, anchor, fld.id],
                                    roots, rejected, notes)
-    else:
-        ordered = enumerate(roots, 1)
-    if surface is None and graph_factory is None and resume_scope == "ordinary-shore":
-        from functools import partial
         checkpoint_contact = getattr(progress, "preview_contact", None)
         if checkpoint_contact is not None and native_writer:
+            from functools import partial
             native_preview = partial(checkpoint_contact, native_preview)
+    else:
+        ordered = enumerate(roots, 1)
     for root_index, (root, reached) in ordered:
         if not reached:
             rejected["road"] += 1
