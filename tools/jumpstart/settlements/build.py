@@ -3632,7 +3632,7 @@ def flatten_pad(place: dict, name: str) -> tuple[dict, dict, dict, dict]:
 
 def _pad_exterior_rim(comps, patches, applied) -> dict:
     """Judge only this pad's changes, not the inherited compiler population."""
-    from applied import AUTHOR_TOLERANCE_M, generated_at  # noqa: PLC0415
+    from applied import generated_at  # noqa: PLC0415
     from junction import rim_transfer  # noqa: PLC0415
 
     current = {}
@@ -3667,8 +3667,9 @@ def _pad_exterior_rim(comps, patches, applied) -> dict:
             level, smooth = delta_fields.unpack(
                 delta_fields.pack(compiler.level_delta[i], compiler.smooth_delta[i]))
             written[x, z] = gen + (level + smooth)
-    moved = {xz: y for xz, y in written.items()
-             if abs(y - height_now(*xz)) > AUTHOR_TOLERANCE_M}
+    # Ownership tolerates small deltas; a physical step can fail after a
+    # much smaller change. Attribute every changed decoded height here.
+    moved = {xz: y for xz, y in written.items() if y != height_now(*xz)}
     report = rim_transfer(moved, height_now, height_after=height_after)
     report["unread_pad_vertices"] = len(unread)
     return report

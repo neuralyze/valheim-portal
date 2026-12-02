@@ -63,6 +63,24 @@ class SettlementPadRimTests(unittest.TestCase):
         self.assertEqual(report["pad_rim"]["caused"], 0)
         self.assertGreater(report["pad_rim"]["rim_pairs_judged"], 0)
 
+    def test_subcentimetre_pad_write_can_create_an_unsafe_rim_step(self):
+        tc = SB.tcdata
+        surface = [40.] * tc.SAMPLES
+        center = tc.PITCH // 2
+        surface[center * tc.PITCH + center + 1] = 40.780
+        patches = {"z_0_0": SB.FL.patchheights.Patch(
+            "z_0_0", 0, 0, 32.5, 1, tc.PITCH, surface, [1] * tc.SAMPLES)}
+        ground = SB._applied_ground(SimpleNamespace(led=SB._FakeLedger([], {})))
+        comp = tc.Compiler(0, 0)
+        comp.set_height(center, center, -.004)
+        report = SB._pad_exterior_rim({(0, 0): comp}, patches, ground)
+        edges = [row for row in report["caused_rows"]
+                 if row["taken_xz"] == [0, 0] and row["rim_xz"] == [1, 0]]
+        self.assertEqual(len(edges), 1)
+        edge = edges[0]
+        self.assertAlmostEqual(edge["step_before_m"], .780, places=4)
+        self.assertAlmostEqual(edge["step_after_m"], .784, places=4)
+
     def test_connected_foundation_preserves_its_flat_core_and_walkable_rim(self):
         patches = {"z_0_0": SB.FL.patchheights.Patch(
             "z_0_0", 0, 0, 32.5, 1, SB.tcdata.PITCH,

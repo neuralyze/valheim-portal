@@ -251,6 +251,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Settlement pad writes refuse new unsafe exterior steps or unread rim
   samples before emission. The check uses generated ground plus the actual
   predecessor compiler state and tests heights at compiler precision.
+  Sub-centimetre pad changes are still checked for unsafe steps.
 - Road rim, water, and arrival preflights judge the float32 compiler
   samples that will be emitted. Shared zone-edge copies no longer stand in
   for an unchanged sample in the owning zone.
