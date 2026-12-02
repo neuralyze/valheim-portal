@@ -1306,6 +1306,26 @@ def search_survey_lines(coarse, fields):
         out.append({"id": f"north-search-survey-{w.fid}", "patch": f.id, "nodes": nodes})
     return out
 
+def _search_survey_bands(lines):
+    """Reuse identical integer-lattice sweeps, not measured coverage."""
+    import precensus
+
+    patterns = {}
+    cell_m = precensus.CELL_M
+    for line in lines:
+        nodes = line["nodes"]
+        if not nodes or any(x != int(x) or z != int(z) for x, z in nodes):
+            yield line, precensus.cells_for_band(nodes, precensus.BAND_HALF_M)
+            continue
+        i, j = precensus.cell_of(*nodes[0])
+        x0, z0 = i * cell_m, j * cell_m
+        # Translate by whole cells only, retaining the closed-box boundary
+        # and the phase and shape of every sweep, even at negative coordinates.
+        key = tuple((x - x0, z - z0) for x, z in nodes)
+        if key not in patterns:
+            patterns[key] = precensus.cells_for_band(key, precensus.BAND_HALF_M)
+        yield line, [(x + i, z + j) for x, z in patterns[key]]
+
 
 def general_main(argv=None):
     """Pipeline front door: base network, derived itinerary, measured north."""
@@ -1361,8 +1381,13 @@ def general_main(argv=None):
     coarse = coarse_route(grid, (float(spawn["x"]), float(spawn["z"])), preset=args.preset)
     require_search_coverage(coarse, fields)
     survey = search_survey_lines(coarse, fields)
-    survey_cells = sorted({c for line in survey
-                           for c in precensus.cells_for_band(line["nodes"], precensus.BAND_HALF_M)})
+    survey_cells = set()
+    survey_legs = []
+    for line, band in _search_survey_bands(survey):
+        survey_cells.update(band)
+        if args.provisional:
+            survey_legs.append({"id": line["id"], "patch": line["patch"],
+                                "cells": band})
     if not args.provisional:
         if not args.itinerary:
             ap.error("final routing requires --itinerary from the pre-census stage")
@@ -1371,9 +1396,9 @@ def general_main(argv=None):
             raise ValueError("north itinerary phase differs from the field/provisional route phase")
         if previous.get("height_source", {}).get("identity") != file_identity(args.field):
             raise ValueError("north alternative coverage field differs from the scoped provisional survey")
-        unread = [list(c) for c in survey_cells if not census.has_cell(c)]
+        unread = sum(not census.has_cell(c) for c in survey_cells)
         if unread:
-            raise ValueError(f"north alternative coverage census unread: {len(unread)} cells; "
+            raise ValueError(f"north alternative coverage census unread: {unread} cells; "
                              "complete the stage-10 scoped union survey before selecting a frontier")
     initial_state = {k: copy.deepcopy(v) for k, v in plan_state.items()
                      if k not in ("fields", "water_cache")}
@@ -1436,11 +1461,8 @@ def general_main(argv=None):
     base.setdefault("census_lines", []).extend(survey)
     if args.provisional:
         wanted = base.setdefault("census_wanted", {})
-        wanted.setdefault("legs", []).extend(
-            {"id": line["id"], "patch": line["patch"],
-             "cells": [list(c) for c in precensus.cells_for_band(line["nodes"], precensus.BAND_HALF_M)]}
-            for line in survey)
-        wanted["cells"] = sorted(set(survey_cells) | {tuple(c) for c in wanted.get("cells", [])})
+        wanted.setdefault("legs", []).extend(survey_legs)
+        wanted["cells"] = sorted(survey_cells | {tuple(c) for c in wanted.get("cells", [])})
         doc["provisional"] = True
     doc["height_source"] = {"field": str(Path(args.field).resolve()),
                             "identity": file_identity(args.field), "resolution_m": 1.0}
