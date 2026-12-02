@@ -152,6 +152,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   routing either side. Missing required terrain still stops the check.
 - Crossing previews leave the ground under a proposed deck untouched, even
   when an angled road approach or its grading extends into the span.
+- Crossing planning tries a deck-aligned landing toward a nearby reachable
+  handoff before falling back to the full ordinary route search.
 - Crossing search reuses verified Heightmap tiles from immutable measurements.
   Partial tiles still report the same missing or disagreeing samples.
 - Long switchback routes keep their corners without exhausting the Python

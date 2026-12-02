@@ -540,9 +540,69 @@ class PhysicalFields:
             legal_deck_y_interval=[datum,datum], water_surface_y=fieldmod.WATER_LEVEL,
             terminal_banks=[])
 
+    def _landing_paths(self, graph, bank, other_bank, datum, stats):
+        """Try the shortest local handoff with a deck-aligned level prefix."""
+        import copy
+        import ribbon
+        from crossing_search import fresh_dry_approach_path
+
+        corr = copy.copy(graph.corr)
+        corr.forbid = ~graph.ok
+        corr.forbid_all_water = True
+        x, z = bank["xz"]
+        try:
+            start = corr.nearest_allowed(x, z)
+        except ValueError:
+            return
+        label = graph.land_lab[start]
+        if not label:
+            return
+        length = BANK_LEVEL_M + STATION_M
+        # One cell diagonal beyond the complete landing, not a cap on the
+        # ordinary handoff search. This is only an inexpensive first trial.
+        radius = length + math.sqrt(2.0)*corr.cell_m
+        i0, j0 = corr.cell_of(x, z)
+        cells = math.ceil(radius/corr.cell_m)
+        lo_i, hi_i = max(0, i0-cells), min(corr.m, i0+cells+1)
+        lo_j, hi_j = max(0, j0-cells), min(corr.m, j0+cells+1)
+        window = np.s_[lo_i:hi_i, lo_j:hi_j]
+        ii, jj = np.nonzero(graph.ok[window] & ~corr.water[window]
+            & (graph.lab[window] == graph.big) & (graph.land_lab[window] == label))
+        xs, zs = corr.x0+(jj+lo_j)*corr.cell_m, corr.z0+(ii+lo_i)*corr.cell_m
+        distances = np.hypot(xs-x, zs-z)
+        candidates = np.flatnonzero((distances >= length) & (distances <= radius))
+        if not candidates.size:
+            return
+        k = candidates[np.argmin(distances[candidates])]
+        goal = float(xs[k]), float(zs[k])
+        # A fixed entry alters the fine geometry; it cannot jump from an
+        # isolated bank into a component the native coarse router cannot reach.
+        if fresh_dry_approach_path(corr, start, corr.cell_of(*goal)) is None:
+            return
+        ox, oz = other_bank["xz"]
+        bearing = math.atan2(z-oz, x-ox)
+        pitch = ribbon.tcdata.SCALE
+        for offset in (0.0, -pitch, pitch):
+            angle = bearing + math.atan2(offset, length)
+            entry = x+length*math.cos(angle), z+length*math.sin(angle)
+            try:
+                path = self.routed_approach(graph, bank, goal, datum,
+                                            fixed_prefix=((x, z), entry), _base=corr)
+            except CoverageError as error:
+                stats["optional_construction_uncovered"] = stats.get(
+                    "optional_construction_uncovered", 0)+1
+                stats.setdefault("representative_optional_construction_coverage", str(error))
+                continue
+            if path is not None:
+                yield path
+
     def _side_options(self, crossing, bank, other_bank, graph, datum, side, stats):
+        from itertools import chain
+
+        local = self._landing_paths(graph, bank, other_bank, datum, stats) if graph is not None else ()
+        ordinary = self._route_paths(graph, dict(bank,level_y=datum), stats)
         seen = set()
-        for path in self._route_paths(graph, dict(bank,level_y=datum), stats):
+        for path in chain(local, ordinary):
             key = np.asarray(path["nodes"],dtype="<f8").tobytes()
             if key in seen:
                 stats["identical_route_reuses"] = stats.get("identical_route_reuses",0)+1
