@@ -1232,9 +1232,6 @@ def colocated_pieces(pieces: list[Placed]) -> dict:
     ST = _gate()
     tol = ST.DUP_TOL_M
     geom = geometry()
-    solids = [ST.I.mk_solid(p.prefab, (p.x, p.y, p.z), ST.I.yaw(p.yaw),
-                            geom.get(p.prefab)) for p in pieces]
-    _findings, counts = ST.check_duplicates(solids, geom, tol=tol)
     cells: dict[tuple, list[int]] = {}
     for i, p in enumerate(pieces):
         cells.setdefault((p.prefab, int(math.floor(p.x / tol)),
@@ -1262,6 +1259,13 @@ def colocated_pieces(pieces: list[Placed]) -> dict:
     grouped: dict[int, list[int]] = {}
     for i in range(len(pieces)):
         grouped.setdefault(find(i), []).append(i)
+    # A singleton pivot cannot contribute to the solid classifier. Keep all
+    # members of each shared pivot in the original piece order.
+    candidates = sorted(i for g in grouped.values() if len(g) > 1 for i in g)
+    solids = [ST.I.mk_solid(p.prefab, (p.x, p.y, p.z), ST.I.yaw(p.yaw),
+                            geom.get(p.prefab))
+              for p in map(pieces.__getitem__, candidates)]
+    _findings, counts = ST.check_duplicates(solids, geom, tol=tol)
     groups = []
     for g in grouped.values():
         if len(g) < 2:
