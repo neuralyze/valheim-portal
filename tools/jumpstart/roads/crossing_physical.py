@@ -44,9 +44,11 @@ class PhysicalFields:
         # Frames are fixed measurement metadata. Index their extents once,
         # while retaining every overlapping source and reading heights afresh.
         self._tiles = {}
+        exact_tiles = True
         pitch = TILE_PITCH_M
         for f in self.fields:
             x0, z0 = f.x0, f.z0
+            exact_tiles &= f.step == 1.0 and x0 == round(x0) and z0 == round(z0)
             x1, z1 = x0+f.n-1, z0+f.n-1
             entry = (f, x0, x1, z0, z1)
             for iz in range(math.floor((z0-1e-6)/pitch),
@@ -56,6 +58,7 @@ class PhysicalFields:
                     self._tiles.setdefault((ix, iz), []).append(entry)
         self._tiles = MappingProxyType({
             tile: tuple(entries) for tile, entries in self._tiles.items()})
+        self._exact_tiles = self._tiles if exact_tiles else None
         self._vertices = VerifiedVertices()
 
     def _covering(self, x, z, tolerance=0.0):
@@ -128,8 +131,7 @@ class PhysicalFields:
         else:
             values = generated_many(self.fields, self._tiles, xs, zs, CoverageError,
                                     vertices=self._vertices)
-        if native and all(f.step == 1.0 and f.x0 == round(f.x0)
-                          and f.z0 == round(f.z0) for f in self.fields):
+        if native and self._tiles is self._exact_tiles:
             # Successful generated() checked precisely these required vertices.
             covered = np.ones(xs.shape, dtype=bool)
         else:
