@@ -184,15 +184,16 @@ def load_policy() -> dict:
 STACK_RE = re.compile(r"^([A-Za-z0-9_]+)_max_stack\s*=\s*(\d+)\s*$")
 
 
-def load_stacks(world: World) -> tuple[dict[str, int], dict[str, int]]:
-    """(measured stack sizes, inferred fallbacks). Missing table is not fatal."""
-    measured: dict[str, int] = {}
+def load_stacks(world: World, table: ItemTable) -> tuple[dict[str, int], dict[str, int]]:
+    """Use measured prefab capacity unless the selected profile overrides it."""
+    overrides: dict[str, int] = {}
     path = world.stack_table_path
-    if path and path.exists():
+    if path.is_file():
         for line in path.read_text("utf-8", errors="replace").splitlines():
             m = STACK_RE.match(line.strip())
             if m:
-                measured[m.group(1)] = int(m.group(2))
+                overrides[m.group(1)] = int(m.group(2))
+    measured = table.max_stack | overrides if overrides else table.max_stack
     return measured, world.stack_fallbacks
 
 
@@ -272,6 +273,7 @@ class ItemTable:
     weights: dict[str, float]
     evidence: dict[str, str]
     item_type: dict[str, int]
+    max_stack: dict[str, int]
     max_quality: dict[str, int]
     scale_weight_by_quality: dict[str, float]
     item_type_names: dict[int, str]
@@ -348,6 +350,7 @@ def load_item_table(world: World) -> ItemTable:
         weights=weights,
         evidence={str(k): str(v) for k, v in (doc.get("evidence") or {}).items()},
         item_type={str(k): int(v) for k, v in (doc.get("item_type") or {}).items()},
+        max_stack={str(k): int(v) for k, v in (doc.get("max_stack") or {}).items()},
         max_quality={str(k): int(v) for k, v in (doc.get("max_quality") or {}).items()},
         scale_weight_by_quality={
             str(k): float(v)
@@ -1768,9 +1771,9 @@ def render_chest_manifest(world: World, preset, part: Partition, capacity: int |
     if part.unknown:
         body["stack_size_unknown"] = part.unknown
         body["stack_size_unknown_note"] = (
-            "Neither the deployed ItemStacksRewrite table nor world.yaml's "
-            "inventory.stack_fallbacks covers these, so their slot cost was counted as one "
-            "slot per item -- an over-estimate, which errs towards the chest."
+            "Neither the measured prefab table, the deployed ItemStacksRewrite config, "
+            "nor world.yaml's inventory.stack_fallbacks covers these, so their slot "
+            "cost was counted as one slot per item -- an over-estimate."
         )
     return "\n".join(doc) + yaml.safe_dump(body, sort_keys=False, width=88, allow_unicode=True)
 
@@ -2075,12 +2078,12 @@ def generate(
 def run(world_name: str, preset_names: list[str] | None, write: bool) -> int:
     world = load_world(world_name)
     policy = load_policy()
-    measured, fallbacks = load_stacks(world)
     table = load_item_table(world)
+    measured, fallbacks = load_stacks(world, table)
     if not measured:
         print(
-            f"warning: stack table {world.stack_table_path} not readable; "
-            "slot costs fall back to one slot per item",
+            "warning: no measured prefab or configured stack sizes; "
+            "items without a declared fallback cost one slot per item",
             file=sys.stderr,
         )
     names = preset_names or js.all_preset_names()
@@ -2635,6 +2638,35 @@ def run_selftest() -> int:
     print(f"  {'OK ' if good else 'BAD'} solved_stripped: {len(have)} emitted "
           f"documents for {probe} -- {rendered} carry a foreign header or a "
           f"coordinate")
+
+    # A new world has no deployed profile yet, but the renderer can still
+    # bill its real starter materials and arrows from the measured assets.
+    from tempfile import TemporaryDirectory
+
+    with TemporaryDirectory() as root:
+        override = Path(root) / "stacks.cfg"
+        stack_world = World(probe, Path(root), world_facts(probe, "SomeSeed", defaults))
+        stack_world.raw["inventory"]["stack_table"] = str(override)
+        preset = js.load_preset("pre-eikthyr")
+        policy, items = load_policy(), load_item_table(stack_world)
+
+        def chest() -> dict:
+            measured, fallbacks = load_stacks(stack_world, items)
+            files, _ = generate(stack_world, preset, policy, measured, fallbacks, items, [])
+            return yaml.safe_load(files["settings/chest-manifest.yaml"])
+
+        pristine = chest()
+        override.write_text("Wood_max_stack = 10\n", encoding="utf-8")
+        configured = chest()
+        good = (pristine["items"]["Wood"] == configured["items"]["Wood"] == 300
+                and "Wood" not in pristine.get("stack_size_unknown", [])
+                and "ArrowWood" not in pristine.get("stack_size_unknown", [])
+                and pristine["overflow_slots"] < 300
+                and configured["overflow_slots"] == pristine["overflow_slots"] + 24)
+        ok &= good
+        print(f"  {'OK ' if good else 'BAD'} stack capacity: new-world overflow "
+              f"{pristine['overflow_slots']} slots; with 10 wood/stack "
+              f"{configured['overflow_slots']} slots")
 
     # --- THE SURVIVOR, AS A VERDICT --------------------------------------
     doc = world_facts(probe, "SomeSeed", defaults)
