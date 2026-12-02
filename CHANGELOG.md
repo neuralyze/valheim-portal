@@ -244,6 +244,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   including both ferry ends, before using that berth in later searches.
 - Dock foundation checks reuse exact rendered corner addresses across
   nearby candidates without caching heights or changing physical limits.
+- Road previews skip future-pad lookups when the road has no settlement
+  arrival to pin; existing pad ownership and terrain output are unchanged.
 - Settlement planning reads native terrain through the shared array decoder,
   so large scans no longer expand every height and biome into Python objects.
 - Restore the scalar Heightmap and empty-bank regression cases used by
