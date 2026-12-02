@@ -158,6 +158,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as the crossing preview, including where an angled approach overlaps it.
 - Dry handoffs with no grade-legal path into an isolated goal can be
   ruled out without searching the entire bank. Other paths are unchanged.
+- When the first road attachment to a pad needs a steeper fit, try other
+  eligible connections to the same pad before retaining the overgrade road.
 - Crossing search reuses verified Heightmap tiles from immutable measurements.
   Partial tiles still report the same missing or disagreeing samples.
 - Long switchback routes keep their corners without exhausting the Python

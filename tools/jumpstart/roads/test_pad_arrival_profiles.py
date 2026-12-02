@@ -128,6 +128,32 @@ class PadArrivalProfileTests(unittest.TestCase):
         self.assertTrue(all(row['spread_m'] <= row['slide_allow_m'] + 1e-6
                             for row in rows))
 
+    def test_pad_contact_search_prefers_authored_grade_to_relaxed_fit(self):
+        from road_requirements import measure_ground_grade
+
+        self.pad['datum_y'] = 49.
+        self.pads = R.pad_keepouts_from_chain([], [], planned=[self.pad])
+        self.enterContext(patch.object(N, '_PAD_DATUMS', {'terrace': 49.}))
+        row = self.corr.cell_of(*self.anchors['target'])[0]
+        guidance = np.where(abs(np.arange(self.corr.m)[:, None] - row) > 1,
+                            1000., 0.) * np.ones_like(self.corr.forbid)
+        old_mask = self.corr.forbid.copy()
+
+        seg = N.build_segment(self.field, self.edge, self.corr, [], census=None,
+                              extra_guidance=guidance)
+
+        self.assertLessEqual(measure_ground_grade(seg), .12 + 1e-6)
+        walk, = self.pads.arrival_walks(seg)
+        self.assertEqual((walk['nums']['destination'], walk['datum']), ('terrace', 49.))
+        gate = N.routemod._junction()
+        pad = dict(kind='pad', id='terrace', label='terrace', role='site_pad',
+                   x=14.5, z=.5, hw=10., hd=10., datum_y=49.)
+        ribbons = gate.ribbons_from_segments({'segments': [seg]}, 'test')
+        pairs = gate.find_conflicts(ribbons, [pad], ('pad_datums',))['pairs']
+        self.assertTrue(pairs)
+        self.assertTrue(all(p['spread_m'] <= p['slide_allow_m'] + 1e-6 for p in pairs))
+        np.testing.assert_array_equal(self.corr.forbid, old_mask)
+
     def _probe_unread_pad(self, physical_arrival):
         physical_search = self.corr.forbid | physical_arrival
         unread = np.ones_like(physical_search)

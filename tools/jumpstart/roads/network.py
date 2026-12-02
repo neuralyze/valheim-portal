@@ -2880,6 +2880,26 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
     required_banks = {}
     adjacency_fallback = None
     terrain_fallback = None
+    pad_grade_fallback = None
+
+    def queue_pads(ends, destinations, current=None):
+        for end, dest in destinations.items():
+            required.setdefault(end, dest)
+            if required[end]["pad"] != dest["pad"]:
+                continue
+            key = (end, dest["pad"])
+            if key not in candidates:
+                width = float(edge.get("width_m") or WIDTH_M[edge["cls"]])
+                candidates[key] = _pad_arrival_candidates(
+                    edge, end, dest, corr, fld, width, extra_forbid)
+            for point in candidates[key]:
+                if current and point == tuple(current.get(end, ())):
+                    continue
+                trial = {**ends, end: point}
+                signature = _terminal_contact_key(trial)
+                if signature not in seen and signature not in excluded:
+                    seen.add(signature)
+                    pending.append(trial)
 
     def queue_banks(result, ends, refusal):
         nonlocal first_refusal
@@ -2917,6 +2937,28 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
         print(f"{edge['id']}: completed owned-terminal candidate "
               f"{len(attempts)}; {refusal['why']}; "
               f"{len(pending)} contact candidate(s) remain", flush=True)
+
+    def finish(result, state, ends, destinations, *, exhausted=False):
+        if attempts:
+            result["terminal_profile_reroute"] = {
+                "attempts": attempts, "search_ends": ends, "banks": required_banks,
+                "destinations": destinations,
+                "why": ("no eligible pad contact improved the route to its authored grade; "
+                        "retained the original relaxed fit" if exhausted else
+                        "rebuilt at an eligible contact with the same bank or pad "
+                        "after a full-line terminal or grade refusal")}
+        selected = {
+            end: copy.deepcopy(contact) for end, contact in ends.items()
+            if (not isinstance(contact, dict) or np.array_equal(
+                contact["xz"], (result.get("search_contacts") or {}).get(end)))}
+        if any(isinstance(contact, dict) for contact in selected.values()):
+            result["bank_contacts"] = {
+                "geometry_sha256": _bank_contact_geometry(result),
+                "selected": selected}
+        if joint is not None:
+            joint.clear()
+            joint.update(state)
+        return result
 
     while pending:
         ends = pending.popleft()
@@ -2978,9 +3020,11 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                                and q["level_y"] == bank["level_y"]
                                for q in result.get("abutments") or ()):
                         raise ValueError("bank contact lost its original owned datum")
+            before_pad = state["rung"]
             destinations = _fit_pad_arrivals(result, state)
-            if any(destinations.get(end, {}).get("pad") != required[end]["pad"]
-                   for end in ends if end in required):
+            if any(destinations.get(end, {}).get("pad") != dest["pad"]
+                   for end, dest in required.items()
+                   if pad_grade_fallback is not None or end in ends):
                 raise ValueError("alternate attachment no longer reaches "
                                  "the same terminal pad")
             if (shore_ends and not land_only and fixed_pts is None
@@ -3003,6 +3047,22 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                     adjacency_fallback = result, state
                 queue_banks(result, ends, adjacency)
                 continue
+            # Only extend an ordinary search when the pad fit itself crossed
+            # the authored grade, not when the terrain alone was overgrade.
+            grade_limit = routemod.GRADE[edge["cls"]]
+            if fixed_pts is None and destinations and (
+                    pad_grade_fallback is not None or before_pad <= grade_limit < state["rung"]):
+                measured = road_requirements.measure_ground_grade(result)
+                refusal = road_requirements.ground_grade_refusal(measured, edge["cls"])
+                if refusal is not None:
+                    if pad_grade_fallback is None:
+                        pad_grade_fallback = result, state, ends, destinations
+                    attempts.append({"search_ends": ends, "gate": "pad_grade", "why": refusal})
+                    queue_pads(ends, destinations, result.get("search_contacts"))
+                    continue
+                if pad_grade_fallback is not None and (
+                        result.get("residual_infeasible") or adjacency is not None or owned is not None):
+                    continue
         except _PadArrivalRefusal as exc:
             if fixed_pts is not None:
                 raise
@@ -3015,48 +3075,18 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                     "gate": "pad_arrival", "why": str(exc)})
             else:
                 attempts.append({"search_ends": ends, "binding": exc.refusal["binding"]})
-            for end, dest in exc.destinations.items():
-                required.setdefault(end, dest)
-                if required[end]["pad"] != dest["pad"]:
-                    continue
-                key = (end, dest["pad"])
-                if key not in candidates:
-                    width = float(edge.get("width_m") or WIDTH_M[edge["cls"]])
-                    candidates[key] = _pad_arrival_candidates(
-                        edge, end, dest, corr, fld, width, extra_forbid)
-                for point in candidates[key]:
-                    trial = {**ends, end: point}
-                    signature = _terminal_contact_key(trial)
-                    if signature not in seen and signature not in excluded:
-                        seen.add(signature)
-                        pending.append(trial)
+            queue_pads(ends, exc.destinations)
             continue
         except ValueError as exc:
-            if first_refusal is None and not ends and not (
+            if first_refusal is None and pad_grade_fallback is None and not ends and not (
                     len(shore_ends) == 1 and fixed_pts is None and not land_only):
                 raise
             first_refusal = first_refusal or exc
             attempts.append({"search_ends": ends, "refused": str(exc)})
             continue
-        if attempts:
-            result["terminal_profile_reroute"] = {
-                "attempts": attempts, "search_ends": ends, "banks": required_banks,
-                "destinations": destinations,
-                "why": "the full incoming profile could not meet fixed terminal "
-                       "constraints inside the native bounds/grade ladder; "
-                       "rebuilt at an eligible contact with the same bank or pad"}
-        selected = {
-            end: copy.deepcopy(contact) for end, contact in ends.items()
-            if (not isinstance(contact, dict) or np.array_equal(
-                contact["xz"], (result.get("search_contacts") or {}).get(end)))}
-        if any(isinstance(contact, dict) for contact in selected.values()):
-            result["bank_contacts"] = {
-                "geometry_sha256": _bank_contact_geometry(result),
-                "selected": selected}
-        if joint is not None:
-            joint.clear()
-            joint.update(state)
-        return result
+        return finish(result, state, ends, destinations)
+    if pad_grade_fallback is not None:
+        return finish(*pad_grade_fallback, exhausted=True)
     if len(shore_ends) == 1 and fixed_pts is None and not land_only:
         # A mixed route can invent a crossing beside the fixed shore datum.
         # Exhausting those contacts must not hide the existing dry-road mode.
