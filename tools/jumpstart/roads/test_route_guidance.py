@@ -281,6 +281,24 @@ class RouteGuidanceTests(unittest.TestCase):
         self.assertTrue(all(corr.guidance[corr.cell_of(*xz)] == 0.0 for xz in repriced))
         self.assertIsNone(corr.last_terminal)
 
+    def test_alternating_exact_retries_do_not_repeat_a_star_or_share_path_lists(self):
+        corr = corridor()
+        corr.guidance = np.zeros((corr.m, corr.m))
+        corr.forbid = np.zeros((corr.m, corr.m), dtype=bool)
+        retry = TerminalSearch()
+        a, b = (corr.cell_world(4, j) for j in (1, 7))
+        direct = corr.search(a, b)
+        retry(corr, a, b)  # The initial search uses the normal corridor path.
+        first = retry(corr, a, b)
+        first.clear()
+        corr.forbid[4, 4] = True
+        self.assertNotEqual(retry(corr, a, b), direct)
+        corr.forbid[4, 4] = False
+        with patch.object(route.heapq, "heappop", wraps=route.heapq.heappop) as pop:
+            self.assertEqual(retry(corr, a, b), direct)
+        pop.assert_not_called()
+        self.assertIsNone(corr.last_terminal)
+
     def test_same_terminal_does_not_price_a_poisoned_unused_edge(self):
         corr = corridor()
         corr.guidance = np.zeros((corr.m, corr.m))

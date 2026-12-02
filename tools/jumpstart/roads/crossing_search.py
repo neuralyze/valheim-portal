@@ -6,7 +6,7 @@ import json
 import math
 
 from array import array
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from contextlib import contextmanager
 from contextvars import ContextVar
 from sys import float_info
@@ -193,16 +193,17 @@ class EdgeCosts:
 
 
 class TerminalSearch:
-    """Share edge costs within one leg's contact retries, not A* decisions.
+    """Reuse native search work within one leg's contact retries.
 
-    The first search keeps the cheap ordinary path. Retries share geometry
-    and base prices, but apply the current guide, hard mask and terminal
-    rules on each search. Changed terrain or base prices replace the pool.
+    Keep the first search cheap. Retries share directed edge prices, plus
+    a few exact A* results for alternating masks and guides. Snapping and
+    terminal-reach decisions remain live, and a new price pool clears paths.
     """
 
     def __init__(self):
         self._searched = False
         self._pool = None
+        self._paths = deque(maxlen=4)
 
     def __call__(self, corr, start, goal):
         search = corr.search
@@ -210,6 +211,7 @@ class TerminalSearch:
                 or getattr(search, "__func__", None) is not _NATIVE_SEARCH
                 or getattr(corr._search, "__func__", None) is not _NATIVE_SEARCH_IMPL
                 or getattr(corr._astar, "__func__", None) is not _NATIVE_ASTAR
+                or getattr(corr.cell_world, "__func__", None) is not _NATIVE_CELL_WORLD
                 or any(name in vars(corr) for name in
                        ("search", "_search", "_astar", "_step_cost", "blocked"))
                 or _edge_policy() is None):
@@ -220,6 +222,7 @@ class TerminalSearch:
         pool = self._pool
         if pool is None or not pool.matches_costs(corr):
             self._pool = None
+            self._paths.clear()
             try:
                 self._pool = pool = EdgeCosts(corr, unpriced=True)
             except (ValueError, OverflowError):
@@ -242,8 +245,32 @@ class TerminalSearch:
                 raise OverflowError("guided edge exceeds finite route-cost range")
             return base + extra
 
-        return corr._search(start, goal,
-                            lambda a, b: corr._astar(a, b, edge_cost=step))
+        def astar(a, b):
+            return corr._astar(a, b, edge_cost=step)
+
+        import numpy as np
+
+        inputs = (forbid, guide)
+        arrays = tuple(data for data in inputs if data is not None)
+        if (any(type(data) is not np.ndarray or data.shape != (corr.m, corr.m)
+                for data in arrays)
+                or sum(data.nbytes for data in arrays) > 2 * 1024 * 1024):
+            return corr._search(start, goal, astar)
+
+        def retained_astar(a, b):
+            for s, g, saved, path in reversed(self._paths):
+                if a == s and b == g and all(
+                    live is old or (live is not None and old is not None
+                                    and live.dtype == old.dtype and np.array_equal(live, old))
+                    for live, old in zip(inputs, saved)
+                ):
+                    return None if path is None else list(path)
+            path = astar(a, b)
+            saved = tuple(data.copy() if data is not None else None for data in inputs)
+            self._paths.append((a, b, saved, None if path is None else tuple(path)))
+            return path
+
+        return corr._search(start, goal, retained_astar)
 
 
 def approach_tree(trees, corr, start, *, base):
