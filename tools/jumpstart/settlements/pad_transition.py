@@ -97,8 +97,13 @@ def solve(
         ha = fixed.get(a, previous_a) if ia is None else 0.
         hb = fixed.get(b, previous_b) if ib is None else 0.
         if ia is None and ib is None:
-            if exceeds_step_limit(abs(ha-hb), max(step_limit_m, old_step)):
-                return Transition({}, "immutable rim edge", edge=(a, b))
+            step = abs(ha - hb)
+            limit = max(step_limit_m, old_step)
+            if exceeds_step_limit(step, limit):
+                return Transition(
+                    {}, f"immutable rim edge {a} to {b}: proposed step {step:.4f} m "
+                    f"exceeds {limit:.4f} m allowed (previously {old_step:.4f} m)",
+                    edge=(a, b))
             continue
         ceiling = max(step_limit_m - _ENCODE_RESERVE_M, old_step)
         terms = tuple((i, v) for i, v in ((ia, 1.), (ib, -1.)) if i is not None)

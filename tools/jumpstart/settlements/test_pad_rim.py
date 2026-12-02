@@ -92,3 +92,26 @@ class SettlementPadRimTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "stamp moves protected vertex"):
                 SB._foundation_compilers(placements, patches, ground, {},
                                         lambda x, z: (x, z) == (3, 0))
+
+    def test_fixed_stamp_and_predecessor_report_the_unrepairable_edge(self):
+        patches = {"z_0_0": SB.FL.patchheights.Patch(
+            "z_0_0", 0, 0, 32.5, 1, SB.tcdata.PITCH,
+            [40.0] * SB.tcdata.SAMPLES, [1] * SB.tcdata.SAMPLES)}
+        prior = SB.tcdata.Compiler(0, 0)
+        prior.set_height(28, 32, .1)
+        blob = prior.blob()
+        key = SB.sha(blob)
+        ledger = SB._FakeLedger([{
+            "op": "terrain_write", "seq": 1, "actor": "Fixture",
+            "params": {"name": "prior-road", "role": "road_segment",
+                       "entries": [{"zone": [0, 0], "blob_sha256": key}]},
+        }], {key: blob})
+        ground = SB._applied_ground(SimpleNamespace(led=ledger))
+        place = SB.FL._fx_place("foundation", 0, 0, 6, 6, 42)
+        with patch.object(SB.FL, "placed_body_cover", return_value={"verdict": "covered"}):
+            with self.assertRaisesRegex(
+                SystemExit,
+                r"immutable rim edge \(-4, 0\) to \(-3, 0\): .*1\.9000 m.*0\.7813 m",
+            ):
+                SB._foundation_compilers([({"id": "foundation"}, place, [(0, 0)])],
+                                         patches, ground, {}, lambda _x, _z: False)

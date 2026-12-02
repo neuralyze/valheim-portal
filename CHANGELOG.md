@@ -210,6 +210,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unrelated road component in the same terrain window is larger.
 - Water repairs refit the emitted crossing profile without moving the deck,
   its bank heights, or the road alignment.
+- Foundation refusals identify the fixed edge and report its proposed,
+  previous, and allowed step heights without regrading owned terrain.
 - Long switchback routes keep their corners without exhausting the Python
   recursion stack during polyline simplification.
 - Crossing route retries use compact exact mask keys without changing
