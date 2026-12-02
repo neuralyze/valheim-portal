@@ -161,6 +161,9 @@ class GeneratedSamplerTests(unittest.TestCase):
         for point in ((0.0, 0.0), (0.25, 0.75), (-0.25, -0.5),
                       (0.999999999999, 0.125), (3.0, 3.0)):
             self.assertEqual(rendered.at(*point), original.at(*point))
+        # Reusing the address must not substitute a stored height.
+        notch.heights[3, 3] = np.float32(29.25)
+        self.assertEqual(rendered.at(0.25, 0.75), original.at(0.25, 0.75))
         # This off-lattice fixture exercises the exact existing round-to-even
         # expression; the indexer itself must not silently realign a source.
         shifted = field("half-offset", -2.5, -2.5)

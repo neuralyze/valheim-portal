@@ -14,6 +14,9 @@ import numpy as np
 from roads.field_index import FieldEntry, FieldIndex
 
 
+_CORNER_ADDRESS_LIMIT = 16_384
+
+
 class MissingGeneratedCoverage(SystemExit):
     """The measured field does not cover a requested sample or footprint."""
 
@@ -45,6 +48,7 @@ class GeneratedSampler:
                                       z0 + (field.n - 1) * field.step))
         self._entries = tuple(entries)
         self._index = FieldIndex(entries)
+        self._corner_addresses: dict[tuple[int, int], tuple[FieldEntry, int, int]] = {}
 
     def _entry_for(self, x: float, z: float, margin: float) -> FieldEntry:
         best = self._index.find(x, z, margin)
@@ -59,12 +63,23 @@ class GeneratedSampler:
         return self._entry_for(x, z, margin).field
 
     def gen_sample(self, sx: int, sz: int) -> float:
+        # Nearby dock lengths and bearings read the same rendered corners.
+        # Cache their exact patch address, never a terrain height or a miss.
+        key = sx, sz
+        address = self._corner_addresses.get(key)
+        if address is not None:
+            entry, i, j = address
+            return float(entry.field.heights[i, j])
         entry = self._entry_for(float(sx), float(sz), margin=0.0)
         # Deliberately no /step, clipping, or interpolation: these are exactly
         # Surface.gen_sample's integer-lattice index expressions and errors.
         j = int(round(sx - entry.x0))
         i = int(round(sz - entry.z0))
-        return float(entry.field.heights[i, j])
+        height = float(entry.field.heights[i, j])
+        if len(self._corner_addresses) == _CORNER_ADDRESS_LIMIT:
+            self._corner_addresses.clear()
+        self._corner_addresses[key] = entry, i, j
+        return height
 
     def _scalar_points(self, points: np.ndarray) -> np.ndarray:
         """Replay Surface.at's generated arithmetic and first-error order."""
