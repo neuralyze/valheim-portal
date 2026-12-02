@@ -379,7 +379,7 @@ def empty_bank_key(graph, corr, bank, minimum_run):
         digest.update(repr((name, value.dtype.str, value.shape)).encode())
         digest.update(value.tobytes())
     policy = (route.GRADE_CEILING, tuple(sorted(route.BIOME_NAMES.items())),
-              graph.big, tuple(map(float, bank["xz"])), minimum_run)
+              graph.network_id, tuple(map(float, bank["xz"])), minimum_run)
     return (digest.digest(), policy,
             route.Corridor._step_cost, route.Corridor.blocked,
             route.Corridor.nearest_allowed, route.Corridor.cell_of,

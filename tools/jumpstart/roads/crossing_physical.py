@@ -458,7 +458,7 @@ class PhysicalFields:
         if label == 0:
             return
         ii, jj = np.nonzero(graph.ok & ~corr.water
-            & (graph.lab == graph.big) & (graph.land_lab == label))
+            & (graph.lab == graph.network_id) & (graph.land_lab == label))
         xs, zs = corr.x0+jj*corr.cell_m, corr.z0+ii*corr.cell_m
         distance = np.hypot(xs-bank["xz"][0], zs-bank["xz"][1])
         goals = np.flatnonzero(distance >= BANK_LEVEL_M+STATION_M)
@@ -567,7 +567,7 @@ class PhysicalFields:
         lo_j, hi_j = max(0, j0-cells), min(corr.m, j0+cells+1)
         window = np.s_[lo_i:hi_i, lo_j:hi_j]
         ii, jj = np.nonzero(graph.ok[window] & ~corr.water[window]
-            & (graph.lab[window] == graph.big) & (graph.land_lab[window] == label))
+            & (graph.lab[window] == graph.network_id) & (graph.land_lab[window] == label))
         xs, zs = corr.x0+(jj+lo_j)*corr.cell_m, corr.z0+(ii+lo_i)*corr.cell_m
         distances = np.hypot(xs-x, zs-z)
         candidates = np.flatnonzero((distances >= length) & (distances <= radius))

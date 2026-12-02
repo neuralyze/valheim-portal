@@ -206,6 +206,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Geography can replace an isolated secondary routing point with one on
   the same measured landmass that serves every required sector. Crossing
   candidates still have to pass the physical checks.
+- Bridge approaches search the measured trunk component, even when an
+  unrelated road component in the same terrain window is larger.
 - Water repairs refit the emitted crossing profile without moving the deck,
   its bank heights, or the road alignment.
 - Long switchback routes keep their corners without exhausting the Python

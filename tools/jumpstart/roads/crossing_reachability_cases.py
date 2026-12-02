@@ -94,6 +94,22 @@ def reachability_cases():
         matches_expected=bool(path is not None and graph.corr.S[
             graph.corr.cell_of(*path['goal_xz'])]<100.0)))
 
+    physical, graph, _ = fixture()
+    fld = graph.corr.fld
+    forbid = np.zeros_like(graph.ok)
+    forbid[:, 10] = True
+    bank = {"xz": [-46.0, 0.0], "level_y": 40.0}
+    rooted = RoadGraph(fld, forbid=forbid, root=bank["xz"])
+    assert rooted.network_id != rooted.big
+    assert first_path(physical, RoadGraph(fld, forbid=forbid), bank) is None
+    ordinary = first_path(physical, rooted, bank)
+    local = next(physical._landing_paths(
+        rooted, bank, {"xz": [-80.0, 0.0]}, 40.0, {}), None)
+    rows.append(dict(case="both_bank_searches_follow_the_measured_root",
+        matches_expected=all(path is not None and
+            rooted.lab[rooted.corr.cell_of(*path["goal_xz"])] == rooted.network_id
+            for path in (ordinary, local))))
+
     from contextlib import closing
     from crossing_parallel import ordered_candidates
     physical,graph,bank = fixture(257)
