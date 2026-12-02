@@ -19,8 +19,9 @@ phases flush immediately. Other events use a throttled heartbeat.
 Completed requirements always commit immediately. Progress telemetry alone is
 never resumed. An immutable writer may separately record consecutively exhausted
 roots, tied to its exact basis, accepted prefix, scope and ordered population.
-Within a root, only a returned native contact refusal can be reused. Entered
-contacts, exceptions and positive previews must be measured again.
+An immutable writer may also reuse a returned native contact result within
+the exact root, including a measured road preview. Entered contacts and
+exceptions are never resumed, and a road preview is not an accepted site.
 
 The caller owns the complete semantic basis and site validation: include source,
 manifest, fields, code, geometry, nodes, requirements and preset hashes. This is a
@@ -28,6 +29,7 @@ crash-recovery checkpoint, not an authentication mechanism for untrusted files.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 import hashlib
 import json
 import math
@@ -206,7 +208,7 @@ class ShoreProgress:
             self._contact_refusals.pop(key, None)
 
     def preview_contact(self, preview, *, graph, surf, **query):
-        """Reuse a completed refusal only at the same deterministic native call."""
+        """Reuse a finished native read without skipping later site validation."""
         if self._active_root is None:
             return preview(graph=graph, surf=surf, **query)
         scope, rank = self._active_root
@@ -221,13 +223,22 @@ class ShoreProgress:
         refused = record["queries"]
         if signature in refused:
             return None
+        previews = record.get("previews")
+        if type(previews) is not dict:
+            previews = record["previews"] = {}
+        if signature in previews and type(previews[signature]) is dict:
+            return deepcopy(previews[signature])
         result = preview(graph=graph, surf=surf, **query)
         if result is None:
             refused.append(signature)
-            self._contact_refusals[scope] = record
-            self._last_advancement = self._timestamp()
-            self._advanced_since_flush = True
-            self._persist(self._completed, time.monotonic())
+        else:
+            # road_preview adds attachment metadata to the returned payload.
+            # Keep the snapshot independent of that and later candidate edits.
+            previews[signature] = deepcopy(result)
+        self._contact_refusals[scope] = record
+        self._last_advancement = self._timestamp()
+        self._advanced_since_flush = True
+        self._persist(self._completed, time.monotonic())
         return result
 
 

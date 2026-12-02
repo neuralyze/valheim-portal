@@ -303,14 +303,14 @@ class ShoreProgressTests(unittest.TestCase):
         self.assertEqual(list(self.progress().search_roots(["source"], roots, {})),
                          list(enumerate(roots, 1)))
 
-    def test_interrupted_root_reuses_only_returned_native_refusals(self):
+    def test_interrupted_root_reuses_measured_contacts_but_not_incomplete_work(self):
         self.basis["immutable_writer_patches_sha256"] = "a" * 64
         scope = ["ordinary-shore", {"id": "pier"}]
         roots = [((0, 1), True)]
         calls = []
 
         def native(*, graph, surf, handoff):
-            calls.append(handoff)
+            calls.append(handoff.copy())
             if handoff == [2, 1]:
                 raise InterruptedError("review interrupted the native contact")
             return {"positive": handoff} if handoff == [3, 1] else None
@@ -322,7 +322,9 @@ class ShoreProgressTests(unittest.TestCase):
         search = first.search_roots(scope, roots, {"road": 0})
         next(search)
         self.assertIsNone(attempt(first, [1, 1]))
-        self.assertEqual(attempt(first, [3, 1]), {"positive": [3, 1]})
+        result = attempt(first, [3, 1])
+        self.assertEqual(result, {"positive": [3, 1]})
+        result["positive"][0] = 99
         with self.assertRaises(InterruptedError):
             attempt(first, [2, 1])
         search.close()
@@ -336,7 +338,7 @@ class ShoreProgressTests(unittest.TestCase):
             with self.assertRaises(InterruptedError):
                 attempt(resumed, [2, 1])
             again.close()
-            self.assertEqual(calls, [[1, 1], [3, 1], [2, 1], [3, 1], [2, 1]])
+            self.assertEqual(calls, [[1, 1], [3, 1], [2, 1], [2, 1]])
             self.assertEqual(resumed.load_completed(), {})
 
         self.basis["immutable_writer_patches_sha256"] = "b" * 64
@@ -344,8 +346,28 @@ class ShoreProgressTests(unittest.TestCase):
         changed = different.search_roots(scope, roots, {"road": 0})
         next(changed)
         self.assertIsNone(attempt(different, [1, 1]))
+        self.assertEqual(attempt(different, [3, 1]), {"positive": [3, 1]})
+        self.assertEqual(calls.count([3, 1]), 2)
         self.assertEqual(calls.count([1, 1]), 2)
         changed.close()
+
+    def test_live_writer_does_not_reuse_a_positive_road_preview(self):
+        calls = []
+
+        def native(**_query):
+            calls.append(True)
+            return {"profile": [41, 42]}
+
+        roots = [((0, 1), True)]
+        for _ in range(2):
+            progress = self.progress()
+            search = progress.search_roots(["ferry"], roots, {})
+            next(search)
+            self.assertEqual(progress.preview_contact(native, graph=None, surf=None),
+                             {"profile": [41, 42]})
+            progress({"phase": "failed"})
+            search.close()
+        self.assertEqual(len(calls), 2)
 
 
 if __name__ == "__main__":
