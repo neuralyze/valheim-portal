@@ -173,6 +173,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server profile exists. Its configured stack sizes still take precedence.
 - Placement solving reads fixture manifests from the selected world directory,
   including private fresh-seed runs outside the checkout.
+- Road regrading preserves earlier arrivals by correcting the changed ground
+  that worsened a berm, without forcing unrelated terrain back to old heights.
 - Crossing search reuses verified Heightmap tiles from immutable measurements.
   Partial tiles still report the same missing or disagreeing samples.
 - Long switchback routes keep their corners without exhausting the Python

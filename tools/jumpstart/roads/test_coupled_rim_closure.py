@@ -290,6 +290,49 @@ class PriorArrivalTests(unittest.TestCase):
                          {"terminus_berm", "terminus_step"})
         self.assertEqual(verdict["claims"], [])
 
+    def test_arrival_feedback_does_not_pin_unrelated_writes_on_the_walk(self):
+        pads = R.pad_keepouts_from_chain([], [], planned=[
+            dict(site_id="destination", name="destination",
+                 x=14., z=0., hw=4., hd=4., datum_y=40.)])
+        prior = dict(id="old", seq=1, actor="factory", reconcile_authority=True,
+                     nodes=[[-40., 0.], [0., 0.]], width_m=2.)
+        road = dict(nodes=[[0., 1.], [10., 1.]], profile_y=[40., 40.],
+                    is_bridge=[False, False])
+        comp = R.tcdata.Compiler(0, 0)
+        i = R.tcdata.PITCH // 2
+        for x, delta in ((0, -.1), (3, -.1), (7, .4)):
+            comp.set_height(i + x, i, delta)
+        comps = {(0, 0): comp}
+
+        def before(_x, _z):
+            return 40.
+
+        def after(x, z):
+            return R.rim_height_after(x, z, 40., comps, lambda _x, _z: 0.)
+
+        verdict = R.prior_arrival_judgement(
+            road, [prior], pads, comps, before, after, "factory")
+        self.assertEqual([f["check"] for f in verdict["failures"]], ["terminus_berm"])
+        self.assertEqual([c["taken_xz"] for c in verdict["claims"]], [[7, 0]])
+
+        # An unchanged hump can become illegal when the later writer lowers
+        # the road endpoint which set the berm height cap.
+        lower = R.tcdata.Compiler(0, 0)
+        lower.set_height(i, i, .05)
+        comps[(0, 0)] = lower
+
+        def raised(x, _z):
+            return {0: 40.25, 1: 40.25, 2: 40.25, 3: 40.4}.get(x, 40.)
+
+        def after_lowering(x, z):
+            return R.rim_height_after(x, z, 40., comps,
+                                      lambda a, b: raised(a, b) - 40.)
+
+        verdict = R.prior_arrival_judgement(
+            road, [prior], pads, comps, raised, after_lowering, "factory")
+        self.assertEqual([f["check"] for f in verdict["failures"]], ["terminus_berm"])
+        self.assertEqual([c["taken_xz"] for c in verdict["claims"]], [[0, 0]])
+
 
 if __name__ == '__main__':
     unittest.main()

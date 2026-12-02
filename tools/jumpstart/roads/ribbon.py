@@ -9282,22 +9282,24 @@ def prior_arrival_judgement(seg: dict | None, prior: list[dict],
         return changed
 
     for road in prior:
-        walks = pad_keepouts.arrival_walks(road)
-        changed = {w["end"]: changed_vertices(w) for w in walks}
+        walks = {w["end"]: w for w in pad_keepouts.arrival_walks(road)}
+        changed = {end: changed_vertices(w) for end, w in walks.items()}
         if not any(changed.values()):
             continue
         checked.append({"segment": road["id"], "seq": road["seq"]})
         old = {(f["end"], f["check"], f["destination"]): f
                for f in pad_keepouts.arrivals(road, before, individual=True)}
         for finding in pad_keepouts.arrivals(road, height_after, individual=True):
-            if not changed.get(finding["end"]):
+            end = finding["end"]
+            if not changed.get(end):
                 continue
             key = (finding["end"], finding["check"], finding["destination"])
             was = old.get(key)
+            prior_samples = dict(was.get("individual", ())) if was is not None else {}
             if was is not None and not any(
                     state in finding["check"] for state in ("unread", "unmeasured", "unresolved")):
                 if "individual" in finding:
-                    prior_samples = dict(was.get("individual", ()))
+                    # Compare by actual sample, not by the old worst.
                     if all(value <= prior_samples.get(sample, -math.inf)
                            for sample, value in finding["individual"]):
                         continue
@@ -9308,7 +9310,29 @@ def prior_arrival_judgement(seg: dict | None, prior: list[dict],
                              "prior_seq": road["seq"]})
             if seg is None or not road.get("reconcile_authority") or road.get("actor") != actor:
                 continue
-            for x, z in sorted(changed[finding["end"]]):
+            affected = changed[end]
+            if finding["check"] == "terminus_berm" and "individual" in finding:
+                # A berm depends on each high sample and the larger of the
+                # road-end height and the destination datum. Harmless writes
+                # along the same walk cannot constrain the later profile.
+                walk = walks[end]
+                vertices = walk["vertices"]
+                affected = set()
+                for (i,), value in finding["individual"]:
+                    point = vertices[i]
+                    if point not in changed[end] or value <= prior_samples.get((i,), -math.inf):
+                        continue
+                    old_y, new_y = before(*point), height_after(*point)
+                    if old_y is not None and new_y is not None and new_y > old_y:
+                        affected.add(point)
+                start = vertices[0]
+                if start in changed[end]:
+                    old_end, new_end = before(*start), height_after(*start)
+                    datum = walk["datum"]
+                    if (old_end is not None and new_end is not None
+                            and max(new_end, datum) < max(old_end, datum)):
+                        affected.add(start)
+            for x, z in sorted(affected):
                 was_y, now_y = before(x, z), height_after(x, z)
                 if was_y is None or now_y is None:
                     continue
