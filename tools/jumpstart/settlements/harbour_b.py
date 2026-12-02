@@ -1906,36 +1906,28 @@ def verify_landing(s, d: dict) -> dict:
 
 
 def chain_units() -> dict:
-    """Which village units the LEDGER says were actually built.
+    """Which village terraces the ledger claims, not which bodies stand.
 
-    A body stands only if its terrace landed, so the `terrain_write` records
-    with `role=site_pad` and a `sudrvik-` site id are the authority.  Reading
-    the chain rather than the world keeps the reference independent of the
-    thing being measured.
+    A terrace selects the build's intended seat; live counts and footprint
+    readback independently verify that the body was placed there.
     """
     import writer as WR  # noqa: PLC0415
     import worldseed  # noqa: PLC0415
     path = worldseed.ledger_path()     # THIS run's world, at call time
-    built: list[str] = []
-    for line in path.read_text().splitlines():
-        rec = json.loads(line)
-        p = rec.get("params") or {}
-        sid = str(p.get("site_id") or "")
-        if not sid.startswith("sudrvik-"):
-            continue
-        if rec.get("op") == "terrain_write" and p.get("role") == "site_pad":
-            built.append(sid)
+    records = [json.loads(line) for line in path.read_text().splitlines()
+               if line.strip()]
+    terraces = [p for p in WR._pad_claims(records)
+                if p["role"] == "site_pad"
+                and p["site_id"].startswith("sudrvik-")]
     return dict(
-        built=sorted(set(built)),
-        instrument=(f"every `terrain_write role=site_pad site_id=sudrvik-*` "
-                    f"in {path.name}, sha256 {WR.sha256_file(path)[:16]}"),
-        why=("a body stands only where its terrace landed, so the pads in "
-             "the chain are exactly the units that were built"))
+        terraced=sorted(p["site_id"] for p in terraces),
+        instrument=(f"live `writer._pad_claims` site_pad claims for sudrvik-* "
+                    f"in {path.name}, sha256 {WR.sha256_file(path)[:16]}"))
 
 
 def shrink_to_chain(d: dict, chain: dict) -> dict:
-    """Drop from the plan every unit the chain says was never built."""
-    keep = set(chain["built"])
+    """Restrict expected body rows to the seats with ledger ground claims."""
+    keep = set(chain["terraced"])
     gone = [u for u in d.get("_units", []) if u["id"] not in keep]
     if not gone:
         return dict(dropped=0, units_after=len(d.get("_units", [])),
@@ -1960,9 +1952,8 @@ def shrink_to_chain(d: dict, chain: dict) -> dict:
                                     what=f"refused seat {u['id']} - the "
                                          f"generated content that blocked it")
                                for u in gone],
-                why=("these units have no `terrain_write` in the chain, so "
-                     "nothing was built on them and counting their pieces "
-                     "would report a refusal as a shortfall"))
+                why=("these units have no live terrace claim in the chain "
+                     "and are not in the intended seat population"))
 
 
 def cmd_verify(args) -> int:
@@ -2001,14 +1992,13 @@ def cmd_verify(args) -> int:
             # `fb_viking_house_06` as blocking and refused all 13 of 13.
             # MEASURED: it dropped every seat and shrank the plan to 661.
             #
-            # The authority for what was built is the LEDGER: a body stands
-            # only where its terrace landed, so the units with a
-            # `terrain_write` in the chain are exactly the units that were
-            # built.
+            # Terrace claims identify the intended seats, not standing
+            # bodies. The live counts and footprint check below still
+            # measure the pieces, including bodies missing from a terrace.
             if d.get("_units"):
-                rep["built_from_chain"] = chain_units()
+                rep["terraced_from_chain"] = chain_units()
                 rep["seat_shrink"] = shrink_to_chain(
-                    d, rep["built_from_chain"])
+                    d, rep["terraced_from_chain"])
                 rep["planned_after_shrink"] = len(d["_plan"])
             rep["counts"] = verify_counts(
                 srv, d,

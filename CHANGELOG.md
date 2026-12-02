@@ -167,6 +167,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unchanged measured inputs. Interrupted and passing contacts still run.
 - Town planning retries plots and datums when measured ground between two
   pads cannot join their fixed heights within the terrain step limit.
+- New settlements compile connected same-height pads together before building.
+  Transitions preserve existing terrain ownership and recheck nearby road arrivals.
 - Starter-kit storage uses measured prefab stack sizes before a new world's
   server profile exists. Its configured stack sizes still take precedence.
 - Crossing search reuses verified Heightmap tiles from immutable measurements.

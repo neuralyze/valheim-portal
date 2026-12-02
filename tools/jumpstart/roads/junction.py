@@ -350,9 +350,9 @@ def pads_from_ledger(path: Path) -> list[dict]:
     """Every live pad footprint in a ledger, as participants with a datum.
 
     THE FOOTPRINT CONVENTION IS IMPORTED, NOT RESTATED.
-    `writer._pad_footprint` resolves half-extents (`pad_w / 2 + apron_m`) and
-    the rectangle's POSITION (which is not in the `terrain_write` record --
-    it comes from the site's sibling `objects_clear`/`spawn_plan`), and
+    `writer._pad_claims` resolves half-extents (`pad_w / 2 + apron_m`) and
+    the rectangle's position from the grouped member or the single pad's
+    site records, and carries the datum from the same terrain write.
     `writer._pad_claims` keeps ONE claim per site, the LATEST in file order,
     which is the order the live compiler resolves. Re-deriving any of that
     here would produce a plan-time gate that disagrees with the write-time
@@ -369,17 +369,8 @@ def pads_from_ledger(path: Path) -> list[dict]:
             r = json.loads(line)
             r.setdefault("file_line", i)
             recs.append(r)
-    # target_y is not in the footprint dict, so index the records by site.
-    datum: dict[str, float] = {}
-    for r in recs:
-        p = r.get("params", {})
-        if writer._is_pad(p) and p.get("site_id"):
-            datum[p["site_id"]] = float(p["target_y"])
     out = []
     for f in writer._pad_claims(recs):
-        y = datum.get(f["site_id"])
-        if y is None:
-            continue
         out.append({
             "kind": "pad",
             "id": f["site_id"],
@@ -387,7 +378,7 @@ def pads_from_ledger(path: Path) -> list[dict]:
             "role": f["role"],
             "seq": f["seq"],
             "x": f["x"], "z": f["z"], "hw": f["hw"], "hd": f["hd"],
-            "datum_y": y,
+            "datum_y": float(f["datum_y"]),
             "source": str(path),
         })
     return out

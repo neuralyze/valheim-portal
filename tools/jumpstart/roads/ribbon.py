@@ -2785,7 +2785,7 @@ class PadKeepOut:
                    f"DECODED" if self.undecodable else ""))
 
 
-def planned_pad_claims(world: str, seed: str) -> list[dict]:
+def planned_pad_claims(world: str, seed: str, *, settlement_plan=None) -> list[dict]:
     """Pads the build WILL write, in `writer._pad_claims` shape.
 
     An installation that declares `duplicate_of` is its principal's building
@@ -2816,11 +2816,11 @@ def planned_pad_claims(world: str, seed: str) -> list[dict]:
                             (sol.get("flatten_cost") or {}).get("target_y")
                             or sol.get("y_centre_m") or sol["y"])})
     plan = worldseed.plan_path(seed)
-    if plan.exists():
+    if settlement_plan is not None or plan.exists():
         if str(JUMPSTART / "settlements") not in sys.path:
             sys.path.insert(0, str(JUMPSTART / "settlements"))
         import build as sbmod                              # noqa: PLC0415
-        doc = json.loads(plan.read_text())
+        doc = settlement_plan if settlement_plan is not None else json.loads(plan.read_text())
         sites = list(doc.get("towns") or {}) + [
             r["id"] for r in doc.get("outliers") or [] if r.get("id")]
         for site in sites:
@@ -2930,28 +2930,38 @@ def pad_keepouts_from_chain(sites: list[dict], records: list[dict],
     if ledger is not None:
         import writer as writermod  # noqa: PLC0415
         pad_seqs = {q["seq"] for q in claims}
+        by_seq: dict[int, list[dict]] = {}
+        for claim in claims:
+            by_seq.setdefault(claim["seq"], []).append(claim)
+        cohorts: dict[int, tuple[str, list[dict]]] = {}
         touched: dict[tuple[int, int], str] = {}
-        for q in claims:
-            rec = rec_of.get(q["seq"])
+        for seq, members in by_seq.items():
+            rec = rec_of.get(seq)
             if rec is None:
                 continue
+            params = rec["params"]
+            grouped = "pad_members" in params
+            if grouped:
+                cohorts[seq] = (params["name"], members)
             for e in rec["params"].get("entries", []):
                 got = writermod._entry_samples(e, ledger)
                 if got is None:
-                    undecodable.append({"site_id": q["site_id"],
-                                        "seq": q["seq"],
-                                        "zone": e.get("zone")})
+                    undecodable.extend({"site_id": q["site_id"], "seq": seq,
+                                        "zone": e.get("zone")} for q in members)
                     continue
-                # `touched` resolves to the LAST pad to hold a sample, so
-                # `set(touched.values())` is the set of pads that are still
-                # the last toucher SOMEWHERE -- MEASURED, 38 of 58; the other
-                # 20 are fully overlapped by a later pad and would have kept
-                # their whole declared rectangle.  "Did this pad lay ground"
-                # is a per-claim fact and is recorded as one.
-                if got:
-                    laid_sites.add(q["site_id"])
-                for sxz in got:
-                    touched[sxz] = q["site_id"]
+                if not grouped and got:
+                    laid_sites.add(members[0]["site_id"])
+                for x, z in got:
+                    if grouped:
+                        # A shared apron has no declared pad datum. Only the
+                        # member's own stamped footprint can be its floor.
+                        owners = [q["site_id"] for q in members if PadKeepOut.pad_stamps(
+                            x, z, q["x"], q["z"], q["hw"], q["hd"])]
+                        laid_sites.update(owners)
+                        sid = owners[0] if owners else params["name"]
+                    else:
+                        sid = members[0]["site_id"]
+                    touched[x, z] = sid
         # THE EFFECTIVE AUTHOR, by the guard's own disagreement test over the
         # chain in FILE ORDER.  Scoped to the samples some pad touched, so
         # this is a few tens of thousands of lookups rather than a whole-world
@@ -2975,7 +2985,11 @@ def pad_keepouts_from_chain(sites: list[dict], records: list[dict],
                         owner[k] = sq
                     state[k] = v
         for k, sid in touched.items():
-            if owner.get(k) in pad_seqs:
+            seq = owner.get(k)
+            if seq in cohorts:
+                name, members = cohorts[seq]
+                levelled[k] = writermod._cohort_sample_owner(members, *k) or name
+            elif seq in pad_seqs:
                 levelled[k] = sid
     by_id: dict[str, dict] = {}
     for q in claims:
@@ -9227,7 +9241,7 @@ def arrival_walk_vertices(walk: dict) -> set:
     return need
 
 
-def prior_arrival_judgement(seg: dict, prior: list[dict],
+def prior_arrival_judgement(seg: dict | None, prior: list[dict],
                             pad_keepouts: "PadKeepOut", comps: dict,
                             height_now, height_after, actor: str) -> dict:
     """Charge a later writer for arrivals its changed samples invalidate.
@@ -9245,7 +9259,7 @@ def prior_arrival_judgement(seg: dict, prior: list[dict],
     The candidate is re-stamped through every ordinary ownership/water gate.
     """
     failures, claims, checked = [], [], []
-    arc = node_arcs(seg["nodes"], seg["is_bridge"])
+    arc = node_arcs(seg["nodes"], seg["is_bridge"]) if seg is not None else None
 
     def before(x, z):
         future = pad_keepouts.finished_y(x, z)
@@ -9292,7 +9306,7 @@ def prior_arrival_judgement(seg: dict, prior: list[dict],
                     continue
             failures.append({**finding, "prior_segment": road["id"],
                              "prior_seq": road["seq"]})
-            if not road.get("reconcile_authority") or road.get("actor") != actor:
+            if seg is None or not road.get("reconcile_authority") or road.get("actor") != actor:
                 continue
             for x, z in sorted(changed[finding["end"]]):
                 was_y, now_y = before(x, z), height_after(x, z)

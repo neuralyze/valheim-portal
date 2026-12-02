@@ -138,6 +138,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from typing import Any, Iterable
 
@@ -350,8 +351,8 @@ OPS: dict[str, Op] = {
         # declaration naming a FORBIDDEN seq, a retired seq, or a site this
         # write does not reach.  See `writer.KEEP_OUT_KINDS`.
         optional=_ROLE + ("target_y", "profile", "apron_m", "pad_w", "pad_d",
-                          "centre", "max_cut_m", "max_fill_m", "over_clamp",
-                          "reseats"),
+                          "centre", "pad_members", "max_cut_m", "max_fill_m",
+                          "over_clamp", "reseats"),
         why="The `_TerrainCompiler` write: a `deleteObjects -zone` then a "
             "`spawn_object _TerrainCompiler from=cx,cz,0 data=<entry>` per "
             "zone.  Idempotent BECAUSE of the delete -- which is also why it "
@@ -839,7 +840,7 @@ def validate(record: dict) -> list[str]:
                        f"`meta`, which is free-form and unverified.")
 
     role = p.get("role")
-    if role is not None and role not in KNOWN_ROLES:
+    if role is not None and (not isinstance(role, str) or role not in KNOWN_ROLES):
         bad.append(f"role {role!r} is not registered; add it to KNOWN_ROLES "
                    f"rather than inventing it at the callsite, so the operator "
                    f"reading the log sees one vocabulary")
@@ -1001,6 +1002,102 @@ def _op_record_problems(where: str, rec: Any) -> list[str]:
     return bad
 
 
+def _finite_number(value: Any) -> bool:
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+# `terraform/flatten.py::stamps` uses a 1 m compiler lattice and this edge tolerance.
+_PAD_EDGE_EPS_M = 0.25
+
+
+def _pad_sample_span(centre: float, half: float) -> tuple[int, int]:
+    reach = half + _PAD_EDGE_EPS_M
+    first = math.floor(centre - reach)
+    last = math.ceil(centre + reach)
+    return (first + (abs(first - centre) > reach),
+            last - (abs(last - centre) > reach))
+
+
+def _grouped_pad_problems(p: dict) -> list[str]:
+    """The grouped geometry is explicit and cannot masquerade as another op."""
+    bad: list[str] = []
+    if p.get("role") != "site_pad" or "profile" in p:
+        bad.append("terrain_write.pad_members requires role='site_pad' and no profile")
+    for key in ("site_id", "centre", "pad_w", "pad_d"):
+        if key in p:
+            bad.append(f"terrain_write.pad_members forbids top-level params.{key}")
+
+    name = p.get("name")
+    if not isinstance(name, str) or not name.strip():
+        bad.append("terrain_write.pad_members requires a nonempty group name")
+    if not _finite_number(p.get("target_y")):
+        bad.append("terrain_write.pad_members requires a finite target_y")
+    apron = p.get("apron_m")
+    valid_apron = _finite_number(apron) and apron >= 0
+    if not valid_apron:
+        bad.append("terrain_write.pad_members requires a finite, nonnegative apron_m")
+
+    members = p.get("pad_members")
+    if not isinstance(members, list) or len(members) < 2:
+        bad.append("terrain_write.pad_members must be a list of at least two members")
+        return bad
+
+    sites: set[str] = set()
+    for i, member in enumerate(members):
+        where = f"terrain_write.pad_members[{i}]"
+        if not isinstance(member, dict) or member.keys() != {
+                "site_id", "centre", "pad_w", "pad_d"}:
+            bad.append(f"{where} must contain exactly site_id, centre, pad_w, pad_d")
+            continue
+        site = member["site_id"]
+        if not isinstance(site, str) or not site.strip():
+            bad.append(f"{where}.site_id must be a nonempty string")
+        elif site == name or site in sites:
+            bad.append(f"{where}.site_id must be distinct from the group name "
+                       "and other members")
+        else:
+            sites.add(site)
+        centre = member["centre"]
+        if not (isinstance(centre, list) and len(centre) == 2
+                and all(_finite_number(c) for c in centre)):
+            bad.append(f"{where}.centre must be two finite [x, z] coordinates")
+        for key in ("pad_w", "pad_d"):
+            extent = member[key]
+            if not _finite_number(extent) or extent <= 0:
+                bad.append(f"{where}.{key} must be finite and positive")
+            elif valid_apron and not math.isfinite(extent / 2 + apron):
+                bad.append(f"{where}.{key} with apron_m must have finite half-extent")
+    if bad:
+        return bad
+
+    bounds = []
+    for i, member in enumerate(members):
+        x, z = member["centre"]
+        hw, hd = member["pad_w"] / 2 + apron, member["pad_d"] / 2 + apron
+        if not all(math.isfinite(c + h) and math.isfinite(c - h)
+                   for c, h in ((x, hw), (z, hd))):
+            return [f"terrain_write.pad_members[{i}] has non-finite bounds"]
+        bounds.append((*_pad_sample_span(x, hw), *_pad_sample_span(z, hd)))
+    connected = {0}
+    frontier = [0]
+    while frontier:
+        x0, x1, z0, z1 = bounds[frontier.pop()]
+        for i, (a0, a1, b0, b1) in enumerate(bounds):
+            if (i not in connected and max(x0, a0) <= min(x1, a1)
+                    and max(z0, b0) <= min(z1, b1)):
+                connected.add(i)
+                frontier.append(i)
+    if len(connected) != len(members):
+        bad.append("terrain_write.pad_members must form one connected cohort "
+                   "through shared stamped lattice samples")
+    return bad
+
+
 def _validate_params(op: str, p: dict) -> list[str]:
     bad: list[str] = []
 
@@ -1116,6 +1213,9 @@ def _validate_params(op: str, p: dict) -> list[str]:
 
 
     elif op == "terrain_write":
+        grouped = "pad_members" in p
+        if grouped:
+            bad += _grouped_pad_problems(p)
         has_target = "target_y" in p
         has_profile = "profile" in p
         if has_target == has_profile:
@@ -1158,7 +1258,7 @@ def _validate_params(op: str, p: dict) -> list[str]:
         # its owner rather than given a centre guessed here from its zone
         # extents, because a guessed footprint is exactly the class of input
         # this check exists to stop.
-        if ("pad_w" in p or "pad_d" in p) and not _xz(p.get("centre")):
+        if not grouped and ("pad_w" in p or "pad_d" in p) and not _xz(p.get("centre")):
             bad.append(
                 "terrain_write: params.centre is REQUIRED on a pad write -- "
                 "[x, z] of the rectangle params.pad_w x params.pad_d "
@@ -1209,6 +1309,7 @@ def _validate_params(op: str, p: dict) -> list[str]:
             bad.append("terrain_write: entries must be a non-empty list, one "
                        "per zone")
             return bad
+        group_zones: set[tuple[int, int]] = set()
         for i, e in enumerate(entries):
             where = f"terrain_write.entries[{i}]"
             if not isinstance(e, dict):
@@ -1222,6 +1323,19 @@ def _validate_params(op: str, p: dict) -> list[str]:
             if "zone" in e and not (_xz(e["zone"]) and all(
                     isinstance(c, int) for c in e["zone"])):
                 bad.append(f"{where}.zone must be [zx, zz] integers")
+            if grouped:
+                zone = e.get("zone")
+                centre = e.get("centre")
+                if not (_xz(zone) and all(type(c) is int for c in zone)):
+                    bad.append(f"{where}.zone must have two integer coordinates")
+                else:
+                    key = tuple(zone)
+                    if key in group_zones:
+                        bad.append(f"{where}.zone repeats grouped compiler zone {zone}")
+                    group_zones.add(key)
+                    if not (_xz(centre) and all(_finite_number(c) for c in centre)
+                            and all(c == 64 * z for c, z in zip(centre, zone))):
+                        bad.append(f"{where}.centre must match the grouped compiler zone")
             for key in ("blob_sha256", "generated_heights_sha256"):
                 if key in e and not SHA_RE.match(str(e[key])):
                     bad.append(f"{where}.{key} must be a lowercase sha256 hex "

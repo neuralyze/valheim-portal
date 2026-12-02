@@ -64,6 +64,7 @@ sys.path.insert(0, str(JUMPSTART))
 sys.path.insert(0, str(JUMPSTART / "ledger"))
 sys.path.insert(0, str(REPO / "tools"))
 
+sys.path.insert(0, str(JUMPSTART / "roads"))
 import worldseed  # noqa: E402
 import clearance  # noqa: E402
 import terrain1m as T  # noqa: E402
@@ -568,7 +569,7 @@ def clearing_ops(doc: dict, unit_id: str) -> list[dict]:
     area derivation so the radius, the margin and the location bound are the
     ones that module decided rather than a re-implementation here."""
     import area as clear_area
-    import clear as clearing
+    from clearing import clear as clearing
 
     place = next(p for p in doc["placements"] if p["id"] == unit_id)
     ar = clear_area.clearing_area(place, apron=APRON_M)
@@ -3673,6 +3674,270 @@ def _pad_exterior_rim(comps, patches, applied) -> dict:
     return report
 
 
+def _foundation_compilers(placements, patches, applied, reserved, protected):
+    """Stamp one connected, co-level footprint and fit only its free apron."""
+    from copy import deepcopy
+    from functools import cache
+    from applied import generated_at
+    from junction import SLIDE_PER_M, step_over_limit
+    from pad_transition import solve
+    from route import WATER_LEVEL
+
+    layout, op_y = {}, {}
+    stats = []
+    for unit, place, zones in placements:
+        bill = FL.build(place, patches, zones, PAINT, APRON_M, layout, op_y)
+        if tcdata.clamp_verdict(bill)["verdict"] != "clear":
+            raise SystemExit(f"REFUSED {unit['id']}: native pad stamp exceeds clamp: {bill}")
+        cover = FL.placed_body_cover(place, APRON_M)
+        if cover["verdict"] != "covered":
+            raise SystemExit(f"REFUSED {unit['id']}: native pad stamp does not cover body: {cover}")
+        stats.append(bill)
+
+    @cache
+    def natural(q):
+        return generated_at(patches, *q)
+
+    @cache
+    def predecessor(q):
+        return applied.sample(*q)
+
+    def current(q):
+        base = natural(q)
+        return None if base is None else base + predecessor(q)[0]
+
+    stamps = {}
+    for zone, comp in layout.items():
+        for index, (level, smooth) in tcdata.parse(comp.blob(op_y.get(zone, 0.)))["heights"].items():
+            iz, ix = divmod(index, tcdata.PITCH)
+            point = tuple(map(int, tcdata.sample_world(*comp.centre, ix, iz)))
+            if tcdata.zone_of(*point) != zone:
+                continue
+            base = natural(point)
+            if base is None:
+                raise SystemExit(f"REFUSED foundation: unread stamp vertex {point}")
+            height = base + level + smooth
+            old = current(point)
+            if (predecessor(point)[1] is not None or protected(*point)) and abs(height-old) > 1e-6:
+                raise SystemExit(f"REFUSED foundation: stamp moves protected vertex {point}: {old:.4f} -> {height:.4f} m")
+            if point in reserved and abs(height-reserved[point]) > .001:
+                raise SystemExit(f"REFUSED foundation: stamp at {point} conflicts with reserved datum {reserved[point]:.4f} m")
+            stamps[point] = height
+
+    # Preserve inherited height pairs byte-for-byte, including signed and
+    # smooth deltas. The predecessor union restores these cleared slots.
+    for comp in layout.values():
+        for index, takes in enumerate(comp.modified_height):
+            if takes:
+                iz, ix = divmod(index, tcdata.PITCH)
+                q = tuple(map(int, tcdata.sample_world(*comp.centre, ix, iz)))
+                if predecessor(q)[1] is not None:
+                    comp.modified_height[index] = False
+    raw_rim = _pad_exterior_rim(layout, patches, applied)
+    if not any(raw_rim[k] for k in ("caused", "rim_samples_unreadable", "unread_pad_vertices")):
+        return layout, op_y, stats, raw_rim, {}, stamps
+
+    def frozen(q):
+        base = natural(q)
+        return (predecessor(q)[1] is not None or protected(*q)
+                or base is not None and base <= WATER_LEVEL)
+
+    failures = []
+    max_radius = math.ceil(tcdata.CLAMP_M / SLIDE_PER_M)
+    for radius in range(2, max_radius + 1):
+        fitted = solve(stamps, radius_m=radius, current=current, generated=natural,
+                       frozen=frozen, reserved=reserved, step_limit_m=SLIDE_PER_M,
+                       exceeds_step_limit=step_over_limit, clamp_m=tcdata.CLAMP_M,
+                       dry_floor_m=WATER_LEVEL + .001)
+        if fitted.refusal:
+            failures.append((radius, fitted.refusal, fitted.vertex or fitted.edge))
+            continue
+        compiled = deepcopy(layout)
+        for (x, z), height in fitted.heights.items():
+            for zx, zz in {tcdata.zone_of(x+dx, z+dz) for dx in (-.01, .01) for dz in (-.01, .01)}:
+                zone = (zx, zz)
+                if zone not in compiled:
+                    compiled[zone] = tcdata.Compiler(zone_x=zx, zone_z=zz)
+                comp = compiled[zone]
+                ix, iz = tcdata.vertex_mask_index(*comp.centre, x, z)
+                base = float(patches[f"z_{zx}_{zz}"].at(iz, ix))
+                if base != natural((x, z)):
+                    raise SystemExit(f"REFUSED foundation: mismatched generated seam at {(x,z)} in {zone}")
+                comp.set_height(ix, iz, height - base)
+        rim = _pad_exterior_rim(compiled, patches, applied)
+        if not any(rim[k] for k in ("caused", "rim_samples_unreadable", "unread_pad_vertices")):
+            return compiled, op_y, stats, {**rim, "transition_radius_m": radius}, fitted.heights, stamps
+        failures.append((radius, "decoded rim refused", rim["worst_caused_m"]))
+    raise SystemExit(f"REFUSED foundation: {raw_rim['caused']} unsafe exterior steps, "
+                     f"worst {raw_rim['worst_caused_m']} m; transition trials {failures}")
+
+
+def _foundation_groups(units, planned, ribbon):
+    """Keep the authored order and do not split a connected pad in a partial build."""
+    ids = {u["id"] for u in units}
+    pending = set(ids)
+    pads = ribbon.pad_keepouts_from_chain([], [], planned=planned)
+    for unit in units:
+        ident = unit["id"]
+        if ident in pending:
+            connected = pads.arrival_foundation_ids({ident})
+            group = [u for u in units if u["id"] in connected]
+            pending.difference_update(connected)
+            yield group, connected - ids
+
+
+def emit_foundation(b, doc, units, site, loc, planned):
+    """Compile fresh ground as one write per connected foundation, before bodies."""
+    from functools import cache
+    from applied import generated_at
+    from junction import SLIDE_PER_M
+    import precensus
+    import ribbon
+
+    ids = {u["id"] for u in units}
+    first = units[0]
+    group_key = sha("\0".join(sorted(ids)).encode())[:12] if len(ids) > 1 else None
+    name = f"{first['id']}-foundation-{group_key}" if group_key else first["id"]
+    records = b.led.records()
+    applied = _applied_ground(b)
+    pads = ribbon.pad_keepouts_from_chain([], records, b.led, planned=planned)
+    if pads.undecodable:
+        raise SystemExit(f"REFUSED {name}: predecessor pad bytes are unreadable: {pads.undecodable[:3]}")
+    if any(u["target_y"] != first["target_y"] for u in units):
+        raise SystemExit(f"REFUSED {name}: connected pad members disagree on datum")
+
+    # Scan around the legal transition budget, plus every arrival walk this
+    # envelope could touch. Only candidate write zones can be generated.
+    envelope = math.ceil(tcdata.CLAMP_M / SLIDE_PER_M) + precensus.CELL_M + 3
+    placements = []
+    scan = set()
+    places = {p["id"]: p for p in doc["placements"]}
+    for unit in units:
+        x, z = unit["x"], unit["z"]
+        place = places[unit["id"]]
+        w, d = FL.pad_extent(place)
+        placements.append((unit, place, FL.zones_for(x, z, w + 2*APRON_M, d + 2*APRON_M)))
+        scan.update(FL.zones_for(x, z, w + 2*(APRON_M+envelope), d + 2*(APRON_M+envelope)))
+
+    prior = []
+    for road in ribbon.built_arrival_segments(records, name):
+        for walk in pads.arrival_walks(road):
+            zones = {tcdata.zone_of(*p) for p in ribbon.arrival_walk_vertices(walk)}
+            if zones & scan:
+                prior.append(road)
+                # The judgement checks both ends, regardless of which end moves.
+                break
+    read_zones = scan | {tcdata.zone_of(*p) for road in prior
+                         for walk in pads.arrival_walks(road)
+                         for p in ribbon.arrival_walk_vertices(walk)}
+    patches = FL.run_patchscan(sorted(read_zones), SEED, FL.SCRATCH / f"patch_{name}.bin")
+    reserved = {}
+    for ident, x, z, hw, hd in pads.rects:
+        datum = pads.by_id[ident].get("pad_y")
+        if ident in ids or datum is None:
+            continue
+        if not (set(FL.zones_for(x, z, 2*hw+1, 2*hd+1)) & scan):
+            continue
+        for ix in range(math.floor(x-hw), math.ceil(x+hw)+1):
+            for iz in range(math.floor(z-hd), math.ceil(z+hd)+1):
+                if FL.stamps(ix-x, hw) and FL.stamps(iz-z, hd):
+                    former = reserved.setdefault((ix, iz), datum)
+                    if abs(former-datum) > .001:
+                        reserved[ix, iz] = math.inf  # No new stamp can claim this disputed vertex.
+
+    @cache
+    def ground(x, z):
+        base = generated_at(patches, x, z)
+        return None if base is None else base + applied.sample(x, z)[0]
+
+    comps, op_y, bills, rim, apron, stamps = _foundation_compilers(
+        placements, patches, applied, reserved, lambda _x, _z: False)
+    points = set(stamps) | apron.keys()
+    changed = {p for p in points if abs(ribbon.rim_height_after(
+        *p, generated_at(patches, *p), comps, lambda x,z: applied.sample(x,z)[0])
+        - ground(*p)) > 1e-6}
+    cells = {precensus.cell_of(x+dx, z+dz) for x, z in changed
+             for dx in (-ribbon.PLACED_CLEAR_M, ribbon.PLACED_CLEAR_M)
+             for dz in (-ribbon.PLACED_CLEAR_M, ribbon.PLACED_CLEAR_M)}
+    zones = set(comps) | set(precensus.zones_for_cells(cells))
+    occupied, unread = occupied_zones(records)
+    freeze = frozen_ground(sorted(comps), occupied, unread)
+    if freeze["verdict"] != "clear":
+        raise SystemExit(f"REFUSED {name}: settlement ground is frozen: {freeze}")
+    for zone in FL.ungenerated_zones(b.srv.rc, sorted(zones)):
+        x, z = tcdata.zone_centre(*zone)
+        gen = dict(op="zones_generate", params={"pos": [x,z], "max_m": 1,
+                   "zones": [list(zone)], "role": "site_pad", "site_id": first["id"]},
+                   wire=[f"zones_generate pos={x:g},{z:g} max=1"], expect={"zone_ctrl": 1})
+        generate_zones(b, gen, first["id"], site, sample_verdict(loc, first))
+    probes = {z: zone_probe(b.srv, *z) for z in sorted(zones)}
+    if any(p["count"] != 1 for p in probes.values()):
+        raise SystemExit(f"REFUSED {name}: unread generated-zone controllers")
+
+    census = precensus.survey(b.srv, [], cells=cells, ground_of=ground,
+                             world=WORLD, seed=SEED, name_prefix=name, progress=False)
+    if census.failed_reads or any(not census.has_cell(p) for p in cells):
+        raise SystemExit(f"REFUSED {name}: census has {len(census.failed_reads)} unread object reads")
+    positions = census.placed_positions()
+    blockers = [p for p in census.bodies if p.blocking]
+
+    def protected(x, z):
+        reach = ribbon.PLACED_CLEAR_M
+        return (any(abs(x-px)<=reach and abs(z-pz)<=reach for px,pz in positions)
+                or any(math.hypot(x-p.x,z-p.z)<=p.declared_m+reach for p in blockers))
+
+    if any(protected(*p) for p in changed):
+        def unavailable(x, z):
+            reach = ribbon.PLACED_CLEAR_M
+            return (protected(x,z) or any(precensus.cell_of(x+dx,z+dz) not in cells
+                        for dx in (-reach,reach) for dz in (-reach,reach)))
+
+        comps, op_y, bills, rim, apron, stamps = _foundation_compilers(
+            placements, patches, applied, reserved, unavailable)
+        points = set(stamps) | apron.keys()
+        if not comps.keys() <= probes.keys():
+            raise SystemExit(f"REFUSED {name}: alternate apron left the generated survey scope")
+
+    future = {ident for ident, *_ in pads.unlaid} - ids
+
+    def after(x, z):
+        target = pads.finished_y(x, z, only=future)
+        return target if target is not None else ribbon.rim_height_after(
+            x, z, generated_at(patches, x, z), comps, lambda a,c: applied.sample(a,c)[0])
+
+    arrivals = ribbon.prior_arrival_judgement(None, prior, pads, comps, ground, after, b.actor)
+    if arrivals["failures"]:
+        raise SystemExit(f"REFUSED {name}: prior road arrivals worsen: {arrivals['failures'][:3]}")
+
+    samples = sorted(points)
+    gate = delta_gate(loc, comps, samples)
+    verdict = loc.verdict_for_samples(samples, destructive=False, delta_gate=gate)
+    verdict["dump"] = locations_dump()
+    verdict["nearest"] = dict(verdict.get("nearest") or {})
+    verdict["nearest"]["clearance_m"] = verdict["nearest"].get("standoff_m")
+    if verdict["verdict"] != "clear":
+        raise SystemExit(f"REFUSED {name}: foundation location clearance: {verdict}")
+
+    merged = _union_pad_predecessors(applied, comps)
+    entries, wire, blobs = terrain_entries(b, {"id": name}, comps, op_y, patches, probes, merged)
+    stats = dict(max_cut=min(s["max_cut"] for s in bills), max_fill=max(s["max_fill"] for s in bills),
+                 over_clamp=0, checks=[check for s in bills for check in s["checks"]])
+    rec = terrain_record(first, site, entries, wire, blobs, stats, verdict)
+    rec["meta"].update(pad_rim=rim, arrivals_checked=arrivals["checked"],
+                       survey_cells=sorted(cells), transition_vertices=len(apron))
+    if len(units) > 1:
+        params = rec["params"]
+        for key in ("site_id", "centre", "pad_w", "pad_d"):
+            del params[key]
+        params.update(name=name, pad_members=[dict(site_id=u["id"], centre=[u["x"],u["z"]],
+                            pad_w=u["pad_w"], pad_d=u["pad_d"]) for u in units])
+        rec["meta"].pop("unit")
+        rec["meta"]["why"] = "Compile overlapping same-datum pad cores and a safe transition together."
+    result = b.emit("terrain_write", params=rec["params"], wire=rec["wire"],
+                    requires=rec["requires"], expect=rec["expect"], meta=rec["meta"])
+    return result["seq"], [e["zone"] for e in entries], rim
+
+
 def generated_sha(patch) -> str:
     """The digest of the GENERATED heights this write was computed against.
 
@@ -5415,9 +5680,8 @@ _GROUND_CASES = (
 )
 
 
-def apply_unit_ground(b, doc: dict, unit: dict, site: str,
-                      units: list[dict], loc: clearance.Locations):
-    """Generate -> clear -> live marker check -> flatten.  NO PIECE STANDS.
+def prepare_unit_ground(b, doc: dict, unit: dict, site: str, loc: clearance.Locations):
+    """Generate and clear a unit; its connected foundation is written separately.
 
     Returns `(out, ar)`: the per-unit report so far, and the clearing area,
     which `apply_unit_body` needs at FULL precision -- `out["clear_radius_m"]`
@@ -5587,20 +5851,7 @@ def apply_unit_ground(b, doc: dict, unit: dict, site: str,
                                "prefabs makes the safety a property of the "
                                "command.")})
         out["seqs"]["objects_clear"] = res["seq"]
-    # THE PAD, THROUGH THE ONE EMITTER.  `regrade=False` because the ground
-    # here has just been cleared and nothing of ours is standing on it yet:
-    # the regrade census would have an empty population, and a gate whose
-    # population is empty by construction is a green tick with nothing behind
-    # it.  The standing case is `build.py pad`, which passes True.
-    padout = emit_pad(b, place, unit, site, loc, regrade=False)
-    out["seqs"].update(padout.pop("seqs"))
-    out.update(padout)
-    # NO FLUSH HERE, AND THAT IS MEASURED RATHER THAN SAVED EFFORT.  The old
-    # single pass ended each unit with `save` because the unit ENDED with a
-    # body, and `emit_pad` with `regrade=False` re-reads nothing off the save.
-    # `main` flushes ONCE when the whole ground pass is done, which is the
-    # point the body pass needs on disk; a save per unit here would double
-    # every settlement's flush count for a postcondition nobody asks.
+    # The compiler pass writes connected pads together, before any body stands.
     return out, ar
 
 
@@ -6401,31 +6652,36 @@ def main() -> int:
             return 0 if (report["status"] == "complete"
                          and not refused_pads) else 1
         # TWO PASSES OVER THE SAME UNITS, AND THE ORDER IS THE POINT.  See
-        # SETTLEMENT_ORDER_DEPENDS_ON at `apply_unit_ground`: one pass per
+        # SETTLEMENT_ORDER_DEPENDS_ON at `prepare_unit_ground`: one pass per
         # unit put every pad write after the previous unit's body, and on
         # Fresh42 that was 42 writes after the first piece, 18 of them into a
         # zone that already held one.  A settlement's ground is finished
         # before any of its bodies stand.
         refused = []
         ground: list[tuple[dict, dict, object]] = []
-        for u in units:
-            # A REFUSAL IS A RESULT, NOT A CRASH. One pad that cannot be
-            # cleared safely must not cost the operator the other seventeen
-            # buildings, and the refusal is already in the ledger as an
-            # `observe` with its measurement before the raise -- so it is
-            # recorded, reported at the end, and the town continues.
+        import ribbon
+
+        planned = ribbon.planned_pad_claims(WORLD, SEED, settlement_plan=plan)
+        for group, omitted in _foundation_groups(units, planned, ribbon):
             try:
-                res, ar = apply_unit_ground(b, doc, u, a.site, all_units, loc)
+                if omitted:
+                    raise SystemExit(f"connected foundation also needs {sorted(omitted)}; "
+                                     "select the whole foundation before building")
+                prepared = [(u, *prepare_unit_ground(b, doc, u, a.site, loc)) for u in group]
+                seq, zones, rim = emit_foundation(b, doc, group, a.site, loc, planned)
             except SystemExit as exc:
-                refused.append({"unit": u["id"], "stage": "ground",
-                                "reason": str(exc)})
-                b.note(f"REFUSED {u['id']}: {exc}", role="site_pad",
-                       site_id=u["id"])
-                print(f"REFUSED {u['id']} -- recorded, continuing\n{exc}",
-                      flush=True)
+                for u in group:
+                    refused.append({"unit": u["id"], "stage": "ground", "reason": str(exc)})
+                    b.note(f"REFUSED {u['id']}: {exc}", role="site_pad", site_id=u["id"])
+                print(f"REFUSED foundation {group[0]['id']} -- recorded, continuing\n{exc}", flush=True)
                 continue
-            ground.append((u, res, ar))
-            print(json.dumps(res, indent=1, default=str), flush=True)
+            for u, res, ar in prepared:
+                res["seqs"]["terrain_write"] = seq
+                res.update(zones=zones, pad_rim=rim)
+                ground.append((u, res, ar))
+                print(json.dumps(res, indent=1, default=str), flush=True)
+        order = {u["id"]: index for index, u in enumerate(units)}
+        ground.sort(key=lambda row: order[row[0]["id"]])
         # THE GROUND IS FINISHED AND ON DISK BEFORE THE FIRST PIECE STANDS.
         if ground:
             b.srv.command("save")

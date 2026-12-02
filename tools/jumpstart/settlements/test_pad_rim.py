@@ -62,3 +62,33 @@ class SettlementPadRimTests(unittest.TestCase):
         self.assertEqual(report["seqs"]["terrain_write"], 2)
         self.assertEqual(report["pad_rim"]["caused"], 0)
         self.assertGreater(report["pad_rim"]["rim_pairs_judged"], 0)
+
+    def test_connected_foundation_preserves_its_flat_core_and_walkable_rim(self):
+        patches = {"z_0_0": SB.FL.patchheights.Patch(
+            "z_0_0", 0, 0, 32.5, 1, SB.tcdata.PITCH,
+            [40.0] * SB.tcdata.SAMPLES, [1] * SB.tcdata.SAMPLES)}
+        placements = [
+            ({"id": name}, SB.FL._fx_place(name, x, 0, 6, 6, 42), [(0, 0)])
+            for name, x in (("west", 0), ("east", 6))
+        ]
+        ground = SB._applied_ground(SimpleNamespace(led=SB._FakeLedger([], {})))
+        raw, levels = {}, {}
+        for _, place, zones in placements:
+            SB.FL.build(place, patches, zones, SB.PAINT, SB.APRON_M, raw, levels)
+        self.assertGreater(SB._pad_exterior_rim(raw, patches, ground)["caused"], 0)
+        with patch.object(SB.FL, "placed_body_cover", return_value={"verdict": "covered"}):
+            compiled, levels, _, rim, _, _ = SB._foundation_compilers(
+                placements, patches, ground, {}, lambda _x, _z: False)
+        heights = SB.tcdata.parse(compiled[(0, 0)].blob(levels[(0, 0)]))["heights"]
+
+        def delta(x):
+            return sum(heights.get(32 * SB.tcdata.PITCH + 32 + x, (0.0, 0.0)))
+
+        self.assertEqual([delta(x) for x in (-3, 3, 9)], [2.0, 2.0, 2.0])
+        self.assertGreater(delta(-4), 0.0)
+        self.assertLess(delta(-4), delta(-3))
+        self.assertEqual(rim["caused"], 0)
+        with patch.object(SB.FL, "placed_body_cover", return_value={"verdict": "covered"}):
+            with self.assertRaisesRegex(SystemExit, "stamp moves protected vertex"):
+                SB._foundation_compilers(placements, patches, ground, {},
+                                        lambda x, z: (x, z) == (3, 0))

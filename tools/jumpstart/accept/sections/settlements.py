@@ -1003,21 +1003,11 @@ def declared_pads(live: list[dict]) -> list[dict]:
     the destination's own standing geometry.  A declaration that disagrees
     with what is standing is itself a finding.
     """
-    target_of = {r.get("seq"): (r.get("params") or {}).get("target_y")
-                 for r in live if r.get("op") == "terrain_write"}
-    out, no_datum = [], 0
-    for q in pad_claims(live):
-        y = target_of.get(q["seq"])
-        if y is None:
-            no_datum += 1
-            continue
-        out.append(dict(name=q["name"], site=q["site_id"],
-                        cx=float(q["x"]), cz=float(q["z"]),
-                        hw=float(q["hw"]), hd=float(q["hd"]),
-                        datum=float(y), seq=q["seq"]))
-    for o in out:
-        o["pads_without_centre"] = no_datum
-    return out
+    return [dict(name=q["name"], site=q["site_id"],
+                 cx=float(q["x"]), cz=float(q["z"]),
+                 hw=float(q["hw"]), hd=float(q["hd"]),
+                 datum=float(q["datum_y"]), seq=q["seq"])
+            for q in pad_claims(live)]
 
 
 def spawns_on(line: str) -> list[tuple]:
@@ -3572,8 +3562,7 @@ def run(ctx) -> list[Finding]:
             check="population", ok=True,
             message=("{} live site pad claim(s) resolved through "
                      "writer._pad_claims, each with a rectangle and a "
-                     "DECLARED datum ({} more claim a rectangle but their "
-                     "write recorded no target_y); {} build-piece ZDOs in "
+                     "DECLARED datum; {} build-piece ZDOs in "
                      "the save against {} live LocationProxy markers, {} of "
                      "which the seed's own dump can identify and {} of "
                      "which it cannot (those carry the world's worst "
@@ -3583,15 +3572,12 @@ def run(ctx) -> list[Finding]:
                      "save, so OWNERSHIP is decided by the {} anchored "
                      "plan(s) on the chain and not by that index "
                      "alone".format(
-                         len(pads), pads[0]["pads_without_centre"] if pads
-                         else 0, len(pieces), mstat["markers"],
+                         len(pads), len(pieces), mstat["markers"],
                          mstat["identified"], mstat["unidentified"],
                          mstat["worst_radius_m"], len(decl),
                          100.0 * len(decl) / max(len(pieces), 1),
                          len(anchors))),
-            numbers=dict(pads=len(pads), pads_without_a_datum=(
-                pads[0]["pads_without_centre"] if pads else 0),
-                pieces=len(pieces), **mstat,
+            numbers=dict(pads=len(pads), pieces=len(pieces), **mstat,
                 declared_placements=len(decl),
                 declared_placement_coverage_pct=round(
                     100.0 * len(decl) / max(len(pieces), 1), 2),

@@ -818,12 +818,14 @@ def decode_tcdata(raw: bytes) -> dict:
     lrad = f32()
     n = i32()
     level: dict[int, float] = {}
+    smooth: dict[int, float] = {}
     for i in range(n):
         b = raw[off]
         off += 1
         if b:
             level[i] = f32()
-            off += 4                       # smoothDelta, not used here
+            if v := f32():
+                smooth[i] = v
     npaint = 0
     if len(raw) - off >= 4:
         n2 = i32()
@@ -835,6 +837,7 @@ def decode_tcdata(raw: bytes) -> dict:
                 npaint += 1
     return dict(version=ver, operations=ops, last_op_point=lop,
                 last_op_radius=lrad, n=n, level=level, painted=npaint,
+                smooth=smooth,
                 left=len(raw) - off)
 
 
@@ -855,7 +858,32 @@ def pad_rect(cx: float, cz: float, w: float, d: float,
                            int(math.floor(cz + hd + 1e-6)) + 1)]
 
 
-def pad_populations(ledger, blobs) -> tuple[dict[str, dict], list[str]]:
+def _group_pad_rect(c: list[float], w: float, d: float,
+                    apron: float) -> list[tuple[float, float]]:
+    """The vertices the native member stamp can reach, not its taper."""
+    terraform = str(I.JUMPSTART / "terraform")
+    if terraform not in sys.path:
+        sys.path.insert(0, terraform)
+    from flatten import EDGE_EPS_M, stamps                  # noqa: PLC0415
+
+    cx, cz = c
+    return [(x, z) for x, z in pad_rect(cx, cz, w, d, apron + EDGE_EPS_M)
+            if stamps(x - cx, w / 2 + apron)
+            and stamps(z - cz, d / 2 + apron)]
+
+
+def _pad_tolerance(p: dict) -> dict:
+    # Hold the pad to the tolerance its write declared.
+    dg = ((p.get("location_check") or {}).get("delta_gate") or {})
+    tol = dg.get("tolerance_m")
+    return dict(tol_m=float(tol or 0.10),
+                tol_src=("the write's own delta_gate.tolerance_m" if tol else
+                         "0.10 m, the delta_gate tolerance every other pad "
+                         "write on this world declared"))
+
+
+def pad_populations(ledger, blobs, *, group_apron: dict | None = None
+                    ) -> tuple[dict[str, dict], list[str]]:
     """For every pad the ledger wrote: the rectangle it promised, the lattice
     samples it set, and which of them it STILL OWNS.
 
@@ -898,6 +926,13 @@ def pad_populations(ledger, blobs) -> tuple[dict[str, dict], list[str]]:
     47.210 they made the third refusal.  `wt-south` seq 373 is the same shape:
     8 surviving samples, 5 of them 3-5 m outside its 20 x 20 rectangle at
     ~80.5 m, which is where its headline "2.180 m" came from.
+
+    Grouped writes have one compiler difference, but each member owns only
+    its own stamped vertices. A changed overlap belongs to all matching
+    members, which share one exact datum. The remaining changes belong to
+    the group, not to any pad's flatness population.
+    If requested, `group_apron` receives the surviving non-member vertices
+    keyed by their owning operation tag, independently of the pad verdicts.
     """
     zone_state: dict[tuple, dict] = {}
     owner: dict[tuple, tuple] = {}
@@ -933,6 +968,22 @@ def pad_populations(ledger, blobs) -> tuple[dict[str, dict], list[str]]:
         # THE RECORD, not the site: a site written twice with two targets is
         # two promises and only the later one is current.
         tag = (d.get("seq", seq), p.get("role"), sid)
+        members = p.get("pad_members") if tag[1] == "site_pad" else None
+        member_at: dict[tuple, list[tuple]] = collections.defaultdict(list)
+        for m in members or ():
+            mt = (tag[0], tag[1], m["site_id"])
+            c = [float(v) for v in m["centre"]]
+            rect = _group_pad_rect(c, float(m["pad_w"]), float(m["pad_d"]),
+                                   float(p.get("apron_m") or 0.0))
+            for w in rect:
+                member_at[w].append(mt)
+            recs.append((mt, dict(seq=mt[0], site_id=mt[2],
+                                  target_y=float(p["target_y"]),
+                                  pad_w=m["pad_w"], pad_d=m["pad_d"],
+                                  apron_m=p.get("apron_m"), actor=d.get("actor"),
+                                  centre=c, member_rect=rect,
+                                  **_pad_tolerance(p))))
+        apron_tag = (tag[0], "site_pad_apron", tag[2])
         for e in p.get("entries") or ():
             sha = e.get("blob_sha256")
             f = blobs / (sha or "")
@@ -950,17 +1001,28 @@ def pad_populations(ledger, blobs) -> tuple[dict[str, dict], list[str]]:
                 continue
             z = tuple(e["zone"])
             cx, cz = e["centre"]
-            prev = zone_state.get(z, {})
+            prev = zone_state.get(z)
+            old = prev["level"] if prev else {}
             cur = dd["level"]
-            for i, v in cur.items():
-                if i not in prev or abs(prev[i] - v) > 1e-6:
-                    iy, ix = divmod(i, _HEIGHTMAP_W)
-                    w = (float(cx + ix - 32), float(cz + iy - 32))
-                    owner[w] = tag
-                    wrote[tag].add(w)
-            zone_state[z] = cur
-        if p.get("role") == "site_pad":
-            dg = ((p.get("location_check") or {}).get("delta_gate") or {})
+            if members:
+                old_smooth = prev.get("smooth", {}) if prev else {}
+                cur_smooth = dd.get("smooth", {})
+                changed = (i for i in cur.keys() | old.keys()
+                           if old.get(i) != cur.get(i)
+                           or old_smooth.get(i) != cur_smooth.get(i))
+            else:
+                changed = (i for i, v in cur.items()
+                           if i not in old or abs(old[i] - v) > 1e-6)
+            for i in changed:
+                iy, ix = divmod(i, _HEIGHTMAP_W)
+                w = (float(cx + ix - 32), float(cz + iy - 32))
+                tags = (tuple(member_at[w]) if w in member_at
+                        else (apron_tag if members else tag,))
+                owner[w] = tags
+                for t in tags:
+                    wrote[t].add(w)
+            zone_state[z] = dd
+        if tag[1] == "site_pad" and not members:
             c = p.get("centre")
             recs.append((tag, dict(
                 seq=tag[0], site_id=sid,
@@ -969,14 +1031,7 @@ def pad_populations(ledger, blobs) -> tuple[dict[str, dict], list[str]]:
                 actor=d.get("actor"),
                 centre=([float(c[0]), float(c[1])]
                         if isinstance(c, (list, tuple)) and len(c) == 2
-                        else None),
-                # The tolerance the WRITE ITSELF declared it met.  A pad is
-                # held to its own claim, not to a number invented here.
-                tol_m=float(dg.get("tolerance_m") or 0.10),
-                tol_src=("the write's own delta_gate.tolerance_m"
-                         if dg.get("tolerance_m") else
-                         "0.10 m, the delta_gate tolerance every other pad "
-                         "write on this world declared"))))
+                        else None), **_pad_tolerance(p))))
     # THE RECORD THAT CARRIES THE SITE'S VERDICT is the LAST one that still
     # OWNS a sample.  A re-write that changed nothing appears in no
     # difference and owns nothing: `stenvik-hall-1` seq 71 and 84 re-sent
@@ -991,13 +1046,13 @@ def pad_populations(ledger, blobs) -> tuple[dict[str, dict], list[str]]:
     owning: dict[str, tuple] = {}
     for tag, m in recs:
         latest[m["site_id"]] = tag
-        if any(owner.get(w) == tag for w in wrote[tag]):
+        if any(tag in owner.get(w, ()) for w in wrote[tag]):
             owning[m["site_id"]] = tag
     for sid, tag in owning.items():
         latest[sid] = tag
     out = {}
     for tag, m in recs:
-        own = sorted(w for w in wrote[tag] if owner.get(w) == tag)
+        own = sorted(w for w in wrote[tag] if tag in owner.get(w, ()))
         # WHERE THE RECTANGLE IS, when the record does not say.
         #
         # `params.centre` has been REQUIRED on a pad write since 2026-09-19
@@ -1027,6 +1082,8 @@ def pad_populations(ledger, blobs) -> tuple[dict[str, dict], list[str]]:
         # 3100 - is not weakened by sharing a code path with it.
         centre = m["centre"]
         src = "the record's own params.centre"
+        if "member_rect" in m:
+            src = "the record's own params.pad_members centre and native stamp"
         if centre is None:
             a = plan_anchor.get(m["site_id"])
             if a is not None:
@@ -1037,11 +1094,12 @@ def pad_populations(ledger, blobs) -> tuple[dict[str, dict], list[str]]:
             else:
                 src = ("NOWHERE - the record declares no centre and no "
                        "spawn_plan anchor names this site")
-        rect = (pad_rect(centre[0], centre[1], float(m["pad_w"]),
-                         float(m["pad_d"]), float(m["apron_m"] or 0.0))
-                if centre and m["pad_w"] and m["pad_d"] else None)
-        inside = ([w for w in own if w in set(rect)] if rect is not None
-                  else own)
+        rect = m.get("member_rect")
+        if rect is None and centre and m["pad_w"] and m["pad_d"]:
+            rect = pad_rect(centre[0], centre[1], float(m["pad_w"]),
+                            float(m["pad_d"]), float(m["apron_m"] or 0.0))
+        rs = set(rect or ())
+        inside = [w for w in own if w in rs] if rect is not None else own
         key = (m["site_id"] if latest[m["site_id"]] == tag
                else f"{m['site_id']}@seq{m['seq']}")
         # THE TWO FACTS A COVERAGE VERDICT NEEDS ABOUT EACH RECTANGLE
@@ -1057,14 +1115,18 @@ def pad_populations(ledger, blobs) -> tuple[dict[str, dict], list[str]]:
         #                  total order on it.  The tag carries the role, so a
         #                  road that later cut this pad is identifiable
         #                  without a second pass.
-        rs = set(rect or ())
+        # Project shared ownership to this site where it belongs to this site.
+        # Other checks only need one representative when a vertex is ceded.
+        rect_owner = {w: next((t for t in owner[w]
+                               if t[2] == m["site_id"] and t[1] != "site_pad_apron"),
+                              owner[w][0])
+                      for w in rs if w in owner}
         out[key] = dict(m, wrote=len(wrote[tag]), own=own, rect=rect,
                         inside=inside, centre=centre, centre_src=src,
                         centre_declared=m["centre"] is not None,
                         current=latest[m["site_id"]] == tag,
                         rect_wrote={w for w in wrote[tag] if w in rs},
-                        rect_owner={w: owner[w] for w in rs
-                                    if w in owner})
+                        rect_owner=rect_owner)
         # A PAD IS A SITE, BUT OWNERSHIP IS KEYED BY RECORD - AND THAT COSTS
         # THE GATE THE PAD IT REPAIRED BEST.
         #
@@ -1093,10 +1155,14 @@ def pad_populations(ledger, blobs) -> tuple[dict[str, dict], list[str]]:
         # from it stay per-record, because "how much did THIS write own"
         # and "how much of it left its own rectangle" are real questions
         # about the record.
-        inside_site = sorted(
-            w for w in rs
-            if (owner.get(w) or (None, None, None))[2] == m["site_id"])
+        inside_site = sorted(w for w, t in rect_owner.items()
+                             if t[2] == m["site_id"] and t[1] != "site_pad_apron")
         out[key]["inside_site"] = inside_site
+    if group_apron is not None:
+        for w, tags in owner.items():
+            t = tags[0]
+            if t[1] == "site_pad_apron":
+                group_apron.setdefault(t, set()).add(w)
     return out, complaints
 
 
@@ -3184,8 +3250,9 @@ def run(ctx) -> SectionResult:
                       + ("" if len(sid) <= 3 else f"+{len(sid) - 3} more")))
 
     # --- ground, once, for grounding AND flatness -------------------------
-    pads, pad_complaints = pad_populations(ctx.ledger, ctx.ledger_dir
-                                           / "blobs")
+    group_apron: dict[tuple, set] = {}
+    pads, pad_complaints = pad_populations(
+        ctx.ledger, ctx.ledger_dir / "blobs", group_apron=group_apron)
     pts: list[tuple[str, float, float]] = []
     for body, _a, label in named + lone:
         for s in body:
@@ -3541,7 +3608,8 @@ def run(ctx) -> SectionResult:
         pads_current=sum(1 for p in pads.values() if p["current"]),
         pads_declaring_a_centre=sum(1 for p in pads.values()
                                     if p["centre"] is not None),
-        pad_samples=sum(len(p["own"]) for p in pads.values()),
+        pad_samples=len({w for p in pads.values() for w in p["own"]}),
+        grouped_apron_samples=sum(len(ws) for ws in group_apron.values()),
         pad_rect_samples=sum(len(p["rect"] or ()) for p in pads.values()
                              if p["current"]),
         ground_points=len(pts), ground_read=len(ground),
@@ -3820,6 +3888,56 @@ def _neuter_the_per_column_top():
 
 _PAD_SAMPLES = [(float(x), float(z)) for x in range(-5, 6)
                 for z in range(-5, 6)]
+
+
+def _case_grouped_pad_samples_are_attributed_per_member():
+    from pathlib import Path                               # noqa: PLC0415
+    from tempfile import TemporaryDirectory                # noqa: PLC0415
+
+    def blob(x_levels):
+        width = _HEIGHTMAP_W
+        raw = struct.pack("<iiffffi", 1, 1, 0, 0, 0, 0, width ** 2)
+        raw += b"".join(struct.pack("<Bff", 1, x_levels[i % width - 32], 0)
+                        if i // width == 32 and i % width - 32 in x_levels
+                        else b"\0" for i in range(width ** 2))
+        return gzip.compress(raw + struct.pack("<i", 0))
+
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "before").write_bytes(blob({0: 1, 4: 1, 5: 1}))
+        (root / "group").write_bytes(blob({0: 1, 1: 2, 3: 3, 4: 1.5, 5: 1}))
+        ledger = root / "ledger.jsonl"
+        records = []
+        for seq, name, spec in (
+            (1, "before", dict(site_id="old", centre=[4, 0], pad_w=2, pad_d=2)),
+            (2, "group", dict(pad_members=[
+                dict(site_id="a", centre=[0.2, 0], pad_w=2, pad_d=2),
+                dict(site_id="b", centre=[2.2, 0], pad_w=2, pad_d=2)])),
+        ):
+            records.append(dict(seq=seq, op="terrain_write", params=dict(
+                name=name, role="site_pad", target_y=40, apron_m=0,
+                entries=[dict(zone=[0, 0], centre=[0, 0], blob_sha256=name)],
+                **spec)))
+        ledger.write_text("\n".join(map(json.dumps, records)))
+        apron: dict[tuple, set] = {}
+        pads, complaints = pad_populations(ledger, root, group_apron=apron)
+
+    a, b, old = (pads.get(k, {}) for k in ("a", "b", "old"))
+    ok = (not complaints
+          and (-1, 0) in a.get("rect", ())     # native +0.25 m stamp edge
+          and a.get("rect_wrote") == {(1, 0)}
+          and b.get("rect_wrote") == {(1, 0), (3, 0)}
+          and a.get("inside_site") == [(1, 0)]
+          and b.get("inside_site") == [(1, 0), (3, 0)]
+          and a.get("rect_owner", {}).get((1, 0)) == (2, "site_pad", "a")
+          and b.get("rect_owner", {}).get((1, 0)) == (2, "site_pad", "b")
+          and old.get("rect_owner", {}).get((4, 0))
+          == (2, "site_pad_apron", "group")
+          and apron == {(2, "site_pad_apron", "group"): {(4, 0)}})
+    return [Finding("pad_population", ok,
+                    "TCData difference attributes shared vertices to both "
+                    "member cores and keeps the group's taper separate",
+                    numbers=dict(pads=len(pads), apron_writes=len(apron)))]
 
 
 def _pad(spread: float, offset: float = 0.0, centre=(0.0, 0.0),
@@ -7103,6 +7221,8 @@ CASES = [
          "written-sample population"),
     Case("a_pad_whose_whole_rectangle_is_on_target", False,
          _case_pad_full_rectangle_is_clean),
+    Case("grouped_pad_samples_are_attributed_per_member", False,
+         _case_grouped_pad_samples_are_attributed_per_member),
     Case("a_later_pad_relevelled_it_and_that_is_not_a_hole", False,
          _case_a_later_pad_relevelled_it_and_that_is_not_a_hole,
          "five of ten pad_coverage refusals at save 2c7011d2 - "

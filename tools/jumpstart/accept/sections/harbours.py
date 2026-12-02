@@ -2558,7 +2558,8 @@ def write_footprints(ledger: Path) -> list[dict]:
     OUTSIDE every write, which is where the two height instruments can be
     compared against each other.
 
-    A pad record with no `centre` (51 of Ulfsland's 146) is located by the
+    A grouped foundation is located by the actual changed compiler samples.
+    A legacy pad record with no `centre` (51 of Ulfsland's 146) is located by the
     zone its entries name rather than guessed at: a 64 m zone is a coarse
     footprint, and it is used ONLY to EXCLUDE that ground from the agreement
     measurement, never to attribute a defect to a write.
@@ -2566,18 +2567,62 @@ def write_footprints(ledger: Path) -> list[dict]:
     out: list[dict] = []
     if not ledger or not Path(ledger).exists():
         return out
-    for line in Path(ledger).read_text().splitlines():
+    ledger = Path(ledger)
+    writes = []
+    for line in ledger.read_text().splitlines():
         if '"terrain_write"' not in line:
             continue
         try:
             rec = json.loads(line)
         except ValueError:
             continue
-        if rec.get("op") != "terrain_write":
-            continue
+        if rec.get("op") == "terrain_write":
+            writes.append(rec)
+    grouped_zones = {tuple(e["zone"]) for r in writes
+                     if r["params"].get("pad_members") for e in r["params"]["entries"]}
+    previous = {}
+    if grouped_zones:
+        import gzip
+        from hashlib import sha256
+        from struct import error as StructError
+        from .structures import decode_tcdata
+
+    for rec in writes:
         p = rec.get("params") or {}
         name = p.get("name") or p.get("role") or f"seq {rec.get('seq')}"
         prof = p.get("profile")
+        grouped = bool(p.get("pad_members"))
+        for e in p.get("entries", ()) if grouped_zones else ():
+            zone = tuple(e["zone"])
+            if zone not in grouped_zones:
+                continue
+            digest = e["blob_sha256"]
+            old = previous.get(zone, {})
+            try:
+                raw = (ledger.parent / "blobs" / digest).read_bytes()
+                if sha256(raw).hexdigest() != digest:
+                    raise ValueError(f"wrong bytes for compiler blob {digest}")
+                data = decode_tcdata(gzip.decompress(raw))
+                if data["n"] != 65**2 or data["left"]:
+                    raise ValueError(f"invalid compiler blob {digest}")
+                new = {i: (v, data["smooth"].get(i, 0.0)) for i, v in data["level"].items()}
+            except (OSError, EOFError, ValueError, KeyError, IndexError, StructError):
+                new = None
+            previous[zone] = new
+            if not grouped:
+                continue
+            cx, cz = e["centre"]
+            if old is None or new is None:
+                out.append(dict(kind="pad", name=name, seq=rec.get("seq"),
+                                cx=cx, cz=cz, hx=32.0, hz=32.0, exact=False))
+                continue
+            for i in sorted(old.keys() | new.keys()):
+                if old.get(i) != new.get(i):
+                    z, x = divmod(i, 65)
+                    out.append(dict(kind="pad", name=name, seq=rec.get("seq"),
+                                    cx=cx+x-32, cz=cz+z-32, hx=0.0, hz=0.0, exact=True))
+        if grouped:
+            continue
         if prof and prof.get("nodes"):
             out.append(dict(kind="road", name=name, seq=rec.get("seq"),
                             nodes=[(float(n[0]), float(n[1]))

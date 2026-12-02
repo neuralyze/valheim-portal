@@ -38,6 +38,7 @@ import struct
 import subprocess
 import sys
 import time
+import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -1107,8 +1108,8 @@ def _decode_tcdata(blob: bytes):
             modified[i] = 1
     return modified, level, smooth
 
-# A PAD IS RECOGNISED BY ITS SHAPE, NOT BY A ROLE ALLOW-LIST.  `terrain_write`
-# already enforces `target_y` XOR `profile` -- "a pad has a single target
+# A LEGACY SINGULAR PAD IS RECOGNISED BY SHAPE, NOT BY A ROLE ALLOW-LIST.
+# `terrain_write` already enforces `target_y` XOR `profile` -- "a pad has a single target
 # height, a road has a longitudinal profile, and neither shape can express the
 # other" -- and a pad additionally carries its own rectangle in `pad_w`/`pad_d`
 # plus `apron_m`.  So the schema's own distinction answers "is this claim a
@@ -1117,6 +1118,8 @@ def _decode_tcdata(blob: bytes):
 # `terrain_write` records carry `pad_w`, and they are exactly the 49 `site_pad`
 # records plus the `portal_hall_pad`.
 def _is_pad(p: dict) -> bool:
+    if "pad_members" in p:
+        return not schema._grouped_pad_problems(p)
     return (p.get("pad_w") is not None or p.get("pad_d") is not None) \
         and p.get("target_y") is not None
 
@@ -1175,7 +1178,7 @@ def _pad_footprint(rec: dict, prior_through: list[dict]) -> dict | None:
     judged, and an abandoned earlier one has been superseded.
     """
     p = rec.get("params", {})
-    if not _is_pad(p):
+    if "pad_members" in p or not _is_pad(p):
         return None
     sid = p.get("site_id")
     if not sid:
@@ -1197,8 +1200,31 @@ def _pad_footprint(rec: dict, prior_through: list[dict]) -> dict | None:
     d = float(p.get("pad_d") or p.get("pad_w"))
     ap = float(p.get("apron_m") or 0.0)
     return {"seq": rec["seq"], "name": p.get("name"), "site_id": sid,
-            "role": p.get("role"), "x": pos[0], "z": pos[1],
+            "role": p.get("role"), "datum_y": p["target_y"],
+            "x": pos[0], "z": pos[1],
             "hw": w / 2.0 + ap, "hd": d / 2.0 + ap}
+
+
+def _grouped_pad_claims(rec: dict) -> list[dict]:
+    p = rec["params"]
+    ap = p["apron_m"]
+    return [
+        {"seq": rec["seq"], "name": m["site_id"], "site_id": m["site_id"],
+         "role": p["role"], "datum_y": p["target_y"],
+         "x": m["centre"][0], "z": m["centre"][1],
+         "hw": m["pad_w"] / 2 + ap, "hd": m["pad_d"] / 2 + ap}
+        for m in p["pad_members"]
+    ]
+
+
+def _claim_stamps(q: dict, x: float, z: float) -> bool:
+    return (abs(x - q["x"]) <= q["hw"] + schema._PAD_EDGE_EPS_M
+            and abs(z - q["z"]) <= q["hd"] + schema._PAD_EDGE_EPS_M)
+
+
+def _cohort_sample_owner(members, x: float, z: float) -> str | None:
+    """First ordered member whose flat stamp holds this vertex, never a guess."""
+    return next((q["site_id"] for q in members if _claim_stamps(q, x, z)), None)
 
 
 def _pad_claims(prior: list[dict]) -> list[dict]:
@@ -1217,11 +1243,19 @@ def _pad_claims(prior: list[dict]) -> list[dict]:
     for line, r in enumerate(prior):
         if r.get("op") != "terrain_write" or r.get("seq") in gone:
             continue
-        foot = _pad_footprint(r, prior[:line + 1])
-        if foot:
+        p = r.get("params", {})
+        if "pad_members" in p:
+            if not _is_pad(p):
+                continue
+            feet = _grouped_pad_claims(r)
+        else:
+            foot = _pad_footprint(r, prior[:line + 1])
+            feet = [foot] if foot else []
+        for foot in feet:
             foot["file_line"] = line
+            by_site.pop(foot["site_id"], None)
             by_site[foot["site_id"]] = foot
-    return sorted(by_site.values(), key=lambda f: f["file_line"])
+    return list(by_site.values())
 
 
 def _entry_samples(e: dict, ledger: "Ledger"):
@@ -1492,7 +1526,9 @@ class Ledger:
                     rec["expect"] = expect
 
                 problems = schema.validate(rec)
-                problems += self._cross_record_checks(rec)
+                if not (problems and op == "terrain_write"
+                        and "pad_members" in params):
+                    problems += self._cross_record_checks(rec)
                 if problems:
                     raise LedgerError(
                         f"refusing to append {op} (seq {rec['seq']}, actor "
@@ -1523,6 +1559,8 @@ class Ledger:
         prior = self.records()
 
         if op == "terrain_write":
+            if "pad_members" in p:
+                bad += self._grouped_pad_evidence_check(rec)
             bad += self._zone_clobber_check(rec, prior)
             bad += self._reseat_debt_check(rec, prior)
             bad += self._flatten_forbidden_check(rec, prior)
@@ -1599,6 +1637,31 @@ class Ledger:
             f"not there is a signpost to nowhere, and the gate's `portals` "
             f"section refuses one per board.  Retire the signage in this "
             f"same pass - or re-place the arch - and then drop the tag."]
+
+    def _grouped_pad_evidence_check(self, rec: dict) -> list[str]:
+        """A declared member needs a native height stamp, not just shape."""
+        from terraform import tcdata
+
+        remaining = {q["site_id"]: q for q in _grouped_pad_claims(rec)}
+        for e in rec["params"]["entries"]:
+            try:
+                decoded = tcdata.parse(self.read_blob(e["blob_sha256"]))
+            except (LedgerError, OSError, EOFError, struct.error, ValueError, zlib.error):
+                return [f"terrain_write.pad_members cannot be checked: "
+                        f"unreadable TCData in zone {e['zone']}"]
+            if decoded["samples"] != tcdata.SAMPLES or not all(
+                    math.isfinite(v) for pair in decoded["heights"].values() for v in pair):
+                return [f"terrain_write.pad_members requires finite TCData heights "
+                        f"on the native lattice in zone {e['zone']}"]
+            cx, cz = e["centre"]
+            for site, q in list(remaining.items()):
+                if any(_claim_stamps(q, *tcdata.sample_world(cx, cz, x, z))
+                       for z, x in (divmod(i, tcdata.PITCH) for i in decoded["heights"])):
+                    del remaining[site]
+        if remaining:
+            return [f"terrain_write.pad_members have no stamped TCData height "
+                    f"samples for {list(remaining)}"]
+        return []
 
     def _zone_clobber_check(self, rec: dict, prior: list[dict]) -> list[str]:
         """One zone holds one compiler, so the second write erases the first.
@@ -2056,9 +2119,17 @@ class Ledger:
         p = rec["params"]
         if _is_pad(p):
             return []
-        pads = [q for q in _pad_claims(prior)
-                if q["site_id"] != p.get("site_id")
-                and q["name"] != p.get("name")]
+        pads = []
+        groups: dict[int, dict[str, dict]] = {}
+        for q in _pad_claims(prior):
+            line = q["file_line"]
+            if "pad_members" in prior[line]["params"]:
+                # Matching a group/member name does not let a non-pad write
+                # impersonate a cohort member.
+                groups.setdefault(line, {})[q["site_id"]] = q
+                pads.append(q)
+            elif q["site_id"] != p.get("site_id") and q["name"] != p.get("name"):
+                pads.append(q)
         if not pads:
             return []
 
@@ -2069,16 +2140,31 @@ class Ledger:
         # lattice's boundary row is shared.
         zones = {(int(e["zone"][0]), int(e["zone"][1]))
                  for e in rec["params"]["entries"]}
+        adjacent = {(zx + i, zz + j) for zx, zz in zones
+                    for i in (-1, 0, 1) for j in (-1, 0, 1)}
+        # Cohort transitions outside all flat stamps are bounded by compiler
+        # zones, not by any invented member rectangle.
+        group_lines = set()
+        group_zones = set()
+        for line in groups:
+            touched = {tuple(e["zone"]) for e in prior[line]["params"]["entries"]}
+            if touched & adjacent:
+                group_lines.add(line)
+                group_zones.update(touched)
+        group_neighbourhood = {(zx + i, zz + j) for zx, zz in group_zones
+                               for i in (-1, 0, 1) for j in (-1, 0, 1)}
         near = []
         for q in pads:
+            if q["file_line"] in groups:
+                if q["file_line"] in group_lines:
+                    near.append(q)
+                continue
             zx, zz = math.floor((q["x"] + 32.0) / 64.0), \
                 math.floor((q["z"] + 32.0) / 64.0)
             span_x = int(q["hw"] // 64) + 2
             span_z = int(q["hd"] // 64) + 2
-            reach = {(zx + i, zz + j)
-                     for i in range(-span_x, span_x + 1)
-                     for j in range(-span_z, span_z + 1)}
-            if reach & zones:
+            if any(abs(x - zx) <= span_x and abs(z - zz) <= span_z
+                   for x, z in zones):
                 near.append(q)
         if not near:
             return []
@@ -2086,6 +2172,7 @@ class Ledger:
         bad: list[str] = []
         # This write's own samples, per entry, keyed by world sample.
         ours: dict[tuple, tuple] = {}
+        ours_by_zone: dict[tuple, dict] = {}
         for e in rec["params"]["entries"]:
             got = _entry_samples(e, self)
             if got is None:
@@ -2100,9 +2187,12 @@ class Ledger:
                     f"is not an empty one.")
                 continue
             ours.update(got)
+            zone = tuple(e["zone"])
+            if zone in group_neighbourhood:
+                ours_by_zone[zone] = got
         if bad:
             return bad
-        if not ours:
+        if not ours and not group_lines:
             return []
 
         # THE PRIOR STATE, REWOUND, AND WHO AUTHORED EACH SAMPLE OF IT.
@@ -2155,7 +2245,8 @@ class Ledger:
         # there -- and a write that moves it is still refused.
         pad_authored: dict[int, dict] = {}
         authored_at: dict[tuple, int] = {}
-        pad_lines = {q["file_line"]: q for q in pads}
+        prior_by_zone: dict[tuple, dict] = {}
+        pad_lines = {q["file_line"]: q for q in pads if q["file_line"] not in groups}
         for line, r in enumerate(prior):
             if r.get("op") != "terrain_write":
                 continue
@@ -2165,10 +2256,7 @@ class Ledger:
             # that merely CARRIED its samples read as their author, which
             # refused 68 samples of S1's own ramp to a pad whose rectangle
             # they are outside.  See the docstring.
-            if not ({(int(e["zone"][0]), int(e["zone"][1]))
-                     for e in rp["entries"]} & {
-                        (zx + i, zz + j) for zx, zz in zones
-                        for i in (-1, 0, 1) for j in (-1, 0, 1)}):
+            if not any(tuple(map(int, e["zone"])) in adjacent for e in rp["entries"]):
                 continue
             for e in rp["entries"]:
                 got = _entry_samples(e, self)
@@ -2182,8 +2270,11 @@ class Ledger:
                         f"than carried forward is UNKNOWN. Refusing rather "
                         f"than treating every sample as new.")
                     continue
+                zone = tuple(e["zone"])
+                if zone in ours_by_zone:
+                    prior_by_zone[zone] = got
                 for k, v in got.items():
-                    if k not in ours:
+                    if k not in ours and zone not in group_neighbourhood:
                         continue
                     was = prior_state.get(k)
                     if was is None or abs((v[0] + v[1]) - (was[0] + was[1])) \
@@ -2202,7 +2293,7 @@ class Ledger:
                                 and prev in pad_authored:
                             pad_authored[prev].pop(k, None)
                         authored_at[k] = line
-                        if line in pad_lines:
+                        if line in pad_lines or line in group_lines:
                             pad_authored.setdefault(line, {})[k] = v
                     prior_state[k] = v
         if bad:
@@ -2243,6 +2334,10 @@ class Ledger:
         # reintroduced as a neighbourhood artefact.
         laid_sites: set[str] = set()
         for q in near:
+            if q["file_line"] in groups:
+                # Append requires decoded TCData evidence in every flat stamp.
+                laid_sites.add(q["site_id"])
+                continue
             rp = prior[q["file_line"]]["params"]
             for e in rp.get("entries", []):
                 got = _entry_samples(e, self)
@@ -2250,21 +2345,53 @@ class Ledger:
                     laid_sites.add(q["site_id"])
                     break
         hits: dict[str, list] = {}
+
+        def cohort_hit(line: int, key: tuple, moved: float) -> None:
+            if abs(moved) <= FLATTEN_TOLERANCE_M:
+                return
+            sx, sz = key
+            members = groups[line]
+            sid = _cohort_sample_owner(members.values(), sx, sz)
+            if sid is None:
+                rp = prior[line]["params"]
+                label = f"{rp['name']}#{prior[line]['seq']} ({rp['role']}, group transition)"
+            else:
+                q = members[sid]
+                label = (f"{sid}#{q['seq']} ({q['role']}, site {sid}, "
+                         f"{2 * q['hw']:.1f} x {2 * q['hd']:.1f} m "
+                         f"at ({q['x']:.1f}, {q['z']:.1f}))")
+            hits.setdefault(label, []).append((sx, sz, moved, prior_owner[key], sid is not None))
+
+        # A replacement compiles omissions as zero. Check per zone: a
+        # neighbour's preserved boundary vertex cannot mask this zone's loss
+        # or change, even when both copies use the same world coordinates.
+        for zone, sent in ours_by_zone.items():
+            was_here = prior_by_zone.get(zone, {})
+            for k, (level, smooth) in was_here.items():
+                line = authored_at.get(k)
+                if line in group_lines and k not in sent:
+                    cohort_hit(line, k, -(level + smooth))
+            for k, (level, smooth) in sent.items():
+                line = authored_at.get(k)
+                if line in group_lines:
+                    old_level, old_smooth = was_here.get(k) or pad_authored[line][k]
+                    cohort_hit(line, k, (level + smooth) - (old_level + old_smooth))
+
         for (sx, sz), (lvl, sm) in ours.items():
+            k = sx, sz
             guards = [q for q in near
                       if q["site_id"] not in laid_sites
                       and abs(sx - q["x"]) <= q["hw"]
                       and abs(sz - q["z"]) <= q["hd"]]
-            for line, laid in pad_authored.items():
+            line = authored_at.get(k)
+            held = prior_owner.get(k)
+            laid = pad_authored.get(line)
+            if line in pad_lines and laid is not None and k in laid:
                 q = pad_lines[line]
-                if (sx, sz) in laid and q not in guards:
+                if q not in guards:
                     guards.append(q)
-            if not guards:
-                continue
-            held = prior_owner.get((sx, sz))
             for q in guards:
-                was = pad_authored.get(q["file_line"], {}).get((sx, sz)) \
-                    or prior_state.get((sx, sz))
+                was = pad_authored.get(q["file_line"], {}).get(k) or prior_state.get(k)
                 if was is not None and abs((lvl + sm) - (was[0] + was[1])) \
                         <= FLATTEN_TOLERANCE_M:
                     continue  # carried forward verbatim: the ground stays put

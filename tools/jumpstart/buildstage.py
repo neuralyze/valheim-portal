@@ -1455,6 +1455,17 @@ def unit_of(rec: dict) -> str:
     return ""
 
 
+def units_of(rec: dict) -> tuple[str, ...]:
+    """Member units covered by one ground record, or the ordinary unit."""
+    p = rec.get("params") or {}
+    if (_UNIT_MODE not in ("global", "off")
+            and rec.get("op") == "terrain_write"
+            and p.get("role") == "site_pad" and p.get("pad_members")):
+        return tuple(m["site_id"] for m in p["pad_members"])
+    unit = unit_of(rec)
+    return (unit,) if unit else ()
+
+
 def stands_on_of(rec: dict) -> frozenset[str]:
     """The units of ANOTHER domain this record's unit stands on, as the record
     itself states them.  See STANDS_ON_DEPENDS_ON.
@@ -1576,8 +1587,8 @@ def replay(records: Iterable[dict]) -> dict:
             stamp_disagrees.append({"seq": seq, "op": op, "role": role,
                                     "stamped_step": _name_of(stamped),
                                     "role_step": _name_of(by_role)})
-        unit = unit_of(rec)
-        if not unit:
+        units = units_of(rec)
+        if not units:
             # A STEP THAT DECLARES NO UNITS HAS NO UNIT TO NAME, and calling
             # its records NO_UNIT makes a coherent build read as broken.
             # MEASURED on Fresh42: the full ledger replayed 568 NO_UNIT rows,
@@ -1597,10 +1608,11 @@ def replay(records: Iterable[dict]) -> dict:
             else:
                 no_unit.append({"seq": seq, "op": op, "role": role})
             continue
-        per_unit.setdefault(unit, []).append((seq, rank, op, role))
         stands = stands_on_of(rec)
-        if stands:
-            ground_of.setdefault(unit, set()).update(stands)
+        for unit in units:
+            per_unit.setdefault(unit, []).append((seq, rank, op, role))
+            if stands:
+                ground_of.setdefault(unit, set()).update(stands)
 
     recheck_seqs = {u: [s for s, _, _, role in rows_u if role == RECHECK_ROLE]
                     for u, rows_u in per_unit.items()}
@@ -1722,9 +1734,14 @@ def replay(records: Iterable[dict]) -> dict:
                     hit = bool(shared) and _FREEZE_SCOPE != "none"
                     why = (f"zone {shared[0]} already held the piece at seq "
                            f"{occupied[shared[0]]}") if shared else ""
-                row = {"seq": seq, "unit": unit_of(rec),
-                       "role": ((rec.get("params") or {}).get("role")) or "",
+                p = rec.get("params") or {}
+                units = units_of(rec)
+                row = {"seq": seq,
+                       "unit": p["name"] if len(units) > 1 else next(iter(units), ""),
+                       "role": p.get("role") or "",
                        "first_piece_seq": first_piece, "why": why}
+                if len(units) > 1:
+                    row["members"] = list(units)
                 (after_piece if hit else ground_elsewhere).append(row)
             if op in PIECE_OPS:
                 z = piece_zone(rec)
@@ -2741,6 +2758,16 @@ def _interleaved_settlement_refused() -> dict:
 def _two_pass_settlement_accepted() -> bool:
     """Same records, ground pass first: no write lands under a standing body."""
     return not replay(_settlement_two_pass())["TERRAIN_AFTER_PIECE"]
+
+
+def _grouped_ground_attributed_without_body_evidence() -> bool:
+    group = _rec(1, "terrain_write", "site_pad", name="group",
+                 entries=[{"zone": list(_Z)}],
+                 pad_members=[{"site_id": "u-a"}, {"site_id": "u-b"}])
+    rep = replay([group, _body(2, "u-a")])
+    return (rep["coherent"] and rep["units"] == 2
+            and rep["ordering_records"] == 2
+            and rep["NO_RECHECK_STEP"] == ["u-a"])
 
 
 def _empty_ground_is_not_a_finding() -> dict:
@@ -3879,6 +3906,11 @@ def selftest() -> int:
                                "apply_unit_body over any", units=2),
                neuter=_neuter("ground freeze always"),
                neuters="ground freeze always"),
+        R.Case("a_shared_ground_write_counts_for_each_member_not_as_a_body",
+               False, lambda: finding(
+                   _grouped_ground_attributed_without_body_evidence(),
+                   "one grouped terrain record covers two units but only one "
+                   "has a placed body", ground_members=2, bodies=1)),
         R.Case("a_write_in_ground_nothing_occupies_is_reported_not_refused",
                False,
                lambda: (lambda r: finding(
