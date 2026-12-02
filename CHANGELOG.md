@@ -244,6 +244,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the world survey, using the same clearing radius as construction.
 - Settlement planning computes navigable-water distances only for windows
   containing selected sites, using the same measured heights.
+- Settlement scouting measures each candidate's prominence locally and skips
+  castle windows with no ground at the configured minimum elevation.
 - Settlement planning reads native terrain through the shared array decoder,
   so large scans no longer expand every height and biome into Python objects.
 - Restore the scalar Heightmap and empty-bank regression cases used by

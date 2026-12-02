@@ -1252,10 +1252,9 @@ def block_rise(picker: S.Picker, patch: str, x: float, z: float,
     local maximum says nothing about whether a tower there overlooks anything,
     and this does."""
     blk = picker.blocks[patch]
-    rise = S.win_rise(blk, radius_m)
-    iz = min(max(int(round((z - blk.z0) / blk.step)), 0), rise.shape[0] - 1)
-    ix = min(max(int(round((x - blk.x0) / blk.step)), 0), rise.shape[1] - 1)
-    return float(rise[iz, ix])
+    iz = min(max(int(round((z - blk.z0) / blk.step)), 0), blk.hmin.shape[0] - 1)
+    ix = min(max(int(round((x - blk.x0) / blk.step)), 0), blk.hmin.shape[1] - 1)
+    return S.rise_at(blk, iz, ix, radius_m)
 
 
 def scope_of(patch_path: str, loc_path: str) -> dict:

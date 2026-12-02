@@ -123,10 +123,23 @@ def win_relief(blk: Block, metres: float) -> np.ndarray:
     return _slide(blk.hmax, k, np.maximum) - _slide(blk.hmin, k, np.minimum)
 
 
+def _rise_half_window(blk: Block, radius_m: float) -> int:
+    return max(1, int(round(2 * radius_m / blk.step))) // 2
+
+
 def win_rise(blk: Block, radius_m: float) -> np.ndarray:
-    k = max(1, int(round(2 * radius_m / blk.step)))
-    k = k + 1 if k % 2 == 0 else k
-    return blk.hmean - _slide(blk.hmin, k, np.minimum)
+    return blk.hmean - _slide(blk.hmin, 2 * _rise_half_window(blk, radius_m) + 1,
+                             np.minimum)
+
+
+def rise_at(blk: Block, iz: int, ix: int, radius_m: float) -> float:
+    """The same edge-padded window minimum as win_rise, for one cell."""
+    half = _rise_half_window(blk, radius_m)
+    # Duplicating an edge sample does not change the minimum.
+    ground = blk.hmin[max(0, iz - half):iz + half + 1,
+                      max(0, ix - half):ix + half + 1]
+    low = ground.astype(np.float32, copy=False).min(axis=0).min()
+    return float(blk.hmean[iz, ix] - low)
 
 
 def win_biome(blk: Block, code: int, metres: float) -> np.ndarray:
@@ -498,7 +511,7 @@ class Picker:
         px, pz = pad["x"], pad["z"]
         halfdiag = (math.hypot(pad_w, pad_d) / 2 if fixed_hd is None else fixed_hd)
         iz1, ix1 = f.idx(px, pz)
-        rise = float(win_rise(blk, rise_radius)[iz, ix])
+        rise = rise_at(blk, iz, ix, rise_radius)
         return Site(
             kind=kind, x=round(px, 1), z=round(pz, 1), patch=f.id,
             ground_y=round(float(f.h[iz1, ix1]), 2), biome=f.biome_at(px, pz),
@@ -612,10 +625,13 @@ class Picker:
         for pid in (patches if patches is not None
                     else all_patches(self.fields)):
             blk = self.blocks[pid]
+            high_ground = blk.hmean >= min_h
+            if not high_ground.any():
+                continue
             rel = win_relief(blk, pad + 8)
             mfrac = win_biome(blk, mtn, pad + 8)
             rise = win_rise(blk, 300.0)
-            ok = (blk.hmean >= min_h) & (rel <= max_relief) & (mfrac >= 0.6)
+            ok = high_ground & (rel <= max_relief) & (mfrac >= 0.6)
             value = blk.hmean + rise - rel * 5
             for iz, ix in peaks(ok, value, sep_cells=int(500 / blk.step), limit=limit * 4):
                 s = self._site("castle", blk, iz, ix, pad, pad, search_m=search_m,
