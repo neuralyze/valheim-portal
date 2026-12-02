@@ -196,6 +196,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   crossing probes; water clearance alone does not authorize surveying.
 - Re-snapping a road out of a keep-out does not serve an unpadded
   destination or authorize surveys if the emitted road misses the original contact.
+- Fresh-world geography and road checks read the location scan from their
+  own pipeline run rather than looking for it in shared scratch directories.
 - Water repairs refit the emitted crossing profile without moving the deck,
   its bank heights, or the road alignment.
 - Long switchback routes keep their corners without exhausting the Python

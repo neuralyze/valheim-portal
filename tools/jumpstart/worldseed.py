@@ -92,6 +92,7 @@ DEFAULT_SEED = "Pirate68"
 DEFAULT_WORLD = "Ulfsland"
 ENV_SEED = "VH_SEED"
 ENV_WORLD = "VH_WORLD"
+ENV_LOCATIONS = "VH_LOCATIONS"
 
 
 def seed(default: str = DEFAULT_SEED) -> str:

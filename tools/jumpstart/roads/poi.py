@@ -63,6 +63,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -158,7 +159,7 @@ LOCATION_DUMP_DEPENDS_ON = (
     "for locations and gets 12,301 of them.")
 
 
-def location_dump(seed: str | None = None, roots=DUMP_ROOTS) -> Path:
+def location_dump(seed: str | None = None, roots=None) -> Path:
     """THE location dump for this run, resolved by SEED and header-checked.
 
     Every instrument that needs "what locations stand in this world" -- the
@@ -166,14 +167,21 @@ def location_dump(seed: str | None = None, roots=DUMP_ROOTS) -> Path:
     the write gate -- must read the same file, and the file must be THIS
     seed's.  See `LOCATION_DUMP_DEPENDS_ON`.
 
-    Resolution is `dump_for_seed` off the producer's own `index.tsv`; the
-    header is then verified through `worldseed.require_scope`, so a root whose
-    index disagrees with the file it points at refuses by name instead of
-    loading a neighbouring world.
+    A scoped pipeline LocScan output wins over the host's scratch catalogs.
+    The scoped file must exist and declare the seed; do not substitute one
+    from a different run. Direct calls may still select a catalog explicitly.
     """
-    want = seed or _worldseed().seed()
-    path = dump_for_seed(want, roots)
-    _worldseed().require_scope(
+    scope = _worldseed()
+    want = seed or scope.seed()
+    override = os.environ.get(scope.ENV_LOCATIONS) if roots is None else None
+    if override:
+        path = Path(override)
+        if not path.is_file():
+            raise SystemExit(
+                f"REFUSING: scoped location dump for seed {want!r} is missing: {path}")
+    else:
+        path = dump_for_seed(want, DUMP_ROOTS if roots is None else roots)
+    scope.require_scope(
         "location dump", path, found_seed=dump_seed(json.loads(path.read_text())),
         seed_=want,
         produced_by="Settlements' LocScan.cs over a generated world; a dump is "
@@ -355,8 +363,7 @@ def load(path: Path | None = None, *, seed: str | None = None) -> list[Poi]:
     not comply with: MEASURED, a Fresh42 dump of 12,376 locations was sitting
     at /tmp/seedfield/loc/74cb38be48da.json while `roads/geography.py:387`
     called `load()` and was refused against Pirate68's. So when no explicit
-    path is given the dump is RESOLVED for the run's seed through
-    `dump_for_seed`, off the `index.tsv` the producer already writes. An
+    path is given the dump is resolved for the run by `location_dump`. An
     explicit `path` is still honoured and still scope-checked -- a caller that
     names a file is making a claim about it, and that claim is the one thing
     this function must not take on trust.

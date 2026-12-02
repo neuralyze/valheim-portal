@@ -111,6 +111,10 @@ class Scope:
         return hashlib.md5(self.seed.encode()).hexdigest()[:12]
 
     @property
+    def locations_path(self) -> Path:
+        return self.work / "loc" / f"{self.seed_hash}.json"
+
+    @property
     def sandbox(self) -> Path:
         """The server mirror the scanning stages run out of.  DISPOSABLE.
 
@@ -136,6 +140,7 @@ class Scope:
         e = dict(os.environ)
         e[worldseed.ENV_SEED] = self.seed
         e[worldseed.ENV_WORLD] = self.world
+        e[worldseed.ENV_LOCATIONS] = str(self.locations_path.resolve())
         # AND THE INSTALL ROOT.  `--world-root` was parsed into this scope and
         # then dropped on the floor: no child inherited it, so a child that
         # resolves the root for itself (ribbon.py's regrade census, via
@@ -415,7 +420,7 @@ def _grid(s: Scope) -> list[Artefact]:
 
 
 def _locations(s: Scope) -> list[Artefact]:
-    return [Artefact("locations", s.work / "loc" / f"{s.seed_hash}.json")]
+    return [Artefact("locations", s.locations_path)]
 
 
 _VALHEIM_WORLD = None
@@ -819,7 +824,7 @@ STAGES: tuple[Stage, ...] = (
           command=lambda s: ["env",
                              f"VH_SRC={s.vh_src}",
                              f"SEEDS={s.work / ('seed-' + s.seed_hash + '.txt')}",
-                             f"OUT={s.work / 'loc'}",
+                             f"OUT={s.locations_path.parent}",
                              f"SANDBOX={s.sandbox}",
                              str(SEEDSCAN / "run_locscan.sh")],
           note="ZoneSystem location dump, one world boot"),
@@ -828,7 +833,7 @@ STAGES: tuple[Stage, ...] = (
           command=lambda s: [sys.executable, str(HERE / "roads" / "field.py"),
                              "request",
                              "--grid", str(s.work / f"grid-{s.seed_hash}" / "00000.biome"),
-                             "--locations", str(s.work / "loc" / f"{s.seed_hash}.json"),
+                             "--locations", str(s.locations_path),
                              "--out", str(s.work / f"{s.seed}_1m.bin"),
                              "--vh-src", str(s.vh_src),
                              "--north-preset", os.environ.get("VH_NORTH_PRESET", "pre-kall"),
@@ -876,7 +881,7 @@ STAGES: tuple[Stage, ...] = (
     # Placement solving uses measured fields directly, not road geography.
     # Crossings can therefore consume the actual solved hub without a cycle.
     Stage(7, "geography", "roads/geography.py emit", _geography,
-          requires=("field", "field_source", "placements"),
+          requires=("field", "field_source", "placements", "locations"),
           reads=lambda s: [worldseed.installations_read(s.world)],
           command=lambda s: [sys.executable, str(HERE / "roads" / "geography.py"),
                              "emit", "--field", str(s.work / f"{s.seed}_1m.bin"),
@@ -888,7 +893,7 @@ STAGES: tuple[Stage, ...] = (
           requires=("field", "locations", "placements", "geography"),
           command=lambda s: [sys.executable, str(HERE / "settlements" / "plan.py"),
                              "--patches", str(s.work / f"{s.seed}_1m.bin"),
-                             "--locations", str(s.work / "loc" / f"{s.seed_hash}.json"),
+                             "--locations", str(s.locations_path),
                              "--out", str(s.work / "sites")],
           post=_adopt_solve,
           reads=lambda s: [worldseed.installations_read(s.world)],
@@ -907,7 +912,7 @@ STAGES: tuple[Stage, ...] = (
           command=lambda s: [sys.executable, str(HERE / "roads" / "north.py"),
                              "network", "--field", str(s.work / f"{s.seed}_1m.bin"),
                              "--grid", str(s.work / f"grid-{s.seed_hash}" / "00000.biome"),
-                             "--locations", str(s.work / "loc" / f"{s.seed_hash}.json"),
+                             "--locations", str(s.locations_path),
                              "--provisional",
                              "--out", str(s.work / "route-provisional"),
                              "--preset", os.environ.get("VH_NORTH_PRESET", "pre-kall"),
@@ -987,7 +992,7 @@ STAGES: tuple[Stage, ...] = (
           command=lambda s: [sys.executable, str(HERE / "roads" / "north.py"),
                              "network", "--field", str(s.work / f"{s.seed}_1m.bin"),
                              "--grid", str(s.work / f"grid-{s.seed_hash}" / "00000.biome"),
-                             "--locations", str(s.work / "loc" / f"{s.seed_hash}.json"),
+                             "--locations", str(s.locations_path),
                              "--itinerary", str(s.work / "route-provisional"
                                                  / worldseed.north_path(s.seed).name),
                              "--census", str(HERE / "roads" / "census" / f"{s.world}-census.json"),
