@@ -238,6 +238,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   if its emitted ground exceeds the road class's grade limit.
 - Road water remedies must also meet the authored grade. A drier but steeper
   retry can no longer replace a grade-eligible profile.
+- North frontier selection refuses roads above their grade limit after
+  the joint solve, even when the writer's water check passes.
 - Settlement planning reads native terrain through the shared array decoder,
   so large scans no longer expand every height and biome into Python objects.
 - Restore the scalar Heightmap and empty-bank regression cases used by

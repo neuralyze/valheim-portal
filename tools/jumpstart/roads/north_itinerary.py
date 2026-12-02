@@ -582,6 +582,11 @@ def _joint_routed_profiles(base, segments, joints, fields, net, plan_state,
             sg.pop("connection_collar", None)
         if water["final_verdict"] == "REFUSED":
             record(sid, "writer", public)
+        if sid not in base_ids:
+            grade = net.road_requirements.measure_ground_grade(sg)
+            reason = net.road_requirements.ground_grade_refusal(grade, sg["cls"])
+            if reason is not None:
+                record(sid, "authored_grade", reason)
     base["segments"] = [s for s in base["segments"]
                         if s["id"] not in rejected_ids]
     base["north_junction_datum"] = {
@@ -1729,6 +1734,38 @@ def _joint_phase_regression(kind, provisional):
         net._PLAN_PATCHES, net._PLAN_KEEPOUTS, net._PLAN_PAD_KEEPOUTS = saved
 
 
+def _north_final_grade_regression(provisional):
+    """A dry north road earns frontier eligibility only at its authored grade."""
+    from unittest.mock import patch
+    import network as net
+
+    for grade in (.08, .12):
+        size = 129
+        field = net.fieldmod.Field(
+            "north-grade", 0., 0., size / 2, 1., size,
+            np.empty((size, size), np.float32), np.ones((size, size), np.uint8))
+        field.h[:] = 40. + grade * (field.x0 + np.arange(size))
+        x = np.arange(33, dtype=float)
+        road, joint = net._jd_fixture(
+            "numeric-north", [(v, 0.) for v in x], 40. + grade * x, rung=grade)
+        road.update(patch=field.id, **{"from": "root", "to": "frontier"})
+        state = {"pads": [], "pads_missing": [], "joints": {}, "water_cache": {}}
+        with patch.multiple(net, _PLAN_PATCHES=None, _PLAN_PAD_KEEPOUTS=None,
+                            _PLAN_KEEPOUTS=lambda _zones: []):
+            kept, refused, debt = _joint_routed_profiles(
+                {"segments": []}, [road], {road["id"]: joint},
+                {field.id: field}, net, state, provisional=provisional)
+        if debt or road["writer_water"]["final_verdict"] != "CLEAR":
+            return False
+        if grade == .08:
+            if not kept or refused:
+                return False
+        elif kept or [(r["id"], r["kind"], r["error"]) for r in refused] != [
+                (road["id"], "authored_grade", "emitted ground grade 12% > 8%")]:
+            return False
+    return True
+
+
 def _source_connection_regression(kind):
     """Real numeric routing and deck assembly, judged by the source gate itself."""
     import network as net
@@ -1922,6 +1959,9 @@ def selftest():
             case(f"{kind} keeps measured refusal with provisional={provisional}",
                  lambda kind=kind, provisional=provisional:
                  _joint_phase_regression(kind, provisional))
+    for provisional in (True, False):
+        case(f"dry north frontier grade remains binding with provisional={provisional}",
+             lambda provisional=provisional: _north_final_grade_regression(provisional))
     case("pre-kall uses actual preset Fader key and excludes Deep North",
          lambda: "defeated_fader" in phase_policy("pre-kall")["global_keys"]
          and "deepnorth" not in phase_policy("pre-kall")["allowed_biomes"])
