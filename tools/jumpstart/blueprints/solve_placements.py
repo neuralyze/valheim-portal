@@ -1051,7 +1051,7 @@ def written_pad(p: dict, d: dict,
     return {**out, "x": x, "z": z}
 
 
-def fixture_ring_of(world_name: str, job: dict, d: dict) -> dict:
+def fixture_ring_of(world_dir: Path, job: dict, d: dict) -> dict:
     """`stock.fixture_ring` for placement `job["p"]`, solved at candidate
     `d` (the ring is offsets from the centre, so one candidate serves every
     one).  `{"unread": why}` where it cannot be solved: the pad is then the
@@ -1068,7 +1068,7 @@ def fixture_ring_of(world_name: str, job: dict, d: dict) -> dict:
         import stock  # noqa: PLC0415  terraform/stock.py
         place = dict(p, solved={"x": round(d["x"], 1), "z": round(d["z"], 1),
                                 "y": 0.0, "flatten_cost": {"target_y": 0.0}})
-        return stock.fixture_ring(world_name, job["preset"], place)
+        return stock.fixture_ring(world_dir, job["preset"], place)
     except (SystemExit, Exception) as e:                   # noqa: BLE001
         return {"unread": f"{type(e).__name__}: {e}"}
 
@@ -1762,7 +1762,7 @@ def main(argv: list[str] | None = None) -> int:
         file=sys.stderr,
     )
 
-    world = Path(args.world)
+    world = Path(args.world).absolute()
     if args.verify:
         bad = verify(world, g, anchors, avoid_xz)
         print(f"\n{bad} constraint violation(s)", file=sys.stderr)
@@ -2001,7 +2001,7 @@ def main(argv: list[str] | None = None) -> int:
             def ring_at(d):
                 y = d["_yaw"]["yaw"]
                 if y not in rings:
-                    rings[y] = fixture_ring_of(world.name,
+                    rings[y] = fixture_ring_of(world,
                                                dict(job, p=at_yaw(p, y)), d)
                 return rings[y]
 

@@ -155,15 +155,17 @@ def load_preset(preset: str) -> dict:
     return yaml.safe_load((JUMPSTART / "presets" / f"{preset}.yaml").read_text())
 
 
-def load_manifest(world: str, preset: str) -> dict:
-    path = JUMPSTART / "worlds" / world / preset / "settings" / "chest-manifest.yaml"
+def load_manifest(world: str | Path, preset: str) -> dict:
+    root = world if isinstance(world, Path) else JUMPSTART / "worlds" / world
+    path = root / preset / "settings" / "chest-manifest.yaml"
     return yaml.safe_load(path.read_text())
 
 
-def load_placement(world: str, preset: str, pid: str) -> dict:
+def load_placement(world: str | Path, preset: str, pid: str) -> dict:
     # Through THE placements reader, so the records' own `world:`/`seed:`
     # header is read.  This stage SPAWNS fixtures at these coordinates.
-    doc = flatten.load_placements(world, preset)
+    doc = (flatten.load_placements_file(world / preset / "placements.yaml", world.name)
+           if isinstance(world, Path) else flatten.load_placements(world, preset))
     for p in doc["placements"]:
         if p["id"] == pid:
             return p
@@ -1273,7 +1275,7 @@ def standing_body_plans(records: list[dict], site_id: str,
 PAIR_MODE = "both_or_neither"
 
 
-def site_inputs(world: str, preset_name: str, pid: str, *, chests: int = 0,
+def site_inputs(world: str | Path, preset_name: str, pid: str, *, chests: int = 0,
                 scope: str | None = None, place: dict | None = None) -> dict:
     """Everything `solve_placement` is handed for one placement, derived ONE
     way: the hub is solved by every run that needs an arch in it, so its
@@ -1499,7 +1501,7 @@ def declared_settlement_tags() -> list[str]:
     return got["TOWNS"] + got["OUTLIERS"]
 
 
-def fixture_ring(world: str, preset_name: str, place: dict,
+def fixture_ring(world: str | Path, preset_name: str, place: dict,
                  settlement_tags: list[str] | None = None) -> dict:
     """`{"x": [lo, hi], "z": [lo, hi], "fixtures": n, "by_role": {...}}`:
     the extents of every fixture footprint site `place` will seat, as

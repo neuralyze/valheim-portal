@@ -171,6 +171,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Transitions preserve existing terrain ownership and recheck nearby road arrivals.
 - Starter-kit storage uses measured prefab stack sizes before a new world's
   server profile exists. Its configured stack sizes still take precedence.
+- Placement solving reads fixture manifests from the selected world directory,
+  including private fresh-seed runs outside the checkout.
 - Crossing search reuses verified Heightmap tiles from immutable measurements.
   Partial tiles still report the same missing or disagreeing samples.
 - Long switchback routes keep their corners without exhausting the Python
