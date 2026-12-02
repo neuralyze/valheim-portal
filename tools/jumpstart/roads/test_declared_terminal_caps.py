@@ -49,6 +49,27 @@ class DeclaredTerminalCapsTests(unittest.TestCase):
         self.assertEqual(owners['a']['opposite_node'], 'bank-b')
         np.testing.assert_array_equal(points, original)
 
+    def test_skewed_bank_road_keeps_ground_under_declared_deck_unchanged(self):
+        import ribbon
+
+        nodes, crossing, edge, _, _, _, bank = self.fixture()
+        points = np.array([[0., 0.], [-1.6, 1.2], [-4.8, 3.6], [-9.6, 7.2]])
+        heights = [40.] * len(points)
+        bridge = [False] * len(points)
+        with patch.object(N.specmod, 'NODES', nodes), patch.object(N.specmod, 'DECLARED_CROSSINGS', [crossing]):
+            caps, owners = N._declared_terminal_caps(edge, points, heights, bridge, [bank])
+        segment = dict(edge, nodes=points.tolist(), profile_y=heights,
+                       is_bridge=bridge, terminal_caps=caps, terminal_owners=owners)
+        zones = ribbon.segment_zones(points, bridge, edge['width_m'])
+        patches = {f'z_{x}_{z}': ribbon._flat_patch(x, z, lambda *_: 42.)
+                   for x, z in zones}
+        compilers, stats = ribbon.stamp(segment, patches, zones, ribbon.PadKeepOut([], []))
+        writes = {(x, z) for x, z, delta in ribbon.encoded_height_vertices(compilers) if delta}
+        self.assertIn((-4, 3), writes)
+        self.assertFalse({(x, z) for x, z in writes if 0 < x < 20 and abs(z) <= 4})
+        self.assertTrue(any(0 < x < 20 and abs(z) <= 4
+                            for x, z, _, _ in stats['road_clip_at']))
+
     def test_reversed_road_closes_only_the_served_bank_end(self):
         nodes, crossing, edge, points, heights, bridge, bank = self.fixture()
         edge.update(a='inland', b='bank-a')

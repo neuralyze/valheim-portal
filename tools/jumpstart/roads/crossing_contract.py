@@ -13,6 +13,21 @@ SIMPLIFY_TOL_M = 1.0
 TANGENT_MIN_NORM_M = 1e-9
 
 
+def deck_ground_mask(bank, opposite):
+    """Ground inside the trunk deck strip, excluding both bank join planes."""
+    (ax, az), (bx, bz) = sorted((tuple(map(float, bank)), tuple(map(float, opposite))))
+    dx, dz = bx-ax, bz-az
+    span = math.hypot(dx, dz)
+    ux, uz = dx/span, dz/span
+    half = routemod.footprint_half_m(WIDTH_M["trunk"])
+
+    def inside(x, z):
+        x, z = x-ax, z-az
+        return 0.0 < x*ux+z*uz < span and abs(z*ux-x*uz) <= half
+
+    return inside
+
+
 def require_declared_bank(crossing: dict | None, nodes: dict, node_id: str) -> tuple[dict, dict, dict]:
     """Return the declared bank, opposite bank and evidence after remeasurement."""
     node = nodes[node_id]

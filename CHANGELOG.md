@@ -154,6 +154,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when an angled road approach or its grading extends into the span.
 - Crossing planning tries a deck-aligned landing toward a nearby reachable
   handoff before falling back to the full ordinary route search.
+- Roads ending at a declared bridge bank use the same deck-bed protection
+  as the crossing preview, including where an angled approach overlaps it.
 - Crossing search reuses verified Heightmap tiles from immutable measurements.
   Partial tiles still report the same missing or disagreeing samples.
 - Long switchback routes keep their corners without exhausting the Python

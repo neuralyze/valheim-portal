@@ -79,6 +79,7 @@ import poi as poimod  # noqa: E402
 import precensus as censusmod  # noqa: E402
 import reemit as reemitmod  # noqa: E402
 import route as routemod  # noqa: E402
+from crossing_contract import deck_ground_mask  # noqa: E402
 import profile_refit as profilerefit  # noqa: E402
 import tcdata  # noqa: E402
 import worldseed  # noqa: E402
@@ -3827,6 +3828,10 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
     br = np.array(seg["is_bridge"], dtype=bool)
     half = seg["width_m"] / 2.0
     edge = half + SHOULDER_M
+    owners = seg.get("terminal_owners")
+    deck_masks = tuple(deck_ground_mask(owner["bank_xz"], owner["opposite_xz"])
+                       for owner in owners.values() if owner.get("crossing_id")
+                       ) if isinstance(owners, dict) else ()
     road_colour = tcdata.PAINTS[PAINT_ROAD]
     shoulder_colour = tcdata.PAINTS[PAINT_SHOULDER]
 
@@ -4066,6 +4071,9 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
                 math.hypot(wx - px, wz - pz) <= pr
                 for px, pz, pr in (protected_discs or ())):
             return "underwater"
+        for under_deck in deck_masks:
+            if under_deck(wx, wz):
+                return "foreign"
         if foreign_at is not None and foreign_at(wx, wz) is not None:
             return "foreign"
         if is_road:
