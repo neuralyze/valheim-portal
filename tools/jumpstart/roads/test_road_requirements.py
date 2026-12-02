@@ -276,6 +276,23 @@ class RoadRequirementTests(unittest.TestCase):
                 if verdict == 'REFUSED':
                     self.assertIn('25% > 12%', probe['why'])
 
+    def test_final_water_clear_roads_request_only_grade_eligible_survey_cells(self):
+        from roads import network as net
+
+        census = net._cb_census({(3, 3)})
+        refused = road('overgrade', 'west-bank', 'west', profile_y=[32., 34.4],
+                       writer_water={'final_verdict': 'CLEAR'})
+        eligible = road('eligible', 'west', 'town', profile_y=[32., 33.6],
+                        nodes=[[128., 0.], [148., 0.]],
+                        writer_water={'final_verdict': 'CLEAR'})
+        expected = net.band_deficit(eligible['nodes'], census)
+        self.assertTrue(expected)
+        self.assertTrue(set(net.band_deficit(refused['nodes'], census)) - set(expected))
+        demand = net.census_wanted([refused, eligible], [], census)
+        self.assertEqual([(leg['id'], leg['kind']) for leg in demand['legs']],
+                         [('eligible', 'written')])
+        self.assertEqual(demand['cells'], [list(c) for c in sorted(expected)])
+
     def test_native_requirement_gate_delegates_to_all_plan_discriminators(self):
         from roads import network
         physical = [dict(seg, crossings=[], writer_water={'verdict': 'CLEAR'})

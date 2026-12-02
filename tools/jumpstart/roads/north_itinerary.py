@@ -920,12 +920,15 @@ No ferry is inserted into the walking component graph as a pretend bridge.
             wanted["legs"].append({"id": line["id"], "patch": line["patch"], "cells": cells})
             wanted["cells"].extend(cells)
         old = base.get("census_wanted") or {}
+        grade_refusals = {**(old.get("grade_refusals") or {}), **wanted["grade_refusals"]}
         base["census_wanted"] = {**old, "legs": (old.get("legs") or []) + wanted["legs"],
             "cells": sorted({tuple(c) for c in (old.get("cells") or []) + wanted["cells"]}),
+            "grade_refusals": grade_refusals,
             "servable_unrouted": (old.get("servable_unrouted") or []) + wanted.get("servable_unrouted", [])}
-        # Unread ground keeps the entire itinerary unbuildable until the
-        # existing census fixed point measures it; no partial ferry build.
-        doc["provisional"] = bool(base["census_wanted"]["cells"] or refused)
+        # Unread ground or a refused northern grade keeps this itinerary
+        # unbuildable; no partial ferry build.
+        doc["provisional"] = bool(
+            base["census_wanted"]["cells"] or wanted["grade_refusals"] or refused)
     doc["route_refusals"] = refused
     doc["routed_road_ids"] = [s["id"] for s in segments]
     doc["frontier"]["road_endpoint_xz"] = list(doc["terminals"][doc["final_departure"]]["xz"])
