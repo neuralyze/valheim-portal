@@ -2427,10 +2427,10 @@ def _refine(scope: Scope, st: Stage, stages: tuple[Stage, ...], root: Path,
                or not early.writes_world)
         if not may:
             redo = _redo_command(scope, early.ordinal, st.ordinal)
-            log.append({"stage": st.ordinal, "name": st.name, "rc": 0,
-                        "fixed_point": f"{st.name} wants {n} unit(s) of "
-                                       f"{name} and this run may not re-run "
-                                       f"it (it WRITES THE LIVE WORLD)",
+            log.append({"stage": st.ordinal, "name": st.name, "rc": 9,
+                        "refused": f"{st.name} wants {n} unit(s) of {name} "
+                                   "and this run may not re-run it "
+                                   "(it WRITES THE LIVE WORLD)",
                         "redo": redo})
             journal.write_text(json.dumps(log, indent=1))
             sys.stderr.write(
@@ -2438,7 +2438,7 @@ def _refine(scope: Scope, st: Stage, stages: tuple[Stage, ...], root: Path,
                 f"read, and {name!r} writes the live world, so this run does "
                 f"not re-run it. The plan stands with those legs refused and "
                 f"the cells named. To read them and re-route:\n  {redo}\n")
-            return 0
+            return 9
         why = (f"fixed point round {rnd}/{CENSUS_ROUNDS_MAX}: {st.name!r} "
                f"wants {n} unit(s) {name!r} has not read "
                f"(CENSUS_LOOP_DEPENDS_ON)")
@@ -2454,15 +2454,16 @@ def _refine(scope: Scope, st: Stage, stages: tuple[Stage, ...], root: Path,
         if rc != 0:
             return rc
     if n:
-        log.append({"stage": st.ordinal, "name": st.name, "rc": 0,
-                    "fixed_point": f"NOT CONVERGED after {CENSUS_ROUNDS_MAX} "
-                                   f"round(s): {st.name} still wants {n} "
-                                   f"unit(s) of {name}; its artefact names "
-                                   f"them, per leg"})
+        log.append({"stage": st.ordinal, "name": st.name, "rc": 9,
+                    "refused": f"NOT CONVERGED after {CENSUS_ROUNDS_MAX} "
+                               f"round(s): {st.name} still wants {n} "
+                               f"unit(s) of {name}; its artefact names "
+                               "them, per leg"})
         journal.write_text(json.dumps(log, indent=1))
         sys.stderr.write(f"\n{st.name!r} still wants {n} unit(s) of {name!r} "
                          f"after {CENSUS_ROUNDS_MAX} round(s) "
                          f"(CENSUS_ROUNDS_MAX); the plan names them.\n")
+        return 9
     return 0
 
 
@@ -3272,6 +3273,25 @@ def _resumed_route_keeps_its_refusal() -> bool:
                 and _ran(scope, 1) == _ran(scope, 2) == 1)
 
 
+def _unread_ground_blocks_construction() -> bool:
+    import tempfile                                         # noqa: PLC0415
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        cells = " ".join(f"c{i}" for i in range(CENSUS_ROUNDS_MAX + 1))
+        scope, route = _loop_fx(tmp, f"a b {cells}", one_per_round=True)
+        _, rows = _fx(tmp, 3, world=(1, 3), requires={2: (1,), 3: (2,)})
+        stages = (*route, rows[2])
+        if (_fx_run(scope, stages) != 9
+                or (scope.work / "out3").exists()
+                or route[1].refines[1](scope) != 1):
+            return False
+        # Once the world-writing survey is current, a normal resume has
+        # no authority to read even the single remaining cell.
+        return (_fx_run(scope, stages) == 9
+                and not (scope.work / "out3").exists()
+                and _ran(scope, 1) == CENSUS_ROUNDS_MAX + 1)
+
+
 def _wanted_ground_read_and_rerouted() -> bool:
     """THE KNOWN-BAD STATE: a route that wants a cell its census never read.
     The census's own producer must read exactly it and the route must run
@@ -3624,6 +3644,12 @@ def selftest() -> int:
                                "or run the world-writing successor"),
                neuter=_neuter("census loop counts cells only"),
                neuters="census loop counts cells only"),
+        R.Case("unread_ground_blocks_construction", True,
+               lambda: finding(not _unread_ground_blocks_construction(),
+                               "the survey cap and the write guard leave "
+                               "the plan for review, not construction"),
+               neuter=_neuter("census loop off"),
+               neuters="census loop off"),
     ]
     section = R.Section(
         name="pipeline", measures="the ORDER of the build stages and the scope "
