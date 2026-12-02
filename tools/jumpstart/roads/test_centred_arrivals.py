@@ -35,6 +35,27 @@ class CentredArrivalTests(unittest.TestCase):
         self.assertIn((0, 1), walks[0]['vertices'])
         self.assertTrue(all(x == 0 for x, _ in walks[0]['vertices']))
 
+    def test_later_compiler_detects_step_on_legacy_terminal_bearing(self):
+        legacy = dict(seq=1, actor='factory', op='terrain_write', params=dict(
+            name='road_prior', role='road_segment', profile=dict(nodes=[
+                [-30., 0., 40.], [-26., -8., 40.], [-8., -10., 40.],
+                [0., -10., 40.], [0., 0., 40.]])))
+        prior = R.built_arrival_segments([legacy], 'road_successor')
+        later = self.segment([[-8., 1.], [8., 1.]])
+        comp = R.tcdata.Compiler(0, 0)
+        gx, gz = R.tcdata.vertex_mask_index(*comp.centre, 0, 1)
+        index = gz * R.tcdata.PITCH + gx
+        comp.modified_height[index] = True
+        comp.level_delta[index] = 1.25
+        comps = {(0, 0): comp}
+        verdict = R.prior_arrival_judgement(
+            later, prior, self.pads, comps, lambda _x, _z: 40.,
+            lambda x, z: 40. + R.delta_at(comps, int(x), int(z)), 'factory')
+        self.assertTrue(any(f['check']=='terminus_step' and
+                            f['prior_segment']=='road_prior' and f['measured']==1.25
+                            for f in verdict['failures']), verdict)
+        self.assertEqual(verdict['claims'], [])
+
     def test_actual_step_on_centred_arrival_is_not_silently_accepted(self):
         seg = self.segment([[-30., 0.], [0., 0.]])
         flat = self.pads.arrivals(seg, lambda _x, _z: 40.)

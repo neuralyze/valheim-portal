@@ -9177,8 +9177,8 @@ def built_arrival_segments(records: list[dict], current_name: str) -> list[dict]
     """Latest non-retired built road geometry, never an unbuilt road plan.
 
     Validated lossless emissions use the shared road-model reader. Legacy
-    terrain-only profile.nodes supplies endpoint evidence only: it neither
-    reconstructs skipped bridge spans nor grants reconciliation authority.
+    terrain-only profile.nodes supplies endpoint and terminal-bearing evidence
+    only: it neither reconstructs skipped spans nor grants reconciliation authority.
     """
     ledger_path = str(JUMPSTART / "ledger")
     if ledger_path not in sys.path:
@@ -9200,10 +9200,9 @@ def built_arrival_segments(records: list[dict], current_name: str) -> list[dict]
             # Acceptance's legacy endpoints remain observable, but a filtered
             # population is not a lossless moving-ground contract.
             nodes = p["profile"]["nodes"]
+            ends = nodes if len(nodes) <= 4 else (nodes[0], nodes[1], nodes[-2], nodes[-1])
             latest[name] = {
-                "id": name, "nodes": ([[float(n[0]), float(n[1])]
-                                       for n in (nodes[0], nodes[-1])]
-                                      if len(nodes) >= 2 else []),
+                "id": name, "nodes": [[float(n[0]), float(n[1])] for n in ends],
                 "actor": rec.get("actor"), "seq": rec.get("seq"),
                 "terminal_caps": copy.deepcopy(p["profile"].get("terminal_caps")),
                 "terminal_owners": copy.deepcopy(p["profile"].get("terminal_owners")),

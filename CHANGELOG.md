@@ -142,6 +142,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   landings. The required shore site remains unmet until geography is rebuilt.
 - Arrival checks keep measured ground steps and unread samples as separate
   refusals. Only a measured step onto the destination can guide a riser regrade.
+- Later road writes check the recorded terminal direction of older roads
+  that end at a pad centre, without using those records to authorize regrading.
 - Crossing planning skips the branch solver when the approach already
   cannot fit its authored ground grade.
 - A crossing with a provably wet approach at either bank is rejected before
