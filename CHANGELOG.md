@@ -224,6 +224,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   infeasible before the near approach search. Valid plans keep their pairing order.
 - Crossing approach search looks up the edge-cost cache page once per
   expanded cell. Paths, refusal decisions and tie order are unchanged.
+- Settlement re-solves read the survey's merged Census for their own world
+  and seed, so recorded blockers can rule out unsafe foundation sites.
 - Restore the scalar Heightmap and empty-bank regression cases used by
   the geography selftest command.
 - Geography selftest survivors use legal deck clearance and aligned landings.

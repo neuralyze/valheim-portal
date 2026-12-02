@@ -323,12 +323,9 @@ def clearing_refusals(loc: clearance.Locations, site: str, units: list[dict],
 #                            ONLY.  No object of the generated world has been
 #                            read by any tool at this stage.
 #   stage 10 (census)        `roads/precensus.py survey` GENERATES the zones
-#                            the provisional routes cross and reads them live:
-#                            `roads/census/<seed>-<segment>.json`, whose
-#                            `bodies` are the STRUCTURE bodies found (position,
-#                            declared radius, prefab histogram, `blocking`).
-#                            Corridor zones only, and bodies only -- a lone
-#                            prop is not a body.
+#                            the provisional routes cross and reads them live.
+#                            The merged `<world>-census.json` includes the
+#                            blocking structure bodies used by this solver.
 #   stage 12 step 5 (build)  the exact per-cylinder `objects_count id=*` after
 #                            `zones_generate` -- the only complete answer, and
 #                            the refusal of last resort.
@@ -360,24 +357,17 @@ class CensusEvidence:
         return cls([b for d in docs for b in d.get("bodies") or ()])
 
     @classmethod
-    def load(cls, seed: str, census_dir: Path | None = None
+    def load(cls, *, world: str, seed: str, census_dir: Path | None = None
              ) -> "CensusEvidence":
-        """Every `<seed>-*.json` under `roads/census/`; REFUSES when there is
-        none, because an empty evidence file read as 'nothing blocks' is the
-        defect this class exists to close."""
-        d = census_dir or (HERE.parent / "roads" / "census")
-        docs = []
-        for f in sorted(d.glob(f"{seed}-*.json")):
-            doc = json.loads(f.read_text())
-            if doc.get("seed") == seed:
-                docs.append(doc)
-        if not docs:
-            raise SystemExit(
-                f"REFUSING --census: no stage-10 census of seed {seed!r} under "
-                f"{d}. The census is written by `roads/precensus.py survey` "
-                f"(pipeline stage 10); until it exists the solver has no "
-                f"object evidence and a re-solve would be the first solve.")
-        return cls.from_docs(docs)
+        """Read the same world-scoped Census as the road planner."""
+        from roads import precensus
+
+        directory = census_dir if census_dir is not None else HERE.parent / "roads" / "census"
+        census = precensus.require(precensus.network_census_path(directory, world),
+                                   world=world, seed=seed)
+        if census.world != world or census.seed != seed:
+            raise SystemExit("REFUSED: settlement Census must identify the requested world and seed.")
+        return cls([body.to_json() for body in census.bodies if body.blocking])
 
     def blockers(self, x: float, z: float, radius_m: float) -> list[dict]:
         """The blocking bodies whose own disc meets the cylinder."""
@@ -3705,14 +3695,45 @@ def _case_census_NEUTER_no_evidence_the_first_solve_refuses_nothing(
         else ["no evidence still refused a pad"]
 
 
-def _case_census_an_empty_census_is_REFUSED_not_read_as_clear() -> list[str]:
-    import tempfile
-    with tempfile.TemporaryDirectory() as td:
+def _case_census_re_solve_uses_only_the_worlds_merged_evidence() -> list[str]:
+    from tempfile import TemporaryDirectory
+
+    from roads import precensus
+
+    world, seed = "SettlementCensusFixture", "SharedSeed"
+    with TemporaryDirectory() as td:
+        root = Path(td)
+        load = lambda: CensusEvidence.load(world=world, seed=seed, census_dir=root)
+        path = precensus.network_census_path(root, world)
+        body = precensus.Body.from_json(_CENSUS_DOC["bodies"][0])
+        census = precensus.Census(world, seed, "2026-01-01T00:00:00Z",
+                                  "fixture", 20.0, [precensus.cell_of(body.x, body.z)], [body])
+        # A different world can share this seed. Its file grants no evidence.
+        foreign = precensus.network_census_path(root, "OtherWorld")
+        census.save(foreign)
         try:
-            CensusEvidence.load("NoSuchSeed", Path(td))
-        except SystemExit as e:
-            return [] if "no stage-10 census" in str(e) else [str(e)]
-    return ["a missing census was read as 'nothing blocks'"]
+            load()
+        except SystemExit as exc:
+            if str(path) not in str(exc):
+                return [str(exc)]
+        else:
+            return ["a foreign file stood in for the missing world Census"]
+
+        census.save(path)
+        if not census_refusals(load(), _CENSUS_UNITS, lambda u: 14.0):
+            return ["the merged Census did not refuse a pad over its blocking body"]
+
+        for attr, wrong in (("world", "OtherWorld"), ("seed", "ForeignSeed")):
+            value = getattr(census, attr)
+            setattr(census, attr, wrong)
+            census.save(path)
+            setattr(census, attr, value)
+            try:
+                load()
+            except SystemExit:
+                continue
+            return [f"the correctly named Census accepted a foreign {attr}"]
+    return []
 
 
 CENSUS_CASES = (
@@ -3720,8 +3741,8 @@ CENSUS_CASES = (
      _case_census_a_pad_whose_cylinder_meets_a_blocking_body_is_not_legal),
     ("census_NEUTER_no_evidence_the_first_solve_refuses_nothing",
      _case_census_NEUTER_no_evidence_the_first_solve_refuses_nothing),
-    ("census_an_empty_census_is_REFUSED_not_read_as_clear",
-     _case_census_an_empty_census_is_REFUSED_not_read_as_clear),
+    ("census_re_solve_uses_only_the_worlds_merged_evidence",
+     _case_census_re_solve_uses_only_the_worlds_merged_evidence),
 )
 
 
@@ -3954,7 +3975,7 @@ def main() -> int:
     ap.add_argument("--no-interior", action="store_true")
     ap.add_argument("--census", action="store_true",
                     help="RE-SOLVE with the stage-10 census as evidence "
-                         "(roads/census/<seed>-*.json): a pad whose clearing "
+                         "(roads/census/<world>-census.json): a pad whose clearing "
                          "cylinder meets a blocking structure body is not "
                          "legal and the next legal candidate is taken. Refuses "
                          "when no census exists; the first solve omits it")
@@ -3984,6 +4005,8 @@ def main() -> int:
     a = ap.parse_args()
     a.locations = a.locations or clearance.location_dump()
     scope = scope_of(a.patches, a.locations)
+    evidence = (CensusEvidence.load(world=scope["world"], seed=scope["seed"])
+                if a.census else None)
     surface = SF.EngineSurface(
         scope["seed"], SF.SITE_BILL_SURFACE,
         cache_dir=(Path(a.engine_zones) if a.engine_zones
@@ -4002,9 +4025,7 @@ def main() -> int:
     plan = build(picker, run_interior=not a.no_interior,
                  expect_towns=parse_town_declaration(a.expect_towns),
                  expect_sites=parse_site_declaration(a.expect_sites),
-                 surface=surface,
-                 evidence=(CensusEvidence.load(scope["seed"])
-                           if a.census else None))
+                 surface=surface, evidence=evidence)
     write_solve(plan, Path(a.out))
     print(json.dumps(plan["totals"], indent=1))
     # THE STAGE'S REPORT NAMES EVERY REFUSED SITE, with its body and numbers;
