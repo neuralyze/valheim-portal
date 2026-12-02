@@ -228,6 +228,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and seed, so recorded blockers can rule out unsafe foundation sites.
 - The last allowed road survey round still refuses if a reachable road
   remains unrouted after all requested terrain has been read.
+- Resuming with an unchanged road plan preserves its unrouted-leg refusal
+  instead of starting construction.
 - Settlement planning reads native terrain through the shared array decoder,
   so large scans no longer expand every height and biome into Python objects.
 - Restore the scalar Heightmap and empty-bank regression cases used by

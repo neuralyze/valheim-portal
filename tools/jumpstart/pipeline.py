@@ -2238,6 +2238,12 @@ def _run(scope: Scope, through: int, stages: tuple[Stage, ...] = STAGES,
                         "wall_s": 0.0,
                         "skipped": "CURRENT: artefacts present and in scope, "
                                    "producer recorded and unchanged"})
+            # A current producer proves where the plan came from, not that
+            # the plan reached the survey/route fixed point.
+            if st.refines is not None:
+                rc = _refine(scope, st, stages, root, log, journal, ran, bound)
+                if rc != 0:
+                    return rc
             continue
         if named:
             why = "--force" if force else f"named by --from {bound}"
@@ -3252,6 +3258,19 @@ def _last_refinement_round_has_a_verdict() -> bool:
     return True
 
 
+def _resumed_route_keeps_its_refusal() -> bool:
+    import tempfile                                         # noqa: PLC0415
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        scope, route = _loop_fx(tmp, "a b", unserved="crossing-approach")
+        _, rows = _fx(tmp, 3, world=(1, 3), requires={2: (1,), 3: (2,)})
+        stages = (*route, rows[2])
+        if _fx_run(scope, stages, through=2) != 9:
+            return False
+        return (_fx_run(scope, stages) == 9
+                and not (scope.work / "out3").exists()
+                and _ran(scope, 1) == _ran(scope, 2) == 1)
+
 
 def _wanted_ground_read_and_rerouted() -> bool:
     """THE KNOWN-BAD STATE: a route that wants a cell its census never read.
@@ -3597,6 +3616,12 @@ def selftest() -> int:
                lambda: finding(not _last_refinement_round_has_a_verdict(),
                                "the last survey can converge only when it "
                                "leaves no servable leg unrouted"),
+               neuter=_neuter("census loop counts cells only"),
+               neuters="census loop counts cells only"),
+        R.Case("resuming_a_current_route_keeps_its_refusal", True,
+               lambda: finding(not _resumed_route_keeps_its_refusal(),
+                               "reusing a route must not skip its refusal "
+                               "or run the world-writing successor"),
                neuter=_neuter("census loop counts cells only"),
                neuters="census loop counts cells only"),
     ]
