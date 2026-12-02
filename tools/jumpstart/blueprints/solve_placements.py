@@ -950,27 +950,7 @@ def assert_grid_has_rivers(g, vh_src: str, seed: str, work: Path, sandbox: str |
 
 
 def build_patch_request(jobs: list[dict], path: Path) -> int:
-    """The 1 m windows to scan, sized by the module that consumes them.
-
-    TWO NUMBERS DESCRIBE ONE FOOTPRINT AND THIS FILE READ THE WRONG ONE. The
-    window was cut from `footprint_extent` -- the body's occupied RECTANGLE --
-    while `site_finder.refine` slides `footprint_m`, the PAD SQUARE, inside
-    whatever window it is handed (site_finder.py:1259) and raises `patch
-    smaller than the footprint` when the square does not fit.
-
-    MEASURED on Fresh42's coarse pool: 2 of 13 placements crashed the solve
-    outright -- `pre-queen/mistlands-blackforge-base` slid an 80 m square in a
-    50-sample window, `deepnorth-sandbox/complete-station-hub` a 56 m square in
-    56 -- and 10 of 13 had LESS slide room than `PATCH_PAD` = 16 m declares.
-    Seed-independent: a requirement carries no seed. Both crashing placements
-    hold a `solved` block at `flat_resolution_m: 1.0`, so both refined once and
-    the requirement widened afterwards with nothing re-running to notice.
-
-    So the rule is not restated here. `site_finder.patch_request` is the SAME
-    module's own window rule (`footprint_m * 0.5 + PATCH_PAD`), it was correct,
-    and it had zero callers while this file kept a second copy that was wrong.
-    Deleting the copy is the fix; a widened copy would only have agreed today.
-    """
+    """Scan the 1 m windows sized by the refinement that consumes them."""
     rows = [
         f"{k}\t{x:.1f}\t{z:.1f}\t{half:.1f}\t{step:.1f}"
         for job in jobs
@@ -989,11 +969,10 @@ def patches_match(jobs: list[dict], patches: dict) -> bool:
     reuses the right ids over the wrong coordinates.
     """
     for job in jobs:
-        for i, d in enumerate(job["pool"]):
-            pa = patches.get(f"{job['key']}#{i}")
-            if pa is None:
-                return False
-            if math.hypot(pa["cx"] - d["x"], pa["cz"] - d["z"]) > 1.0:
+        for key, x, z, half, step in SF.patch_request(job["pool"], job["req"], job["key"]):
+            pa = patches.get(key)
+            if (pa is None or math.hypot(pa["cx"] - x, pa["cz"] - z) > 1.0
+                    or abs(pa["half"] - round(half, 1)) > 1e-5 or pa["step"] != step):
                 return False
     return True
 
@@ -2532,6 +2511,24 @@ def _lp_solve(sites: list[tuple[str, float]]):
 
 
 
+def _case_fine_rectangular_grade() -> tuple[bool, bool, bool]:
+    """A long rectangle fits the shelf only with its short side uphill."""
+    level = np.broadcast_to(40.0 + np.arange(41)[:, None] * .15, (41, 41))
+    patch = dict(cx=0., cz=0., half=20.5, step=1., n=41, height=level,
+                 biome=np.full((41, 41), SF.BIOME_ID["meadows"], dtype=np.uint8))
+    grid = dict(n=41, step=1., extent=20.5, height=level)
+    coarse = dict(x=0., z=0., flat=1., location_dist=100.)
+    req = dict(biome="Meadows", footprint_m=24., footprint_xz_m=[21., 5.],
+               max_flat_m=.5, max_grade_pct=10.)
+
+    def qualifies(requirement):
+        fine = SF.refine(coarse, patch, requirement, None, None, grid)
+        return bool(not SF.violations(fine, requirement))
+
+    return (qualifies(req), qualifies(dict(req, _swap=True)),
+            qualifies(dict(req, footprint_xz_m=None)))
+
+
 def selftest() -> int:
     """The river probe seeds from a world hash of EITHER sign.
 
@@ -2548,6 +2545,9 @@ def selftest() -> int:
         fails += not ok
         print(f"  {'ok  ' if ok else 'FAIL'} {label}: {got}"
               + ("" if ok else f"  EXPECTED {expect}"))
+
+    want("fine grade honours the chosen rectangular orientation and square fallback",
+         _case_fine_rectangular_grade(), (True, False, False))
 
     # data_entry.stable_hash of each seed string; the grid header carries the
     # same signed int32 the game computed.
@@ -2579,48 +2579,14 @@ def selftest() -> int:
                  50000, RIVER_PROBES, replace=False)),
          True)
 
-    # The 1 m window must cover the square `refine` slides inside it. A patch
-    # is `2*half` metres at 1 m, so it carries `int(2*half)` samples and
-    # `site_finder.refine` needs `footprint_m < n`. `window_ok` asks the LIVE
-    # builder, through the same call `build_patch_request` makes, so a future
-    # re-divergence fails here instead of 127 seconds into a scan.
-    def window_ok(req):
-        (_k, _x, _z, half, _s), = SF.patch_request([{"x": 0.0, "z": 0.0}], req, "probe")
-        return int(2.0 * half) > int(round(float(SF.requirement_defaults(req)["footprint_m"])))
-
-    def shipped_window_ok(req):
-        p = SF.requirement_defaults(req)
-        half = max(SF.footprint_extent(p)) * 0.5 + SF.PATCH_PAD
-        return int(2.0 * half) > int(round(float(p["footprint_m"])))
-
-    # Verbatim from worlds/Ulfsland/*/placements.yaml, both with a `solved`
-    # block at flat_resolution_m 1.0 -- i.e. both refined once, before the
-    # requirement widened underneath them.
-    widened = [
-        ("pre-queen/mistlands-blackforge-base",
-         {"biome": "Mistlands", "max_flat_m": 3.5,
-          "footprint_m": 80, "footprint_xz_m": [17.5, 10.9]}),
-        ("deepnorth-sandbox/complete-station-hub",
-         {"biome": "DeepNorth", "max_flat_m": 3.0,
-          "footprint_m": 56, "footprint_xz_m": [20.06, 24.0]}),
-        # a portal: the rectangle is the SMALLER number here, which is the
-        # shape the shipped expression was written for and still handles.
-        ("pre-kall/deepnorth-landing-portal",
-         {"biome": "DeepNorth", "max_flat_m": 2.5,
-          "footprint_m": 32, "footprint_xz_m": [3.9, 6.5]}),
-    ]
-    print("case: the 1 m window must cover the square `refine` slides in it")
-    want("NEUTER: the shipped half, rectangle only (must go red)",
-         [k for k, r in widened if not shipped_window_ok(r)],
-         ["pre-queen/mistlands-blackforge-base",
-          "deepnorth-sandbox/complete-station-hub"])
-    print("   ^ 2 of Fresh42's 13 placements: an 80 m square slid inside a "
-          "50-sample window and a 56 m square inside 56. ValueError "
-          "'patch smaller than the footprint', site_finder.py:1264, after a "
-          "127 s scan -- the failure is seed-INDEPENDENT and only a re-solve "
-          "can reach it.")
-    want("site_finder.patch_request covers every one of them",
-         [k for k, r in widened if not window_ok(r)], [])
+    print("case: a cached scan must cover the declared footprint plus slide room")
+    wide = dict(biome="Meadows", max_flat_m=2.5, footprint_m=24,
+                footprint_xz_m=[50, 12])
+    job = dict(pool=[dict(x=0., z=0.)], req=wide, key="dock")
+    want("the old square scan cannot be reused for a wider rectangle",
+         patches_match([job], {"dock#0": dict(cx=0., cz=0., half=28., step=1.)}), False)
+    want("a scan extending 16 m past the longer side can be reused",
+         patches_match([job], {"dock#0": dict(cx=0., cz=0., half=41., step=1.)}), True)
     # ---- SEPARATION_SCOPE_DEPENDS_ON: which placements stand in one save --
     def neutered(name, value, fn):
         g_ = globals()

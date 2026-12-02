@@ -1548,8 +1548,8 @@ def rescore(d: dict, req: dict) -> None:
 
 def patch_request(cands: list[dict], req: dict, prefix: str) -> list[tuple[str, float, float, float, float]]:
     """Patch rows for run_patchscan.sh, one per candidate."""
-    fp = float(req.get("footprint_m", 56))
-    half = fp * 0.5 + PATCH_PAD
+    p = requirement_defaults(req)
+    half = max(p["footprint_m"], *footprint_extent(p)) * 0.5 + PATCH_PAD
     return [(f"{prefix}#{i}", d["x"], d["z"], half, 1.0) for i, d in enumerate(cands)]
 
 
@@ -1559,11 +1559,10 @@ def refine(
 ) -> dict:
     """Re-decide one candidate at 1 m, sliding the footprint to its best offset.
 
-    The patch is `footprint + 2*PATCH_PAD` metres square at 1 m. Every whole-metre
-    offset of the footprint inside it is scored, the flattest is taken, and the
-    distances that the move invalidates (anchor, clearance, water) are recomputed
-    exactly for the new centre. Returns the candidate with 1 m `flat`,
-    1 m `biome_purity`, a `moved_m` record and `refined: True`.
+    Every whole-metre offset of the declared footprint (including its chosen
+    orientation) inside the patch is scored, and distances invalidated by the
+    move are recomputed for the new centre. Returns the candidate with 1 m
+    `flat`, 1 m `biome_purity`, a `moved_m` record and `refined: True`.
     """
     from scipy import ndimage
 
@@ -1578,34 +1577,34 @@ def refine(
         )
 
     p = requirement_defaults(req)
-    fp = int(round(p["footprint_m"]))
+    step = patch["step"]
+    kz, kx = window_cells(p, step)
     h = patch["height"]
     bio = patch["biome"]
     n = patch["n"]
-    if fp >= n:
+    if max(kz, kx) > n:
         raise ValueError("patch smaller than the footprint")
     bid = BIOME_ID[p["biome"].lower()]
 
-    k = fp if fp % 2 == 1 else fp + 1
-    hmax = ndimage.maximum_filter(h, size=k, mode="constant", cval=np.float32(1e9))
-    hmin = ndimage.minimum_filter(h, size=k, mode="constant", cval=np.float32(-1e9))
-    pure = ndimage.uniform_filter((bio == bid).astype(np.float32), size=k, mode="constant", cval=0.0)
-    pad = k // 2
-    sl = slice(pad, n - pad)
-    spread = (hmax - hmin)[sl, sl]
-    pur = pure[sl, sl]
-    top = hmax[sl, sl]
+    size = kz, kx
+    hmax = ndimage.maximum_filter(h, size=size, mode="constant", cval=np.float32(1e9))
+    hmin = ndimage.minimum_filter(h, size=size, mode="constant", cval=np.float32(-1e9))
+    pure = ndimage.uniform_filter((bio == bid).astype(np.float32), size=size, mode="constant", cval=0.0)
+    pz, px = kz // 2, kx // 2
+    interior = np.s_[pz:n - pz, px:n - px]
+    bottom, top = hmin[interior], hmax[interior]
+    spread = top - bottom
+    pur = pure[interior]
 
     # world coords of each retained sample centre
-    base = patch["cx"] - patch["half"] + patch["step"] * 0.5
-    basez = patch["cz"] - patch["half"] + patch["step"] * 0.5
-    ii = np.arange(pad, n - pad)
-    xs = base + ii * patch["step"]
-    zs = basez + ii * patch["step"]
+    base = patch["cx"] - patch["half"] + step * 0.5
+    basez = patch["cz"] - patch["half"] + step * 0.5
+    xs = base + np.arange(px, n - px) * step
+    zs = basez + np.arange(pz, n - pz) * step
     zz, xx = np.meshgrid(zs, xs, indexing="ij")
 
     okm = pur >= p["min_biome_purity"]
-    okm &= (hmin[sl, sl]) > WATER_LEVEL + p["min_height_m"]
+    okm &= bottom > WATER_LEVEL + p["min_height_m"]
     if anchor_xz is not None:
         ad = np.hypot(xx - anchor_xz[0], zz - anchor_xz[1])
         okm &= ad <= p["within_m"]
@@ -1633,7 +1632,7 @@ def refine(
     if p["coastal"]:
         okm &= wd <= p["coastal_within_m"]
     if math.isfinite(p["max_height_m"]):
-        okm &= (hmin[sl, sl] - WATER_LEVEL) <= p["max_height_m"]
+        okm &= bottom - WATER_LEVEL <= p["max_height_m"]
     if math.isfinite(p["max_grade_pct"]):
         okm &= spread <= grade_cap(p)
     bd = np.zeros(xx.shape)
@@ -1655,7 +1654,7 @@ def refine(
         "anchor": ad,
         "water": wd,
         "locdist": ldm,
-        "freeboard": hmin[sl, sl] - WATER_LEVEL,
+        "freeboard": bottom - WATER_LEVEL,
         "biome_dist": bd,
     }
     # Minimise the HARD miss first, then the terrain-work bill. Both are in
@@ -1687,8 +1686,8 @@ def refine(
     # verdict is judged on -- but it is hostage to one boulder in one corner.
     # Report the p5..p95 spread alongside it so an operator can tell "4 m of
     # hoe work everywhere" from "flat except for one lump".
-    ri, cj = int(ci[0]) + pad, int(ci[1]) + pad
-    win = h[ri - pad : ri + pad + 1, cj - pad : cj + pad + 1]
+    ri, cj = int(ci[0]) + pz, int(ci[1]) + px
+    win = h[ri - pz : ri + pz + 1, cj - px : cj + px + 1]
     lo, hi = np.percentile(win, (5.0, 95.0))
     cost = flatten_cost(win)
     nx, nz = float(xx[ci]), float(zz[ci])
@@ -1700,7 +1699,7 @@ def refine(
             "z": nz,
             "y": float(top[ci]),
             "flat": float(spread[ci]),
-            "freeboard_m": float(hmin[sl, sl][ci]) - WATER_LEVEL,
+            "freeboard_m": float(bottom[ci] - WATER_LEVEL),
             "flatten_cost": dict(cost, resolution_m=1.0, estimated=False),
             "near_biome_dist_m": float(bd[ci]),
             "y_centre_m": float(h[ri, cj]),

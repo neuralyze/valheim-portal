@@ -177,6 +177,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that worsened a berm, without forcing unrelated terrain back to old heights.
 - North road and ferry previews use the same surveyed ground-freezing objects
   as the road writer instead of grading under standing objects.
+- Fine placement checks use the declared rectangle and orientation for slope,
+  biome and freeboard instead of measuring an unrelated square.
 - Crossing search reuses verified Heightmap tiles from immutable measurements.
   Partial tiles still report the same missing or disagreeing samples.
 - Long switchback routes keep their corners without exhausting the Python
