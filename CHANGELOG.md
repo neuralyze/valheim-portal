@@ -188,6 +188,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   preserve exact distances for every new clearance refusal.
 - Shore validation reuses the same exact terrain lattice within each contact
   instead of measuring identical road geometry repeatedly.
+- Shore search checkpoints record the first search root before a long
+  native approach check can leave the monitor showing only preparation.
 - Named crossing approaches only request new road surveys if their emitted
   profile already meets the authored ground grade.
 - Long switchback routes keep their corners without exhausting the Python

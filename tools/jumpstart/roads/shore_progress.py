@@ -14,8 +14,8 @@ Integration (single writer only)::
     progress({"phase": "done", "elapsed_seconds": elapsed})
 
 Call the event callback at existing search work boundaries, not per terrain sample.
-The first event, requirement transitions, and phase done/failed/final events flush
-immediately; other events produce a throttled heartbeat, including unchanged work.
+The first event, requirement transitions, the first searchable root, and final
+phases flush immediately. Other events use a throttled heartbeat.
 Completed requirements always commit immediately. Progress telemetry alone is
 never resumed. An immutable writer may separately record consecutively exhausted
 roots, tied to its exact basis, accepted prefix, scope and ordered population.
@@ -297,6 +297,8 @@ class ShoreProgress:
             for key in ("root_index", "root_total", "length", "bearing", "phase"):
                 merged.pop(key, None)
         merged.update(event)
+        first_root = (self._event.get("root_index") is None
+                      and merged.get("root_index") is not None)
         counters = event.get("counters", self._counters)
         if (type(counters) is not dict or
                 any(type(key) is not str or type(value) not in (int, float)
@@ -314,7 +316,7 @@ class ShoreProgress:
             self._last_counter_advancement = self._last_advancement
         self._event, self._position, self._counters = merged, position, counters
         final = event.get("phase") in _FINAL_PHASES
-        if (self._last_flush is None or transition or final
+        if (self._last_flush is None or transition or first_root or final
                 or now - self._last_flush >= self.interval_seconds):
             status = "advanced" if self._advanced_since_flush else "unchanged"
             self._persist(self._completed, now)

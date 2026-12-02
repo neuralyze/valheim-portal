@@ -216,6 +216,21 @@ class ShoreProgressTests(unittest.TestCase):
         self.assertEqual(self.document()["completed"], [])
         self.assertEqual(self.progress().load_completed(), {})
 
+    def test_first_search_root_is_durable_before_a_long_native_contact(self):
+        progress = self.progress()
+        progress({"requirement_id": "ferry", "phase": "preparing"})
+        self.clock.now = 1.0
+        progress({"requirement_id": "ferry", "phase": "search", "root_index": 908,
+                  "length": 20, "bearing": None, "counters": {"aims": 72}})
+        saved = self.document()
+        self.assertEqual(saved["progress"]["event"]["root_index"], 908)
+        self.assertEqual(saved["progress"]["work_status"], "advanced")
+        self.assertEqual(saved["completed"], [])
+        self.clock.now = 1.1
+        progress({"requirement_id": "ferry", "phase": "search", "root_index": 908,
+                  "length": 20, "bearing": 175})
+        self.assertEqual(self.document(), saved)
+
     def test_requirement_transition_does_not_report_previous_search_coordinates(self):
         progress = self.progress()
         progress({"requirement_id": "pier", "root_index": 19, "root_total": 20,
