@@ -333,6 +333,36 @@ class PriorArrivalTests(unittest.TestCase):
         self.assertEqual([f["check"] for f in verdict["failures"]], ["terminus_berm"])
         self.assertEqual([c["taken_xz"] for c in verdict["claims"]], [[0, 0]])
 
+    def test_prior_step_repair_uses_only_vertices_needed_to_restore_the_walk(self):
+        for diagonal, changes, causal in (
+                (False, {(5, 0): -1., (6, 0): -.1, (8, 0): -.1}, [5, 0]),
+                (True, {(4, 4): -.6, (4, 5): .4, (5, 4): .4, (7, 7): -.1},
+                 [4, 4])):
+            with self.subTest(diagonal=diagonal):
+                z = 14. if diagonal else 0.
+                pads = R.pad_keepouts_from_chain([], [], planned=[
+                    dict(site_id="destination", name="destination",
+                         x=14., z=z, hw=4., hd=4., datum_y=40.)])
+                prior = dict(id="old", seq=1, actor="factory",
+                             reconcile_authority=True, width_m=2.,
+                             nodes=[[-40., -40. if diagonal else 0.], [0., 0.]])
+                road = dict(nodes=[[0., 1.], [10., 11. if diagonal else 1.]],
+                            profile_y=[40., 40.], is_bridge=[False, False])
+                comp = R.tcdata.Compiler(0, 0)
+                i = R.tcdata.PITCH // 2
+                for (x, z), delta in changes.items():
+                    comp.set_height(i + x, i + z, delta)
+                comps = {(0, 0): comp}
+
+                def after(x, z):
+                    return R.rim_height_after(x, z, 40., comps, lambda _x, _z: 0.)
+
+                verdict = R.prior_arrival_judgement(
+                    road, [prior], pads, comps, lambda _x, _z: 40., after, "factory")
+                self.assertEqual([f["check"] for f in verdict["failures"]],
+                                 ["terminus_step"])
+                self.assertEqual([c["taken_xz"] for c in verdict["claims"]], [causal])
+
 
 if __name__ == '__main__':
     unittest.main()

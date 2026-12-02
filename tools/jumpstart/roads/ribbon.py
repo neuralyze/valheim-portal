@@ -9241,6 +9241,49 @@ def arrival_walk_vertices(walk: dict) -> set:
     return need
 
 
+def _arrival_step_claim_points(finding, datum, prior_samples, changed,
+                               before, after) -> set:
+    """Return the smallest local restoration for each worsened edge or riser."""
+    from itertools import combinations
+    from accept.instruments import exceeds_step_limit
+    from accept.sections.settlements import arrival_lattice_step
+
+    affected = set()
+    for sample, measured in finding["individual"]:
+        previous = prior_samples.get(sample)
+        if previous is not None and measured <= previous:
+            continue
+        if len(sample) == 2:
+            old_y = before(*sample) if sample in changed else None
+            if old_y is not None:
+                cost = abs(datum - old_y)
+                if ((previous is not None and cost <= previous)
+                        or not exceeds_step_limit(cost, finding["limit"])):
+                    affected.add(sample)
+            continue
+        ax, az, bx, bz = sample
+        a, b = (ax, az), (bx, bz)
+        points = {a, b}
+        if ax != bx and az != bz:
+            points.update(((ax, bz), (bx, az)))
+        heights = {q: after(*q) for q in points}
+        old = {q: y for q in sorted(points & changed)
+               if (y := before(*q)) is not None}
+        for n in range(1, len(old) + 1):
+            for group in combinations(old, n):
+                trial = {**heights, **{q: old[q] for q in group}}
+                cost = arrival_lattice_step(a, b, trial)
+                if cost is not None and (
+                        (previous is not None and cost <= previous)
+                        or not exceeds_step_limit(cost, finding["limit"])):
+                    affected.update(group)
+                    break
+            else:
+                continue
+            break
+    return affected
+
+
 def prior_arrival_judgement(seg: dict | None, prior: list[dict],
                             pad_keepouts: "PadKeepOut", comps: dict,
                             height_now, height_after, actor: str) -> dict:
@@ -9332,6 +9375,10 @@ def prior_arrival_judgement(seg: dict | None, prior: list[dict],
                     if (old_end is not None and new_end is not None
                             and max(new_end, datum) < max(old_end, datum)):
                         affected.add(start)
+            elif finding["check"] == "terminus_step" and "individual" in finding:
+                affected = _arrival_step_claim_points(
+                    finding, walks[end]["datum"], prior_samples, changed[end],
+                    before, height_after)
             for x, z in sorted(affected):
                 was_y, now_y = before(x, z), height_after(x, z)
                 if was_y is None or now_y is None:

@@ -173,8 +173,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server profile exists. Its configured stack sizes still take precedence.
 - Placement solving reads fixture manifests from the selected world directory,
   including private fresh-seed runs outside the checkout.
-- Road regrading preserves earlier arrivals by correcting the changed ground
-  that worsened a berm, without forcing unrelated terrain back to old heights.
+- Road regrading preserves earlier arrivals by correcting only the changed
+  samples needed to restore a berm, lattice step, or destination riser.
 - North road and ferry previews use the same surveyed ground-freezing objects
   as the road writer instead of grading under standing objects.
 - Northern approaches, docks and ferries wait for their generated road ground.

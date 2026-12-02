@@ -1376,6 +1376,24 @@ def unstood_destination(t: dict, why: dict) -> Finding:
         where=(t["x"], t["z"]), measured=0.0, limit=1.0, numbers=nums)
 
 
+def arrival_lattice_step(a: tuple, b: tuple, heights: dict) -> float | None:
+    """Measure the worst edge of the easier 1 m mesh path from a to b."""
+    ya, yb = heights.get(a), heights.get(b)
+    if ya is None or yb is None:
+        return None
+    ax, az = a
+    bx, bz = b
+    if abs(ax - bx) < 1e-9 or abs(az - bz) < 1e-9:
+        return abs(ya - yb)
+    cost = None
+    for corner in ((bx, az), (ax, bz)):
+        yc = heights.get(corner)
+        if yc is not None:
+            legs = max(abs(ya - yc), abs(yb - yc))
+            cost = legs if cost is None else min(cost, legs)
+    return cost
+
+
 
 # ---------------------------------------------------------------------------
 # CHECK 1 - the road arrives on the datum of the thing it meets
@@ -1722,23 +1740,10 @@ def check_arrival(term: dict, profile: list[float | None], tol: float,
         worst_rise = None
         for i in range(len(verts) - 1):
             (ax, az), (bx, bz) = verts[i], verts[i + 1]
-            ya, yb = hbv.get((ax, az)), hbv.get((bx, bz))
-            if ya is None or yb is None:
+            cost = arrival_lattice_step((ax, az), (bx, bz), hbv)
+            if cost is None:
                 unresolved += 1
                 continue
-            if abs(ax - bx) < 1e-9 or abs(az - bz) < 1e-9:
-                routes = [[ya, yb]]
-            else:
-                routes = []
-                for cx, cz in ((bx, az), (ax, bz)):
-                    yc = hbv.get((cx, cz))
-                    if yc is not None:
-                        routes.append([ya, yc, yb])
-                if not routes:
-                    unresolved += 1
-                    continue
-            cost = min(max(abs(r[k + 1] - r[k]) for k in range(len(r) - 1))
-                       for r in routes)
             if exceeds(cost, step_limit):
                 if violations is not None:
                     violations.setdefault("terminus_step", {})[(ax, az, bx, bz)] = cost
