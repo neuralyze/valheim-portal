@@ -1018,6 +1018,15 @@ def footprint(hull: Hull, x: float, z: float, yaw_deg: float,
     return out
 
 
+def _sweep_frame(a, b, radius):
+    turn = (b[2]-a[2]+180.0) % 360.0-180.0
+    mid = ((a[0]+b[0])/2.0, (a[1]+b[1])/2.0, a[2]+turn/2.0)
+    angle = math.radians(mid[2])
+    motion = (math.hypot(b[0]-a[0], b[1]-a[1])/2.0
+              + 2.0*radius*math.sin(math.radians(abs(turn))/4.0))
+    return mid, math.sin(angle), math.cos(angle), motion
+
+
 def swept_hull_near_polygon(hull, start, end, poly):
     """Continuous convex-envelope sweep with a conservative Hausdorff bound.
 
@@ -1033,9 +1042,7 @@ def swept_hull_near_polygon(hull, start, end, poly):
     pending = [(start, end)]
     while pending:
         a, b = pending.pop()
-        turn = (b[2]-a[2]+180.0) % 360.0-180.0
-        mid = ((a[0]+b[0])/2.0, (a[1]+b[1])/2.0, a[2]+turn/2.0)
-        ux, uz = math.sin(math.radians(mid[2])), math.cos(math.radians(mid[2]))
+        mid, ux, uz, motion = _sweep_frame(a, b, hull.radius_m)
         local = [((x-mid[0])*uz-(z-mid[1])*ux,
                   (x-mid[0])*ux+(z-mid[1])*uz) for x, z in poly]
         axes = list(hull.separating_axes)
@@ -1045,9 +1052,7 @@ def swept_hull_near_polygon(hull, start, end, poly):
             if norm_sq:
                 projections = [x*nx+z*nz for x, z in hull.profile]
                 axes.append((nx, nz, min(projections), max(projections), norm_sq))
-        motion = (math.hypot(b[0]-a[0], b[1]-a[1])/2.0
-                  + 2.0*hull.radius_m*math.sin(math.radians(abs(turn))/4.0)
-                  + roundoff)
+        motion += roundoff
         overlap, clear = True, False
         for nx, nz, lo, hi, norm_sq in axes:
             projections = [x*nx+z*nz for x, z in local]
@@ -1068,21 +1073,40 @@ def swept_hull_near_polygon(hull, start, end, poly):
 
 def swept_footprint(hull, poses):
     """Every integer terrain vertex traversed, including between sampled poses."""
-    if not hull.separating_axes:
+    axes = hull.separating_axes
+    if not axes:
         raise ValueError(f"{hull.name}: no measured full-hull footprint")
     radius = hull.radius_m
     vertices = set()
     spans = [(poses[0], poses[0])] if poses else []
     spans.extend((a, b) for a, b in zip(poses, poses[1:]) if a != b)
     for a, b in spans:
+        # A lattice point has no polygon edge axes. Share the first SAT frame
+        # across this span, and subdivide ambiguous points with the same judge.
+        (mx, mz, _), ux, uz, travel = _sweep_frame(a, b, radius)
+        magnitude = max(1.0, radius, *(abs(v) for pose in (a, b) for v in pose))
         for x in range(math.floor(min(a[0], b[0])-radius),
                        math.ceil(max(a[0], b[0])+radius)+1):
             for z in range(math.floor(min(a[1], b[1])-radius),
                            math.ceil(max(a[1], b[1])+radius)+1):
                 point = (x, z)
-                if point not in vertices and swept_hull_near_polygon(
-                        hull, a, b, [point]):
-                    vertices.add(point)
+                if point in vertices:
+                    continue
+                dx, dz = x-mx, z-mz
+                local_x, local_z = dx*uz-dz*ux, dx*ux+dz*uz
+                motion = travel + 32.0*math.ulp(max(magnitude, abs(x), abs(z)))
+                motion_sq = motion*motion
+                overlap = True
+                for nx, nz, lo, hi, norm_sq in axes:
+                    projection = local_x*nx + local_z*nz
+                    gap = max(lo-projection, projection-hi)
+                    if gap > 0.0:
+                        overlap = False
+                        if gap*gap > motion_sq*norm_sq:
+                            break
+                else:
+                    if overlap or swept_hull_near_polygon(hull, a, b, [point]):
+                        vertices.add(point)
     return vertices
 
 
