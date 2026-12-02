@@ -122,6 +122,20 @@ class NamedRoadAcceptanceTests(unittest.TestCase):
         self.assertFalse(report['pass'])
         self.assertTrue(any('25% > 8%' in issue for issue in report['source_issues']))
 
+    def test_saved_road_that_leaves_an_unpadded_terminal_is_not_its_path(self):
+        data = fixture()
+        data[0]['segments'][0].update(
+            terminal_reach={'end': 'start', 'node': 'named-town',
+                            'snapped_xz': [0., 0.], 'moved_to_xz': [-46.52, 0.]},
+            pad_edge={'arrival': {'ends': {'named-town': {'pads': []}}}})
+        self.assertTrue(self.prove(data)['pass'])
+        # The compiled record can differ from the plan; its names are unchanged.
+        data[2]['0']['nodes'][0] = (-46.52, 0.)
+        report = self.prove(data)
+        self.assertFalse(report['pass'])
+        for row in report['requirements']:
+            self.assertTrue(any('46.52 m' in reason for reason in row['why']), row)
+
     def test_voyage_only_connection_cannot_satisfy_a_road(self):
         data = fixture()
         data[3]['x0|0'].remove('x0|1')

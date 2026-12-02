@@ -107,6 +107,38 @@ def ground_grade_refusal(measured: float | None, required: str) -> str | None:
     return None
 
 
+def unpadded_resnap_refusal(seg: dict, *, emitted_nodes=None) -> str | None:
+    """An emergency search snap is not the named terminal's level footprint.
+
+    A recorded pad approach has its own physical arrival gate. Without one,
+    the emitted end must still touch the original eligible search contact.
+    """
+    reach = seg.get("terminal_reach")
+    if reach is None:
+        return None
+    from route import footprint_half_m
+
+    try:
+        side, index = {"start": ("from", 0), "goal": ("to", -1)}[reach["end"]]
+        node = seg[side]
+        if reach["node"] != node:
+            return "re-snapped terminal no longer names this road end"
+        arrivals = seg.get("pad_edge", {}).get("arrival", {}).get("ends", {})
+        if arrivals.get(node, {}).get("pads"):
+            return None
+        nodes = seg["nodes"] if emitted_nodes is None else emitted_nodes
+        gap = math.dist(reach["snapped_xz"], nodes[index])
+        limit = footprint_half_m(float(seg["width_m"]))
+    except (KeyError, TypeError, ValueError, IndexError):
+        return "missing or invalid re-snapped terminal footprint evidence"
+    if not math.isfinite(gap) or not math.isfinite(limit) or limit <= 0:
+        return "missing or invalid re-snapped terminal footprint evidence"
+    if gap > limit + 1e-6:
+        return (f"{node}: re-snapped road ends {gap:.2f} m from its original "
+                f"contact (level reach {limit:g} m)")
+    return None
+
+
 def resolve(authored, selected_ids, excluded, segments, crossings, widths,
             served_nodes, deck_width, *, only=(), pri=(), no_road=None,
             failures=(), refusal_of=None):
@@ -135,6 +167,9 @@ def resolve(authored, selected_ids, excluded, segments, crossings, widths,
         if seg.get('junction_datum', {}).get('verdict') == 'REFUSED':
             continue
         if seg.get('census', {}).get('verdict') == 'PROVISIONAL':
+            continue
+        if refusal := unpadded_resnap_refusal(seg):
+            failure_by_id[seg['id']] = refusal
             continue
         served = set(served_nodes(seg))
         a, b = seg['from'], seg['to']

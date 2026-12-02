@@ -5608,6 +5608,9 @@ def band_free_probe(corr: routemod.Corridor, free_forbid, build, *,
         why = "writer_water"
     if why is not None:
         return {"verdict": "REFUSED", "by": why, **out}
+    if detached := road_requirements.unpadded_resnap_refusal(rec):
+        return {"verdict": "REFUSED", "by": "terminal_contact",
+                "why": detached, **out}
     if rec.get("requirement_approach"):
         grade = road_requirements.measure_ground_grade(rec)
         grade_refusal = road_requirements.ground_grade_refusal(grade, rec["cls"])
@@ -5670,18 +5673,21 @@ def probe_adoptable(p: dict | None, census: censusmod.Census) -> bool:
 
 def census_wanted(segments: list[dict], refused: list[dict],
                   census: censusmod.Census) -> dict:
-    """Unread cells for grade-eligible final lines and servable band-free probes.
+    """Unread cells for physically eligible final lines and band-free probes.
 
-    A final profile can pass the writer at a fallback grade yet still be
-    refused by its authored requirement. Survey cannot fix that grade.
+    Survey cannot fix a fallback grade or reconnect a detached terminal.
     """
     legs = []
     grade_refusals = {}
+    terminal_refusals = {}
     for sg in segments:
         grade = road_requirements.measure_ground_grade(sg)
         reason = road_requirements.ground_grade_refusal(grade, sg["cls"])
         if reason is not None:
             grade_refusals[sg["id"]] = reason
+            continue
+        if detached := road_requirements.unpadded_resnap_refusal(sg):
+            terminal_refusals[sg["id"]] = detached
             continue
         d = band_deficit(sg["nodes"], census)
         if d:
@@ -5721,10 +5727,11 @@ def census_wanted(segments: list[dict], refused: list[dict],
         "zones": len(censusmod.zones_for_cells(cells)),
         "legs": legs,
         "grade_refusals": grade_refusals,
+        "terminal_refusals": terminal_refusals,
         "servable_unrouted": unserved,
         "method": "cells_for_band at the census's own band half about each "
-                  "grade-eligible planned line and each SERVABLE band-free probe line, less "
-                  "every cell the census read",
+                  "grade- and terminal-eligible planned line and each "
+                  "SERVABLE band-free probe line, less every cell the census read",
         "remedy": ("" if not cells else
                    "precensus.py survey --plan <the provisional plan> "
                    "--wanted <this plan> reads exactly these cells; "
@@ -11404,7 +11411,8 @@ def main(*, plan_state: dict | None = None) -> int:
     if census is not None:
         wanted = census_wanted(segments, unroutable + rejected, census)
         for sg in segments:
-            if sg["id"] in wanted["grade_refusals"]:
+            if (sg["id"] in wanted["grade_refusals"]
+                    or sg["id"] in wanted["terminal_refusals"]):
                 continue
             n = next((len(lg["cells"]) for lg in wanted["legs"]
                       if lg["id"] == sg["id"]), 0)
@@ -11413,7 +11421,7 @@ def main(*, plan_state: dict | None = None) -> int:
             for k in ("nodes", "_rec", "_joint"):
                 (r.get("census_probe") or {}).pop(k, None)
         by_kind = [lg for lg in wanted["legs"] if lg["kind"] == "written"]
-        print(f"census band at PLAN time: {len(by_kind)} grade-eligible "
+        print(f"census band at PLAN time: {len(by_kind)} eligible "
               f"planned line(s) with "
               f"{sum(len(lg['cells']) for lg in by_kind)} band cell(s) unread, "
               f"{len(wanted['legs']) - len(by_kind)} refused leg(s) the router "
@@ -11424,7 +11432,7 @@ def main(*, plan_state: dict | None = None) -> int:
               f"{CENSUS_BAND_DEPENDS_ON}")
         for lg in wanted["legs"]:
             print(f"   {lg['id']:24s} {len(lg['cells']):4d} cell(s)  {lg['why']}")
-        for ident, why in wanted["grade_refusals"].items():
+        for ident, why in (wanted["grade_refusals"] | wanted["terminal_refusals"]).items():
             print(f"   {ident:24s} no survey: {why}")
         for u in wanted["servable_unrouted"]:
             print(f"   {u['id']:24s} SERVABLE {u['length_m']} m over read "

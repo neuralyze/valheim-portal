@@ -112,6 +112,19 @@ class RoadRequirementTests(unittest.TestCase):
         self.assertEqual(rows[0]['status'], 'PLANNED')
         self.assertEqual(rows[0]['parts'][0]['id'], 'local')
 
+    def test_unpadded_resnap_does_not_serve_the_named_destination(self):
+        road_end = road('local', 'town', 'near', terminal_reach={
+            'end': 'goal', 'node': 'near', 'snapped_xz': [66.52, 0.],
+            'moved_to_xz': [20., 0.], 'moved_m': 46.52},
+            pad_edge={'arrival': {'ends': {'near': {'pads': []}}}})
+        for point, status in (([20., 0.], 'REFUSED'), ([66.52, 0.], 'PLANNED')):
+            with self.subTest(status=status):
+                result = dict(road_end, nodes=[[0., 0.], point])
+                rows, _ = resolve([edge('local', 'town', 'near')], [result], [])
+                self.assertEqual(rows[0]['status'], status)
+                if status == 'REFUSED':
+                    self.assertIn('46.52 m', rows[0]['why'])
+
     def test_relaxed_trunk_profile_cannot_serve_trunk_but_can_serve_spur(self):
         steep = road('local', 'town', 'near', profile_y=[32., 34.],
                      grade_limit=0.25, grade_max_measured=0.05)
@@ -292,6 +305,26 @@ class RoadRequirementTests(unittest.TestCase):
         self.assertEqual([(leg['id'], leg['kind']) for leg in demand['legs']],
                          [('eligible', 'written')])
         self.assertEqual(demand['cells'], [list(c) for c in sorted(expected)])
+
+    def test_detached_unpadded_road_does_not_request_survey_cells(self):
+        from roads import network as net
+
+        census = net._cb_census({(3, 3)})
+        segment = road('detached', 'west-bank', 'west', writer_water={'final_verdict': 'CLEAR'},
+                       terminal_reach={'end': 'goal', 'node': 'west',
+                                       'snapped_xz': [66.52, 0.]},
+                       pad_edge={'arrival': {'ends': {'west': {'pads': []}}}},
+                       census={'stations_uncensused': 2})
+        self.assertTrue(net.band_deficit(segment['nodes'], census))
+        corr, free = net._cb_corridor(net._cb_field(), census)
+        probe = net.band_free_probe(
+            corr, free, lambda **_: (segment, {}), free_arrival_forbid=free,
+            water=lambda rec, joint, _build: (rec, joint), refusal=lambda _: None)
+        self.assertEqual(probe['verdict'], 'REFUSED')
+        self.assertIn('46.52 m', probe['why'])
+        wanted = net.census_wanted([segment], [], census)
+        self.assertEqual(wanted['cells'], [])
+        self.assertIn('46.52 m', wanted['terminal_refusals']['detached'])
 
     def test_native_requirement_gate_delegates_to_all_plan_discriminators(self):
         from roads import network

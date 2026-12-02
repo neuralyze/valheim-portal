@@ -194,6 +194,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   road previews without skipping dock, hull, or paired-voyage checks.
 - Roads request new surveys only for grade-eligible final lines and named
   crossing probes; water clearance alone does not authorize surveying.
+- Re-snapping a road out of a keep-out does not serve an unpadded
+  destination or authorize surveys if the emitted road misses the original contact.
 - Water repairs refit the emitted crossing profile without moving the deck,
   its bank heights, or the road alignment.
 - Long switchback routes keep their corners without exhausting the Python

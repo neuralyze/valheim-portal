@@ -246,7 +246,8 @@ def named_road_source(seed, world):
 def named_road_plan_status(doc, authored, excluded=None, no_road=None,
                            crossing_doc=None):
     """Plan debts only: PLANNED here does not certify a saved walk."""
-    from road_requirements import class_adequate, ground_grade_refusal, measure_ground_grade
+    from road_requirements import (class_adequate, ground_grade_refusal,
+                                   measure_ground_grade, unpadded_resnap_refusal)
 
     scope = doc.get("road_requirement_scope") or {}
     issues = []
@@ -323,6 +324,8 @@ def named_road_plan_status(doc, authored, excluded=None, no_road=None,
                     ground_grades[part['id']] = measure_ground_grade(road)
                 if grade := ground_grade_refusal(ground_grades[part['id']], row.get('cls')):
                     issues.append(f"{rid}: {part['id']}: {grade}")
+                if detached := unpadded_resnap_refusal(road):
+                    issues.append(f"{rid}: {part['id']}: {detached}")
                 if (not isinstance(reverse, bool)
                         or (part.get("from"), part.get("to")) != ends
                         or not class_adequate(road.get("cls"), row.get("cls"))
@@ -360,6 +363,8 @@ def named_road_requirements(doc, authored, segs, adj, part_nodes, declarations,
     ``part_nodes`` contains the actual sampled first/last keys (None when
     unread), in physical orientation. No key is manufactured from an id.
     """
+    from road_requirements import class_adequate, unpadded_resnap_refusal
+
     plan = named_road_plan_status(doc, authored)
     issues = list(plan["source_issues"])
     scope = doc.get("road_requirement_scope") or {}
@@ -455,7 +460,8 @@ def named_road_requirements(doc, authored, segs, adj, part_nodes, declarations,
                     identity["from"], identity["to"])
                 if (p.get("from"), p.get("to")) != wanted:
                     reasons.append(f"physical endpoint mismatch {pid}")
-                from road_requirements import class_adequate
+                if detached := unpadded_resnap_refusal(plan, emitted_nodes=s["nodes"]):
+                    reasons.append(f"{pid}: {detached}")
                 if (not class_adequate(identity["cls"], r.get("cls"))
                         or identity["width_m"] < r.get("width_m", math.inf)
                         or 2 * s["half_width_m"] < r.get("width_m", math.inf)):
