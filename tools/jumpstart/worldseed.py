@@ -69,10 +69,10 @@ The functional ids:
                       ids were already functional (`plains23` = the plains
                       farm on land component 23) and are left alone
 
-WINDOW GEOMETRY IS DERIVED FOR EVERY SEED. `windows_for_components()` builds
-requests from `blueprints/site_finder.py::land_components`, and
-`roads/field.py::request_for_seed` measures those requests. Historical field
-names can still be read, but no historical window geometry supplies a default.
+WINDOW GEOMETRY IS DERIVED FOR EVERY SEED. Complete rendered Heightmap topology
+defines the actual spawn component and nearby substantial allowed trunk
+candidates. `windows_for_components()` issues their genuinely measured role
+windows; coarse world rank and historical boxes have no trunk authority.
 DRIVEN 2026-09-21 on
 seed `Fresh42` with no world and no save: 446 land components measured, the
 spawn's own landmass identified (component 194, Meadows, 4.0 km2), nine windows
@@ -628,9 +628,9 @@ def request_rows(windows: tuple[Window, ...],
 # height plus a uint8 biome code.
 WINDOW_BYTES_PER_SAMPLE = 5
 
-# The largest half-extent Ulfsland asked for, and the reason a window is not
-# simply "the whole landmass": the spawn component alone is tens of km across,
-# and 1 m over it is gigabytes.  A window is a BUDGETED view of a landmass.
+# Non-trunk outliers may be budgeted partial views. Trunks and eligible trunk
+# alternatives require complete native bboxes plus the writer margin; all
+# requests still obey the real combined byte budget.
 WINDOW_HALF_MAX_M = 1600.0
 WINDOW_STEP_M = 1.0
 
@@ -662,118 +662,94 @@ def windows_bytes(windows) -> int:
     return sum(window_bytes(w.half, w.step) for w in windows)
 
 
+def trunk_nomination(components, spawn_xz, spawn_label, *,
+                     min_area_m2: float, bridge_max_span_m: float) -> dict:
+    """Nominate actual nearby rendered land, NEVER assert that a crossing joins."""
+    if spawn_xz is None or spawn_label is None:
+        raise SystemExit("cannot nominate trunk: actual spawn missing; run_locscan.sh")
+    if any(c.get("measurement") != "complete-rendered-heightmap" for c in components):
+        raise SystemExit("REFUSING coarse component trunk authority: use field.request_for_seed's complete rendered bootstrap")
+    keep = [c for c in components if c["area_m2"] >= min_area_m2]
+    primary = next((c for c in keep if c["label"] == spawn_label), None)
+    if primary is None:
+        raise SystemExit("REFUSING rendered trunk: spawn component absent/below declared substantial-land floor")
+    candidates = sorted((c for c in keep if c["label"] != spawn_label
+        and c["allowed_area_m2"] >= min_area_m2 and c.get("root_xz") is not None
+        and c["shore_gap_lower_bound_m"] <= bridge_max_span_m),
+        key=lambda c: (c["shore_gap_m"], -c["allowed_area_m2"], -c["area_m2"], c["label"]))
+    secondary = candidates[0] if candidates else None
+    def row(c, role, root):
+        return dict(role=role, field_id=role, component_id=c["label"],
+            root_xz=list(root), area_m2=c["area_m2"], allowed_area_m2=c["allowed_area_m2"],
+            bbox={k: c[k] for k in ("x0", "x1", "z0", "z1")},
+            gap_m=c["shore_gap_m"], gap_lower_bound_m=c["shore_gap_lower_bound_m"],
+            source_shore_xz=c.get("source_shore_xz"), shore_xz=c.get("shore_xz"),
+            root_inland_m=None if role == TRUNK_PRIMARY else c.get("root_inland_m"),
+            identity_patch=c["identity_patch"], status="nomination-only", joined=False)
+    return dict(schema_version=1, measurement="complete-rendered-heightmap",
+        primary=row(primary, TRUNK_PRIMARY, spawn_xz),
+        secondary=None if secondary is None else row(secondary, TRUNK_SECONDARY, secondary["root_xz"]),
+        candidates=[row(c, TRUNK_SECONDARY if c is secondary else f"outlier-{c['name']}",
+                        c["root_xz"]) for c in candidates],
+        bridge_max_span_m=float(bridge_max_span_m), min_area_m2=float(min_area_m2),
+        status="nomination-only", joined=False)
+
+
 def windows_for_components(components, spawn_xz, spawn_label, *,
+                           bridge_max_span_m: float, physical_margin_m: float,
                            half_max_m: float = WINDOW_HALF_MAX_M,
                            step_m: float = WINDOW_STEP_M,
                            min_area_m2: float = MIN_COMPONENT_AREA_M2,
-                           budget_bytes: int = DEFAULT_WINDOW_BUDGET_BYTES,
-                           separation_of=None,
-                           ) -> tuple[Window, ...]:
-    """Scan windows for THIS SEED's landmasses, in this module's own naming.
+                           budget_bytes: int = DEFAULT_WINDOW_BUDGET_BYTES) -> tuple[Window, ...]:
+    """Genuinely scan roles derived from COMPLETE rendered native components.
 
-    `components` is `site_finder.land_components(grid)` -- plain dicts measured
-    off the seed's coarse height plane.  `spawn_xz` / `spawn_label` are
-    `site_finder.component_at(grid, spawn)` for the seed's own spawn point.
-
-    THE RULES, and each one is the definition already written down above:
-
-      * `trunk-primary` is "the window holding the world SPAWN POINT".  So it
-        is CENTRED ON THE SPAWN, not on the landmass centroid -- a centroid
-        window on a long coastline can miss the spawn entirely, and a window
-        called trunk-primary that does not contain the spawn is a lie of the
-        same kind as a seed literal.
-      * `trunk-secondary` is the next biggest landmass, centred on its own land
-        centroid.
-      * every further landmass gets `outlier-<name>`, where `<name>` is the
-        site-finder's `biome+label` -- the convention Ulfsland's own ids use.
-      * half-extent is what it takes to cover the landmass from that centre,
-        CLAMPED to `half_max_m`, and when the clamp bites the role text says so
-        with the coverage it actually achieved.  A clamped window is an honest
-        partial view; a silent one is Ulfsland's mistake with a new coat.
-
-    REFUSES, rather than quietly scanning less:
-      * no spawn -> there is no trunk-primary to name.
-      * a landmass over the floor that the budget cannot hold -> the operator
-        raises the budget or the floor; this function does not choose for them.
+    Selected trunks AND all eligible trunk alternatives cover their complete
+    native bbox plus the canonical writer margin. They are never clamped to a
+    coarse giant box. half_max_m is only the non-candidate outlier partial-view
+    budget; the entire actual request must still fit the combined byte budget.
     """
-    if spawn_xz is None or spawn_label is None:
-        raise SystemExit(
-            "cannot derive scan windows: this seed's SPAWN POINT is not known, "
-            "and `trunk-primary` is defined as the window holding it. The spawn "
-            "is the StartTemple instance in the generator's own location dump "
-            "-- produce one with tools/seedscan/run_locscan.sh for this seed "
-            "and pass it through blueprints/site_finder.py::component_at.")
-    keep = [c for c in components if c["area_m2"] >= min_area_m2]
-    if not keep:
-        raise SystemExit(
-            f"cannot derive scan windows: this seed has {len(components)} land "
-            f"components and none reaches the {min_area_m2:,.0f} m2 floor "
-            f"(biggest {max((c['area_m2'] for c in components), default=0):,.0f} "
-            f"m2). Either the grid is not this seed's land or the floor "
-            f"(min_area_m2) is wrong for it.")
-    spawn_comp = next((c for c in keep if c["label"] == spawn_label), None)
-    if spawn_comp is None:
-        raise SystemExit(
-            f"cannot derive scan windows: the spawn at {spawn_xz} stands on land "
-            f"component {spawn_label}, which is below the "
-            f"{min_area_m2:,.0f} m2 floor or absent from the measurement. The "
-            f"spawn landmass is never optional -- lower min_area_m2.")
-    ordered = [spawn_comp] + [c for c in keep if c["label"] != spawn_label]
-
-    out: list[Window] = []
-    for rank, comp in enumerate(ordered):
-        centre = spawn_xz if rank == 0 else (comp["cx"], comp["cz"])
-        need = max(abs(centre[0] - comp["x0"]), abs(comp["x1"] - centre[0]),
-                   abs(centre[1] - comp["z0"]), abs(comp["z1"] - centre[1]))
-        half = min(half_max_m, math.ceil(need / step_m) * step_m)
-        # COVERAGE IS AN INTERSECTION, NOT AN AREA RATIO.  MEASURED wrong once,
-        # on the Fresh42 drive: `(2*half)^2 / bbox_area` reported "covers 100%"
-        # for outlier-plains215, whose bbox is 2656 x 3680 m -- 480 m of that
-        # landmass is outside a 3200 m window no matter how the areas divide,
-        # and a window that says it holds a coast it does not is the same false
-        # declaration this whole module exists to stop.
+    nomination = trunk_nomination(components, spawn_xz, spawn_label,
+        min_area_m2=min_area_m2, bridge_max_span_m=bridge_max_span_m)
+    role_of = {nomination["primary"]["component_id"]: TRUNK_PRIMARY}
+    candidate_ids = {c["component_id"] for c in nomination["candidates"]}
+    if nomination["secondary"] is not None:
+        role_of[nomination["secondary"]["component_id"]] = TRUNK_SECONDARY
+    keep = sorted((c for c in components if c["area_m2"] >= min_area_m2),
+        key=lambda c: (0 if c["label"] == spawn_label else
+                       1 if role_of.get(c["label"]) == TRUNK_SECONDARY else 2,
+                       -c["area_m2"], c["label"]))
+    out = []
+    for comp in keep:
+        fid = role_of.get(comp["label"], f"outlier-{comp['name']}")
+        bounds = {key: comp[key] for key in ("x0", "x1", "z0", "z1")}
+        if fid == TRUNK_PRIMARY:
+            # crossing_nodes searches in the primary measured view. Include
+            # every nominated target's actual native shore, not its whole bbox.
+            for candidate in nomination["candidates"]:
+                x, z = candidate["shore_xz"]
+                bounds["x0"], bounds["x1"] = min(bounds["x0"], x), max(bounds["x1"], x)
+                bounds["z0"], bounds["z1"] = min(bounds["z0"], z), max(bounds["z1"], z)
+        centre = ((bounds["x0"]+bounds["x1"])/2, (bounds["z0"]+bounds["z1"])/2)
+        need = max((bounds["x1"]-bounds["x0"])/2, (bounds["z1"]-bounds["z0"])/2) + physical_margin_m
+        half = math.ceil(need/step_m)*step_m
+        trunk = fid in (TRUNK_PRIMARY, TRUNK_SECONDARY)
+        if not trunk and comp["label"] not in candidate_ids:
+            half = min(half, half_max_m)
         covered = 1.0
         for lo, hi, c in ((comp["x0"], comp["x1"], centre[0]),
                           (comp["z0"], comp["z1"], centre[1])):
-            span = hi - lo
-            inside = min(hi, c + half) - max(lo, c - half)
-            covered *= 1.0 if span <= 0 else max(0.0, min(inside, span)) / span
-        if rank == 0:
-            fid, what = TRUNK_PRIMARY, "holds the world spawn point"
-        elif rank == 1:
-            fid, what = TRUNK_SECONDARY, "the second biggest landmass"
-        else:
-            fid, what = f"outlier-{comp['name']}", "a further landmass"
-        clamp = ("" if half < half_max_m else
-                 f", CLAMPED at the {half_max_m:g} m half-extent budget")
-        # HOW FAR THIS LANDMASS IS FROM THE SPAWN'S, IN THE WINDOW ITSELF.
-        # Without it the only thing a reader has is whether two windows
-        # overlap, and overlap is a fact about half-extents, not about water:
-        # Ulfsland's trunk windows overlap across a 12 m channel, Fresh42's
-        # do not touch across 4,346.6 m, and a consumer inferring "bridgeable"
-        # from the former gets Ulfsland's topology on every seed.
-        gap = ""
-        if rank and separation_of is not None:
-            metres = separation_of(comp["label"])
-            gap = (f"; {metres:,.0f} m of open water from the spawn landmass "
-                   f"(site_finder.separation_m) -- NOT walkable, and whether "
-                   f"anything can span it is the crossing planner's call")
-        out.append(Window(
-            fid, round(centre[0], 1), round(centre[1], 1), float(half), float(step_m),
-            f"{what}: land component {comp['label']} ({comp['biome']}), "
-            f"{comp['area_m2'] / 1e6:.1f} km2 of land, bbox "
-            f"{comp['x1'] - comp['x0']:.0f}x{comp['z1'] - comp['z0']:.0f} m; "
-            f"this window covers {covered * 100:.0f}% of that bbox{clamp}{gap}"))
-
+            covered *= 1.0 if hi <= lo else max(0.0, min(hi,c+half)-max(lo,c-half))/(hi-lo)
+        role = (f"actual rendered {fid}; NOMINATION ONLY, physical crossing required"
+                if trunk else f"unselected substantial rendered component; {covered:.1%} bbox coverage")
+        out.append(Window(fid, float(centre[0]), float(centre[1]), float(half),
+            float(step_m), f"{role}; component {comp['label']} ({comp['biome']}), "
+            f"{comp['area_m2']:.0f} m2, actual coast gap {comp['shore_gap_m']:.3f} m; "
+            f"{physical_margin_m:g} m physical margin; joined=False"))
     cost = windows_bytes(out)
     if cost > budget_bytes:
-        raise SystemExit(
-            f"cannot derive scan windows: this seed has {len(ordered)} landmasses "
-            f"over the {min_area_m2:,.0f} m2 floor and scanning them at "
-            f"{step_m:g} m costs {cost / 1e6:,.0f} MB against a "
-            f"{budget_bytes / 1e6:,.0f} MB budget. NOTHING IS DROPPED SILENTLY: "
-            f"raise budget_bytes, raise min_area_m2 to scan fewer landmasses, or "
-            f"lower half_max_m to scan each one smaller.")
+        raise SystemExit(f"REFUSING rendered role request: {len(out)} components cost "
+            f"{cost/1e6:.1f} MB against {budget_bytes/1e6:.1f} MB. "
+            "NOTHING IS DROPPED SILENTLY; raise the declared budget, not a physical limit")
     return tuple(out)
 
 
@@ -2034,41 +2010,29 @@ def selftest(verbose: bool = True) -> dict:
             raise AssertionError("resolve() must refuse a window it has not got")
 
 
-        # (g) the derived window set: spawn landmass first even when it is not
-        #     the biggest, the spawn inside its own window, and the floor
-        #     dropping a skerry.  Plain dicts, so this needs no grid and no
-        #     game -- the geometry is the part that can be wrong silently.
-        comps = [
-            {"label": 2, "cells": 9000, "area_m2": 9.0e6, "name": "plains2",
-             "biome": "Plains", "x0": 0.0, "x1": 3000.0, "z0": 0.0, "z1": 3000.0,
-             "cx": 1500.0, "cz": 1500.0},
-            {"label": 7, "cells": 4000, "area_m2": 4.0e6, "name": "meadows7",
-             "biome": "Meadows", "x0": -3000.0, "x1": -1000.0,
-             "z0": -3000.0, "z1": -1000.0, "cx": -2000.0, "cz": -2000.0},
-            {"label": 9, "cells": 40, "area_m2": 4.0e4, "name": "meadows9",
-             "biome": "Meadows", "x0": 5000.0, "x1": 5200.0,
-             "z0": 5000.0, "z1": 5200.0, "cx": 5100.0, "cz": 5100.0},
-        ]
-        derived = windows_for_components(comps, (-2500.0, -2500.0), 7)
-        out["derived_ids"] = [w.fid for w in derived]
-        assert out["derived_ids"] == [TRUNK_PRIMARY, TRUNK_SECONDARY], out["derived_ids"]
-        primary = derived[0]
-        assert (primary.cx, primary.cz) == (-2500.0, -2500.0)
-        assert abs(primary.cx - (-2500.0)) <= primary.half
-        assert primary.cx + primary.half >= -1000.0, "primary must cover its landmass"
-        out["derived_bytes"] = windows_bytes(derived)
-        try:
-            windows_for_components(comps, (-2500.0, -2500.0), 7, budget_bytes=1024)
-        except SystemExit as exc:
-            assert "NOTHING IS DROPPED SILENTLY" in str(exc)
-        else:
-            raise AssertionError("a budget it cannot meet must refuse, not scan less")
-        try:
-            windows_for_components(comps, None, None)
-        except SystemExit as exc:
-            assert "run_locscan.sh" in str(exc)
-        else:
-            raise AssertionError("no spawn must refuse: trunk-primary holds it")
+        # (g) actual rendered nomination, including the larger unrelated island
+        # inside the role rectangle. No world coordinate/label fixture is used.
+        import sys
+        from roads.shore_connectivity import nomination_selftest
+        from crossings.water import Field as WaterField
+        from roads import field as rendered_field
+        out["rendered_nomination_fixture"] = nomination_selftest(
+            sys.modules[__name__], WaterField, rendered_field.BIOME_NAMES)
+        # Pure receipt controls: no synthetic field/receipt is written or
+        # presented as measured evidence by these constructed input checks.
+        receipt = dict(schema_version=1, seed="constructed", surface="heightmap",
+                       lattice="PatchScan", producer="roads.field.request", sha256="0"*64)
+        rendered_field.validate_bootstrap_receipt(receipt, "0"*64, "constructed")
+        for key, wrong in (("surface", "raw"), ("seed", "other"),
+                           ("sha256", "1"*64), ("producer", "hand-written")):
+            bad = dict(receipt, **{key: wrong})
+            try:
+                rendered_field.validate_bootstrap_receipt(bad, "0"*64, "constructed")
+            except SystemExit:
+                pass
+            else:
+                raise AssertionError(f"invalid bootstrap {key} acquired provenance")
+        out["constructed_bootstrap_receipt_rejections"] = 4
 
 
         # (i) NEWEST_SAVE_DEPENDS_ON, neutered in each direction on a directory

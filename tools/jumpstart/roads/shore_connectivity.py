@@ -37,6 +37,26 @@ class CompleteLand:
         self.labels, _ = ndimage.label(land, structure=np.ones((3, 3), dtype=bool))
         self.area_m2 = np.bincount(self.labels.ravel()).astype(np.float64)
         self.area_m2[0] = 0.0
+        self._objects = None
+        self._shorelines = {}
+
+    def bounds(self, label):
+        if self._objects is None:
+            self._objects = ndimage.find_objects(self.labels)
+        return self._objects[int(label)-1]
+
+    def shoreline(self, label):
+        label = int(label)
+        if label not in self._shorelines:
+            sl = self.bounds(label)
+            mask = self.labels[sl] == label
+            ii, jj = np.nonzero(mask & ~ndimage.binary_erosion(mask,
+                structure=np.ones((3, 3), dtype=bool), border_value=0))
+            ii += sl[0].start
+            jj += sl[1].start
+            self._shorelines[label] = np.column_stack(
+                (self.field.world_x(jj), self.field.world_z(ii)))
+        return self._shorelines[label]
 
     @classmethod
     def from_fields(cls, fields, receipt):
@@ -110,22 +130,11 @@ def selftest():
 def candidate_landings(complete, source_xz, min_area_m2):
     """Nominate every actual major eastern rendered component, not coarse IDs."""
     from scipy.spatial import cKDTree
-    labels, field = complete.labels, complete.field
     source_label = complete.at(*source_xz)
     if source_label == 0:
         raise SystemExit("REFUSING ferry topology request: actual spawn has no rendered land component")
-    objects = ndimage.find_objects(labels)
 
-    def shoreline(label):
-        sl = objects[label-1]
-        mask = labels[sl] == label
-        ii, jj = np.nonzero(mask & ~ndimage.binary_erosion(mask,
-            structure=np.ones((3, 3), dtype=bool), border_value=0))
-        ii += sl[0].start
-        jj += sl[1].start
-        return np.column_stack((field.world_x(jj), field.world_z(ii)))
-
-    source_points = shoreline(source_label)
+    source_points = complete.shoreline(source_label)
     source_cx = float(source_points[:, 0].mean())
     east = source_points[source_points[:, 0] >= source_cx]
     tree = cKDTree(east)
@@ -134,7 +143,7 @@ def candidate_landings(complete, source_xz, min_area_m2):
         label = int(label)
         if label == source_label:
             continue
-        points = shoreline(label)
+        points = complete.shoreline(label)
         if float(points[:, 0].mean()) <= source_cx:
             continue
         distances, indices = tree.query(points)
@@ -145,3 +154,172 @@ def candidate_landings(complete, source_xz, min_area_m2):
             measured_gap_m=float(distances[k])))
     out.sort(key=lambda c: (c["measured_gap_m"], -c["area_m2"], c["rendered_component"]))
     return out
+
+
+def component_catalog(complete, spawn_xz, min_area_m2, biome_names, allowed_biomes):
+    """Actual rendered components and their measured coast gap to actual spawn.
+
+    All substantial components survive as roles/outliers. Allowed area filters
+    trunk nomination, not the component population; no endgame landmass becomes
+    secondary merely by being globally large. Nothing here certifies a bridge.
+    """
+    from scipy.spatial import cKDTree
+    source = complete.at(*spawn_xz)
+    if source == 0:
+        raise SystemExit("REFUSING rendered trunk nomination: spawn is not on measured rendered land")
+    normalize = lambda value: str(value).replace(" ", "").lower()
+    allowed = set(map(normalize, allowed_biomes))
+    codes = [int(k) for k, name in biome_names.items() if normalize(name) in allowed]
+    raw_source = complete.shoreline(source)
+    raw_tree = cKDTree(raw_source)
+    labels = set(map(int, np.flatnonzero(complete.area_m2 >= min_area_m2)))
+    labels.add(source)
+    rows = []
+    native_shores = {}
+    for label in sorted(labels):
+        if label == 0:
+            continue
+        sl = complete.bounds(label)
+        mask = complete.labels[sl] == label
+        biomes = complete.field.biomes[sl][mask]
+        hist = np.bincount(biomes, minlength=256)
+        code = int(np.argmax(hist))
+        biome = biome_names.get(code, "Unknown")
+        xs = complete.field.world_x(np.arange(sl[1].start, sl[1].stop))
+        zs = complete.field.world_z(np.arange(sl[0].start, sl[0].stop))
+        area = float(complete.area_m2[label])
+        row = dict(label=label, name=normalize(biome)+str(label), biome=biome,
+            cells=int(area), area_m2=area,
+            allowed_area_m2=float(sum(int(hist[k]) for k in codes)),
+            biome_area_m2={biome_names.get(k, str(k)): int(n)
+                           for k, n in enumerate(hist) if n},
+            x0=float(xs[0]), x1=float(xs[-1]), z0=float(zs[0]), z1=float(zs[-1]),
+            cx=float(np.dot(xs, mask.sum(axis=0))/area),
+            cz=float(np.dot(zs, mask.sum(axis=1))/area),
+            measurement="complete-rendered-heightmap", identity_patch=complete.field.id)
+        # Same h>30.5 criterion as geography's native land mask; no new
+        # freeboard rule. Prefer the maximal allowed native inland distance,
+        # with centroid distance and row-major order as deterministic ties.
+        legal = (mask & (complete.field.heights[sl] > 30.5)
+                 & np.isin(complete.field.biomes[sl], codes))
+        row["root_xz"] = None
+        row["root_inland_m"] = None
+        if legal.any():
+            inland = ndimage.distance_transform_edt(np.pad(legal, 1))[1:-1, 1:-1]
+            depth = float(inland.max())
+            ii, jj = np.nonzero(legal & (inland == depth))
+            k = int(np.argmin((xs[jj]-row["cx"])**2 + (zs[ii]-row["cz"])**2))
+            row["root_xz"] = [float(xs[jj[k]]), float(zs[ii[k]])]
+            row["root_inland_m"] = depth
+            ii, jj = np.nonzero(legal & ~ndimage.binary_erosion(legal,
+                structure=np.ones((3, 3), dtype=bool), border_value=0))
+            native_shores[label] = np.column_stack((xs[jj], zs[ii]))
+        rows.append(row)
+    source_native = native_shores.get(source)
+    native_tree = None if source_native is None else cKDTree(source_native)
+    for row in rows:
+        label = row["label"]
+        if label == source:
+            row.update(shore_gap_m=0.0, shore_gap_lower_bound_m=0.0)
+            continue
+        points = native_shores.get(label)
+        native = points is not None and native_tree is not None
+        if not native:
+            points, source_points, tree = complete.shoreline(label), raw_source, raw_tree
+            # The measured outlier is retained, but cannot be a road trunk.
+            row["root_xz"] = None
+        else:
+            source_points, tree = source_native, native_tree
+        distances, source_indices = tree.query(points)
+        k = int(np.argmin(distances))
+        gap = float(distances[k])
+        row.update(shore_gap_m=gap,
+            shore_gap_lower_bound_m=max(0.0, gap-2*np.sqrt(2)*complete.field.step),
+            source_shore_xz=source_points[int(source_indices[k])].tolist(),
+            shore_xz=points[k].tolist(),
+            gap_basis="native-allowed-h>30.5" if native else "outlier-only-raw-coast")
+    return rows, source
+
+
+def nomination_selftest(policy, field_type, biome_names):
+    """Constructed rendered geometry, not a replay of any world/site fixture."""
+    n = 601
+    ax = np.arange(n)-300
+    xx, zz = np.meshgrid(ax, ax)
+    def make(remote=False):
+        h = np.full((n, n), 20.0, np.float32)
+        b = np.full((n, n), 8, np.uint8)
+        source = (xx >= -120) & (xx <= -80) & (abs(zz) <= 30)
+        neighbour = ((xx >= -70) & (xx <= -10) &
+                     ((zz >= 180) & (zz <= 230) if remote else abs(zz) <= 25))
+        endgame = (xx >= -150) & (xx <= -50) & (zz >= 32) & (zz <= 110)
+        skerry = (xx >= -78) & (xx <= -77) & (abs(zz) <= 1)
+        for mask, code in ((source, 1), (neighbour, 4), (endgame, 7), (skerry, 1)):
+            h[mask], b[mask] = 35.0, code
+        field = field_type("constructed-complete", 0, 0, 300.5, 1, n, h, b)
+        return CompleteLand(field, 290), source, neighbour, endgame
+    complete, _, neighbour, endgame = make()
+    spawn = (-100.0, 0.0)
+    catalog, source = component_catalog(complete, spawn, 1000, biome_names,
+                                         ["meadows", "blackforest"])
+    catalog.sort(key=lambda c: -c["area_m2"])
+    nearest = complete.at(-40, 0)
+    biggest = int(complete.labels[endgame][0])
+    assert biggest != source and catalog[0]["label"] == biggest
+    nomination = policy.trunk_nomination(catalog, spawn, source,
+        min_area_m2=1000, bridge_max_span_m=96)
+    assert nomination["primary"]["component_id"] == source
+    assert nomination["primary"]["root_xz"] == list(spawn)
+    assert nomination["secondary"]["component_id"] == nearest != biggest
+    root = nomination["secondary"]["root_xz"]
+    assert complete.at(*root) == nearest
+    assert complete.field.height_at(*root) > 30.5
+    assert nomination["secondary"]["root_inland_m"] > 1
+    assert not nomination["joined"] and all(not r["joined"] for r in nomination["candidates"])
+    windows = policy.windows_for_components(catalog, spawn, source,
+        min_area_m2=1000, bridge_max_span_m=96, physical_margin_m=32,
+        half_max_m=10, budget_bytes=10**8)
+    primary = next(w for w in windows if w.fid == policy.TRUNK_PRIMARY)
+    secondary = next(w for w in windows if w.fid == policy.TRUNK_SECONDARY)
+    # Explicitly setting a tiny outlier cap must NOT truncate a required trunk.
+    assert primary.half > 10 and secondary.half > 10
+    for row in nomination["candidates"]:
+        x, z = row["shore_xz"]
+        assert abs(x-primary.cx)+32 <= primary.half
+        assert abs(z-primary.cz)+32 <= primary.half
+    assert any(w.fid.startswith("outlier-deepnorth") for w in windows)
+    # The primary rectangle contains MORE unrelated endgame land than spawn
+    # land. Its receipt root/id must survive a consumer's default-largest rule.
+    i0, j0 = complete.field.index(primary.cx-primary.half, primary.cz-primary.half)
+    i1, j1 = complete.field.index(primary.cx+primary.half, primary.cz+primary.half)
+    counts = np.bincount(complete.labels[i0:i1+1, j0:j1+1].ravel())
+    counts[0] = 0
+    assert int(np.argmax(counts)) != nomination["primary"]["component_id"]
+    # Only distant allowed land is NOT a secondary road trunk.
+    remote, _, _, _ = make(remote=True)
+    far, far_source = component_catalog(remote, spawn, 1000, biome_names,
+                                         ["meadows", "blackforest"])
+    absent = policy.trunk_nomination(far, spawn, far_source,
+        min_area_m2=1000, bridge_max_span_m=96)
+    assert absent["secondary"] is None and not absent["joined"]
+    # Coarse labels can merge the true channel; never accept that catalog.
+    try:
+        policy.windows_for_components([dict(label=source, area_m2=10**8)],
+            spawn, source, min_area_m2=1000, bridge_max_span_m=96,
+            physical_margin_m=32)
+    except SystemExit as exc:
+        assert "coarse" in str(exc)
+    else:
+        raise AssertionError("coarse merged source label regained trunk authority")
+    try:
+        policy.windows_for_components(catalog, spawn, source,
+            min_area_m2=1000, bridge_max_span_m=96, physical_margin_m=32,
+            budget_bytes=1)
+    except SystemExit as exc:
+        assert "NOTHING IS DROPPED SILENTLY" in str(exc)
+    else:
+        raise AssertionError("required rendered role silently dropped for budget")
+    return dict(primary_component=source, secondary_component=nearest,
+                larger_endgame_component=biggest, windows=len(windows),
+                primary_contains_larger_unrelated_component=True,
+                absent_distant_secondary=True, joined=False)

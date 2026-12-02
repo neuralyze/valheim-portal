@@ -48,6 +48,7 @@ MAGIC = b"VHPATCH1"
 
 # ZoneSystem::c_WaterLevel, measured.
 WATER_LEVEL = 30.0
+HEIGHTMAP_ZONE_M = 64.0
 # Character::GetSlideAngle for a player, measured, in degrees.
 PLAYER_SLIDE_DEG = 38.0
 
@@ -334,6 +335,40 @@ def request(patches: list[tuple[str, float, float, float, float]], seed: str,
     return fields
 
 
+def validate_bootstrap_receipt(receipt: dict, digest: str, seed: str) -> None:
+    """Validate provenance; never mint or retrofit a receipt for old bytes."""
+    expected = dict(schema_version=1, seed=seed, surface="heightmap",
+                    lattice="PatchScan", producer="roads.field.request", sha256=digest)
+    wrong = {key: receipt.get(key) for key, value in expected.items()
+             if receipt.get(key) != value}
+    if wrong:
+        raise SystemExit(f"REFUSING rendered bootstrap: missing/mismatched genuine scan receipt fields {wrong}")
+
+
+def load_rendered_bootstrap(path: str | Path, seed: str, patch_id: str, watermod):
+    """Read-only reuse of a real, byte-bound rendered field as bootstrap ONLY."""
+    import hashlib
+    path = Path(path)
+    before = path.stat()
+    require_seed(path, seed)
+    receipt_path = path.with_suffix(path.suffix+".source.json")
+    if not receipt_path.is_file():
+        raise SystemExit(f"REFUSING rendered bootstrap: missing {receipt_path}; run the real producer, never retrofit provenance")
+    receipt = json.loads(receipt_path.read_text())
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    validate_bootstrap_receipt(receipt, digest, seed)
+    fields = watermod.load(path, only={patch_id})
+    if patch_id not in fields:
+        raise SystemExit("REFUSING rendered bootstrap: complete measured connectivity patch absent")
+    current = path.stat()
+    if (before.st_ino, before.st_mtime_ns, before.st_size) != (
+            current.st_ino, current.st_mtime_ns, current.st_size):
+        raise SystemExit("REFUSING rendered bootstrap: source changed while validating its bytes")
+    return fields, dict(path=str(path.resolve()), sha256=digest,
+                       receipt=str(receipt_path.resolve()), reused=True)
+
+
 def request_for_seed(seed: str, grid: str | Path, out: str | Path,
                      locations: str | Path, *,
                      spawn_location: str = "StartTemple",
@@ -344,131 +379,116 @@ def request_for_seed(seed: str, grid: str | Path, out: str | Path,
                      min_area_m2: float | None = None,
                      budget_bytes: int | None = None,
                      north_preset: str | None = None,
-                     ) -> tuple[dict[str, Field], tuple]:
-    """PRODUCE A HEIGHT FIELD FOR A SEED FROM THAT SEED'S OWN LAND.
+                     bootstrap_field: str | Path | None = None,
+                     request_only: bool = False) -> tuple[dict[str, Field], tuple]:
+    """Nominate trunk roles from actual rendered land, then genuinely scan them.
 
-    Windows are derived for every seed, including the default fixture. Readers
-    require a field for their own seed; this producer obtains genuine rendered
-    Heightmap measurements instead of borrowing old boxes or fabricating a
-    synthetic VHPATCH1.
-
-    The chain, all of it seed-scoped and each link refused if it is not:
-
-      tools/seedscan/run_scan.sh  (HEIGHT=1)   -> coarse whole-world grid
-      tools/seedscan/run_locscan.sh            -> the generator's location dump
-      site_finder.land_components(grid)        -> this seed's landmasses
-      site_finder.component_at(grid, spawn)    -> the one the spawn stands on
-      worldseed.windows_for_components(...)    -> trunk-primary/-secondary/
-                                                  outlier-* window geometry
-      blueprints/run_patchscan.sh              -> the 1 m VHPATCH1 field
-
-    Returns the loaded field and the windows it was scanned with, so a caller
-    can record what it asked for next to what it got.
+    Coarse geometry only nominates the independent north frontier search. The
+    complete rendered bootstrap alone defines source/secondary/outlier identity.
+    Optional reuse is read-only, receipt/content validated, and still requires a
+    fresh final full container with identical measured world height bytes.
     """
-    ws = _worldseed()
-    sf = _site_finder()
-    grid, out = Path(grid), Path(out)
-    g = sf.load_grid(grid)
     import hashlib
+    from dataclasses import asdict
+    ws, sf = _worldseed(), _site_finder()
+    grid, out = Path(grid), Path(out)
+    if request_only and bootstrap_field is None:
+        raise SystemExit("--request-only is read-only and requires a genuine --bootstrap-field")
+    if bootstrap_field is not None:
+        original = Path(bootstrap_field)
+        protected = (original, original.with_suffix(original.suffix+".source.json"))
+        targets = (out, out.with_suffix(out.suffix + ".source.json"),
+                   out.with_suffix(".req.tsv"))
+        if any(a.resolve() == b.resolve() or
+               (a.exists() and b.exists() and a.samefile(b))
+               for a in targets for b in protected):
+            raise SystemExit("bootstrap reuse is read-only: scan outputs must not alias the input field or receipt")
+    g = sf.load_grid(grid)
     with grid.open("rb") as stream:
         coarse_digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    # load_grid refuses against `$VH_SEED`; this run has an EXPLICIT seed, and
-    # an explicit one that nobody compared is exactly the unread declaration
-    # this whole guard exists for.
-    ws.require_scope("coarse biome grid", grid, found_seed=g.get("seed"),
-                     seed_=seed,
-                     produced_by="tools/seedscan/run_scan.sh SEEDS=<this seed> "
-                                 "HEIGHT=1")
+    ws.require_scope("coarse biome grid", grid, found_seed=g.get("seed"), seed_=seed,
+                     produced_by="tools/seedscan/run_scan.sh HEIGHT=1")
     doc = json.loads(Path(locations).read_text("utf-8"))
     poimod = _by_path("jumpstart_roads_poi", HERE / "poi.py")
     ws.require_scope("location dump", locations, found_seed=poimod.dump_seed(doc),
-                     seed_=seed,
-                     produced_by="tools/seedscan/run_locscan.sh for this seed")
-    spawn = next((l for l in doc.get("locations", [])
-                  if l.get("name") == spawn_location), None)
+                     seed_=seed, produced_by="tools/seedscan/run_locscan.sh")
+    spawn = next((l for l in doc.get("locations", []) if l.get("name") == spawn_location), None)
     if spawn is None:
-        raise SystemExit(
-            f"no {spawn_location!r} in {locations}: the spawn point is what "
-            f"`trunk-primary` is defined as holding, and a window set without "
-            f"it is not this seed's trunk. Re-run tools/seedscan/run_locscan.sh.")
-    spawn_xz = (float(spawn["x"]), float(spawn["z"]))
-    comp = sf.component_at(g, spawn_xz)
-    kw = {k: v for k, v in (("half_max_m", half_max_m), ("step_m", step_m),
-                            ("min_area_m2", min_area_m2),
-                            ("budget_bytes", budget_bytes)) if v is not None}
-    components = sf.land_components(g)
-    windows = ws.windows_for_components(
-        components, spawn_xz, None if comp is None else comp["label"],
-        separation_of=(None if comp is None else
-                       lambda label: sf.separation_m(g, comp["label"], label)),
-        **kw)
-    # The road-to-dock preview stamps the writer's INTEGER Heightmap lattice.
-    # Read those vertices in the producer itself; stage 9 must not interpolate
-    # half-grid settlement samples or issue a second unprovenanced terrain scan.
-    # Expand one metre before shifting at most half a metre, preserving every
-    # original boundary margin. PatchScan samples this NEW request geometry;
-    # no old field's coordinates or bytes are reinterpreted.
-    windows = tuple(replace(w, half=w.half+1.0,
-        cx=round(w.cx-w.half+w.step/2.0)+w.half-w.step/2.0,
-        cz=round(w.cz-w.half+w.step/2.0)+w.half-w.step/2.0)
-        for w in windows)
+        raise SystemExit(f"no {spawn_location!r} in {locations}; run_locscan.sh before trunk nomination")
+    spawn_xz = float(spawn["x"]), float(spawn["z"])
     shore_scope = _by_path("jumpstart_roads_shore_scope", HERE / "shore_scope.py")
-    windows = shore_scope.request_windows(windows)
     north = _by_path("jumpstart_roads_north_itinerary", HERE / "north_itinerary.py")
-    coarse = north.coarse_route(g, spawn_xz, preset=north_preset)
-    connectivity = shore_scope.connectivity_window(windows, north.WORLD_RADIUS_M)
-    windows = tuple(windows) + (connectivity,) + north.route_windows(coarse)
-    limit = ws.DEFAULT_WINDOW_BUDGET_BYTES if budget_bytes is None else budget_bytes
-    cost = ws.windows_bytes(windows)
-    if cost > limit:
-        raise SystemExit(
-            f"REFUSING field request: settlement, full waterfront search AND "
-            f"all eligible north frontier union tiles cost {cost / 1e6:.1f} MB "
-            f"against {limit / 1e6:.1f} MB. "
-            f"The {len(coarse['candidate_order'])} ordered 32m shore candidates "
-            "have NOT been capped or silently omitted; raise --budget-mb.")
-    # First read the COMPLETE rendered identity. Only then can this seed's
-    # actual major destination components nominate their shore/road windows.
-    # Both phases are real PatchScan requests; no synthetic subpatch aliases.
-    bootstrap_out = out.with_name(out.stem + ".connectivity-bootstrap" + out.suffix)
-    bootstrap_fields = request(ws.request_rows((connectivity,)), seed, bootstrap_out,
-                               vh_src=vh_src, sandbox=sandbox)
+    route = _by_path("jumpstart_roads_nomination_route", HERE / "route.py")
     topology = _by_path("jumpstart_shore_connectivity", HERE / "shore_connectivity.py")
     watermod = _by_path("jumpstart_shore_water", JUMPSTART / "crossings" / "water.py")
-    bootstrap_water = watermod.load(bootstrap_out, only={topology.PATCH_ID})
+    connectivity = shore_scope.connectivity_window(north.WORLD_RADIUS_M)
+    limit = ws.DEFAULT_WINDOW_BUDGET_BYTES if budget_bytes is None else budget_bytes
+    if ws.windows_bytes((connectivity,)) > limit:
+        raise SystemExit("REFUSING complete rendered bootstrap: declared byte budget is smaller than required world coverage")
+    owned_bootstrap = bootstrap_field is None
+    bootstrap_out = (out.with_name(out.stem+".connectivity-bootstrap"+out.suffix)
+                     if owned_bootstrap else Path(bootstrap_field))
+    if owned_bootstrap:
+        request(ws.request_rows((connectivity,)), seed, bootstrap_out,
+                vh_src=vh_src, sandbox=sandbox)
+    bootstrap_water, bootstrap_source = load_rendered_bootstrap(
+        bootstrap_out, seed, topology.PATCH_ID, watermod)
+    bootstrap_source["reused"] = not owned_bootstrap
     complete = topology.CompleteLand(bootstrap_water[topology.PATCH_ID], north.WORLD_RADIUS_M)
-    world_digest = hashlib.sha256(memoryview(
-        bootstrap_fields[topology.PATCH_ID].h).cast("B")).hexdigest()
-    ferry_windows, ferry_candidates = shore_scope.ferry_search(
-        windows, complete, spawn_xz,
-        ws.MIN_COMPONENT_AREA_M2 if min_area_m2 is None else min_area_m2)
+    world_digest = hashlib.sha256(memoryview(complete.field.heights).cast("B")).hexdigest()
+    biome_digest = hashlib.sha256(memoryview(complete.field.biomes).cast("B")).hexdigest()
+    phase = north.phase_policy(north_preset)
+    area_floor = ws.MIN_COMPONENT_AREA_M2 if min_area_m2 is None else min_area_m2
+    windows, nomination = shore_scope.rendered_role_windows(complete, spawn_xz,
+        biome_names=BIOME_NAMES, phase=phase, min_area_m2=area_floor,
+        bridge_max_span_m=float(route.Corridor.max_span_m),
+        physical_margin_m=HEIGHTMAP_ZONE_M/2,
+        half_max_m=ws.WINDOW_HALF_MAX_M if half_max_m is None else half_max_m,
+        step_m=ws.WINDOW_STEP_M if step_m is None else step_m, budget_bytes=limit)
+    nomination["source_height_sha256"] = world_digest
+    nomination["source_biome_sha256"] = biome_digest
+    # Issue a NEW aligned request. Never reinterpret any old rectangle/header.
+    windows = tuple(replace(w, half=w.half+1.0,
+        cx=round(w.cx-w.half+w.step/2.0)+w.half-w.step/2.0,
+        cz=round(w.cz-w.half+w.step/2.0)+w.half-w.step/2.0) for w in windows)
+    windows = shore_scope.request_windows(windows)
+    coarse = north.coarse_route(g, spawn_xz, preset=north_preset)
+    windows = tuple(windows) + (connectivity,) + north.route_windows(coarse)
+    ferry_windows, ferry_candidates = shore_scope.ferry_search(windows, complete, spawn_xz, area_floor)
     windows = tuple(windows) + ferry_windows
-    final_cost = ws.windows_bytes(windows)
-    if final_cost > limit:
-        raise SystemExit(f"REFUSING complete rendered ferry request: every major destination's shore/road/hull envelope costs {final_cost/1e6:.1f} MB against {limit/1e6:.1f} MB; {len(ferry_candidates)} measured components retained; raise --budget-mb")
-    del complete, bootstrap_water, bootstrap_fields
-    fields = request(ws.request_rows(windows), seed, out,
-                     vh_src=vh_src, sandbox=sandbox)
+    cost = ws.windows_bytes(windows)
+    if cost > limit:
+        raise SystemExit(f"REFUSING full rendered role/north/ferry request: {cost/1e6:.1f} MB "
+            f"against {limit/1e6:.1f} MB; every component/candidate retained; raise --budget-mb")
+    if request_only:
+        print(json.dumps(dict(seed=seed, output=str(out), bytes=cost,
+            bootstrap_source=bootstrap_source, trunk_nomination=nomination,
+            ferry_candidates=len(ferry_candidates),
+            windows=[asdict(w) for w in windows]), indent=2))
+        return {}, windows
+    del complete, bootstrap_water
+    fields = request(ws.request_rows(windows), seed, out, vh_src=vh_src, sandbox=sandbox)
     if hashlib.sha256(memoryview(fields[topology.PATCH_ID].h).cast("B")).hexdigest() != world_digest:
-        raise SystemExit("REFUSING ferry request: complete rendered world changed between connectivity and final scans; no old identity may authorize new shore geometry")
+        raise SystemExit("REFUSING final field: measured world differs from bootstrap; rerun without reuse, never adopt old component identity")
+    if hashlib.sha256(memoryview(fields[topology.PATCH_ID].biome).cast("B")).hexdigest() != biome_digest:
+        raise SystemExit("REFUSING final field: rendered biomes changed since trunk nomination; rerun with a fresh bootstrap")
     north.require_search_coverage(coarse, fields)
-    source_path = out.with_suffix(out.suffix + ".source.json")
+    source_path = out.with_suffix(out.suffix+".source.json")
     source = json.loads(source_path.read_text())
     with grid.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != coarse_digest:
-            raise SystemExit("REFUSING ferry request receipt: coarse grid changed during PatchScan")
-    source.update(coarse_grid=str(grid.resolve()),
-                  coarse_grid_sha256=coarse_digest,
-                  locations=str(Path(locations).resolve()),
-                  ferry_search=ferry_candidates,
-                  ferry_search_policy="east-major-components-rendered-complete-v2",
-                  rendered_connectivity=dict(schema_version=1, patch=topology.PATCH_ID,
-                      radius_m=north.WORLD_RADIUS_M, connectivity=8,
-                      height_sha256=world_digest))
-    source_path.write_text(json.dumps(source, indent=2) + "\n")
-    for generated in (bootstrap_out, bootstrap_out.with_suffix(bootstrap_out.suffix + ".source.json"),
-                      bootstrap_out.with_suffix(".req.tsv")):
-        generated.unlink(missing_ok=True)
+            raise SystemExit("REFUSING final source: coarse north-request grid changed during scan")
+    source.update(coarse_grid=str(grid.resolve()), coarse_grid_sha256=coarse_digest,
+        locations=str(Path(locations).resolve()), bootstrap_source=bootstrap_source,
+        trunk_nomination=nomination, ferry_search=ferry_candidates,
+        ferry_search_policy="east-major-components-rendered-complete-v2",
+        rendered_connectivity=dict(schema_version=1, patch=topology.PATCH_ID,
+            radius_m=north.WORLD_RADIUS_M, connectivity=8, height_sha256=world_digest))
+    source_path.write_text(json.dumps(source, indent=2)+"\n")
+    if owned_bootstrap:
+        for generated in (bootstrap_out, bootstrap_out.with_suffix(bootstrap_out.suffix+".source.json"),
+                          bootstrap_out.with_suffix(".req.tsv")):
+            generated.unlink(missing_ok=True)
     return fields, windows
 
 
@@ -482,13 +502,14 @@ def zone_field_digest(fld: Field, zx: int, zz: int) -> str:
     """
     import hashlib
 
-    cx, cz = zx * 64.0, zz * 64.0
+    cx, cz = zx * HEIGHTMAP_ZONE_M, zz * HEIGHTMAP_ZONE_M
     rows = []
-    for y in range(65):
-        z = cz + (y - 32)
-        row = np.empty(65, dtype="<f4")
-        for x in range(65):
-            row[x] = fld.at(cx + (x - 32), z)
+    n = int(HEIGHTMAP_ZONE_M) + 1
+    for y in range(n):
+        z = cz + (y - HEIGHTMAP_ZONE_M/2)
+        row = np.empty(n, dtype="<f4")
+        for x in range(n):
+            row[x] = fld.at(cx + (x - HEIGHTMAP_ZONE_M/2), z)
         rows.append(row)
     return hashlib.sha256(np.concatenate(rows).tobytes()).hexdigest()
 
@@ -515,10 +536,15 @@ if __name__ == "__main__":
     req.add_argument("--out", required=True)
     req.add_argument("--vh-src", default=str(DEFAULT_VH_SRC))
     req.add_argument("--sandbox", default="/tmp/patchscan/vh")
-    req.add_argument("--half-max-m", type=float)
+    req.add_argument("--half-max-m", type=float,
+                     help="partial-view cap for non-trunk outliers; actual trunk/candidate bboxes stay complete")
     req.add_argument("--min-area-m2", type=float)
     req.add_argument("--budget-mb", type=float)
     req.add_argument("--north-preset", help="shipped progression preset for north terrain coverage")
+    req.add_argument("--bootstrap-field",
+                     help="read-only genuine complete rendered field; its original bound receipt is mandatory")
+    req.add_argument("--request-only", action="store_true",
+                     help="validate --bootstrap-field and print the computed request JSON; no scans/writes")
     req.add_argument("--north-coverage", choices=("ordered-frontier-union-v1",),
                      default="ordered-frontier-union-v1",
                      help="provenance contract: scan the union of ALL eligible frontier corridors")
@@ -537,10 +563,13 @@ if __name__ == "__main__":
         fields, windows = request_for_seed(
             seed, args.grid, args.out, args.locations,
             north_preset=args.north_preset,
+            bootstrap_field=args.bootstrap_field, request_only=args.request_only,
             vh_src=Path(args.vh_src), sandbox=args.sandbox,
             half_max_m=args.half_max_m, min_area_m2=args.min_area_m2,
             budget_bytes=None if args.budget_mb is None
             else int(args.budget_mb * 1024 * 1024))
+        if args.request_only:
+            raise SystemExit(0)
         for w in windows:
             print(f"{w.fid:24s} ({w.cx:9.1f},{w.cz:9.1f}) half={w.half:6.0f}  {w.role}")
         print(f"{args.out}: {len(fields)} windows, "

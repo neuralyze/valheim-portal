@@ -160,6 +160,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ruled out without searching the entire bank. Other paths are unchanged.
 - When the first road attachment to a pad needs a steeper fit, try other
   eligible connections to the same pad before retaining the overgrade road.
+- Fresh seed scans derive road trunk roles from the complete rendered
+  Heightmap, not coarse island rank. A missing bridgeable secondary is
+  reported as unmet rather than assigned to an unrelated island.
 - Crossing search reuses verified Heightmap tiles from immutable measurements.
   Partial tiles still report the same missing or disagreeing samples.
 - Long switchback routes keep their corners without exhausting the Python
