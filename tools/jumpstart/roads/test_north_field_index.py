@@ -3,6 +3,7 @@ import math
 from pathlib import Path
 import sys
 import unittest
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -267,6 +268,22 @@ class NorthFieldIndexTests(unittest.TestCase):
         removed, _ = N.planned_surface(fields, [], None)
         with self.assertRaises(ValueError):
             removed.at(128.25, 128.75)
+
+    def test_planned_bed_does_not_grade_through_observed_standing_ground(self):
+        providers = SimpleNamespace(writer_keepouts=lambda _: [], _PLAN_PAD_KEEPOUTS=None,
+                                    _PLAN_PLACED_OBJECTS=None)
+        terrain = field("trial", -128., -128., n=257)
+        terrain.h.fill(40.)
+        fields = {terrain.id: terrain}
+        road = dict(id="road", nodes=[[-18., 0.], [18., 0.]],
+                    profile_y=[43., 43.], is_bridge=[False, False], width_m=4.)
+        unoccupied, _ = N.planned_surface(fields, [road], providers)
+        providers._PLAN_PLACED_OBJECTS = [(0., 4.)]
+        occupied, _ = N.planned_surface(fields, [road], providers)
+        self.assertGreater(unoccupied.at(0., 4.)[0], 42.)
+        self.assertEqual(occupied.at(0., 4.), (40., 40., 0.))
+        self.assertEqual(occupied.at(0., 0.)[0], 43.)
+        self.assertEqual(occupied.at(12., 4.), unoccupied.at(12., 4.))
 
 
 if __name__ == "__main__":

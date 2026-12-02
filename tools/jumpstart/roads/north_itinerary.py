@@ -987,7 +987,8 @@ def planned_surface(fields, segments, net):
             continue
         patches = scoped_writer_patches(fields, zones, index=field_index)
         comps, _ = ribbon.stamp(sg, patches, zones, pads,
-                                poi_keepouts=net.writer_keepouts(zones))
+                                poi_keepouts=net.writer_keepouts(zones),
+                                placed_objects=net._PLAN_PLACED_OBJECTS)
         compiled.append(comps)
         print(f"north terrain complete {terrain_index}/{len(segments)} "
               f"{sg['id']} zones={len(zones)}", flush=True)
@@ -1175,7 +1176,7 @@ def evaluate_candidate(coarse, candidate_id, fields, base, crossings, net, censu
     """Keep production and acceptance replay on identical read-only providers."""
     import ribbon
     saved = (net.SEED, net.WORLD, net._PLAN_PATCHES, net._PLAN_KEEPOUTS,
-             net._PLAN_PAD_KEEPOUTS)
+             net._PLAN_PAD_KEEPOUTS, net._PLAN_PLACED_OBJECTS)
     pads = ribbon.pad_keepouts_from_chain(
         [], [], planned=ribbon.planned_pad_claims(worldseed.world(), worldseed.seed()))
     try:
@@ -1183,10 +1184,11 @@ def evaluate_candidate(coarse, candidate_id, fields, base, crossings, net, censu
         net._PLAN_PATCHES = lambda _fld, zones: scoped_writer_patches(fields, zones)
         net._PLAN_KEEPOUTS = net.writer_keepouts
         net._PLAN_PAD_KEEPOUTS = lambda: pads
+        net._PLAN_PLACED_OBJECTS = None if census is None else census.placed_positions()
         return _evaluate_candidate(coarse, candidate_id, fields, base, crossings, net, census, state)
     finally:
         (net.SEED, net.WORLD, net._PLAN_PATCHES, net._PLAN_KEEPOUTS,
-         net._PLAN_PAD_KEEPOUTS) = saved
+         net._PLAN_PAD_KEEPOUTS, net._PLAN_PLACED_OBJECTS) = saved
 
 
 def select_frontier(coarse, evaluate):

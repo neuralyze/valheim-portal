@@ -175,6 +175,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   including private fresh-seed runs outside the checkout.
 - Road regrading preserves earlier arrivals by correcting the changed ground
   that worsened a berm, without forcing unrelated terrain back to old heights.
+- North road and ferry previews use the same surveyed ground-freezing objects
+  as the road writer instead of grading under standing objects.
 - Crossing search reuses verified Heightmap tiles from immutable measurements.
   Partial tiles still report the same missing or disagreeing samples.
 - Long switchback routes keep their corners without exhausting the Python
