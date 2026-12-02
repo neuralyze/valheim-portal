@@ -177,8 +177,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that worsened a berm, without forcing unrelated terrain back to old heights.
 - North road and ferry previews use the same surveyed ground-freezing objects
   as the road writer instead of grading under standing objects.
-- Northern docks and ferries refuse to build when a land approach is missing
-  or the emitted trunk does not reach the itinerary's junction.
+- Northern approaches, docks and ferries wait for their generated road ground.
+  The transport writer also checks the emitted trunk reaches the junction.
 - Fine placement checks use the declared rectangle and orientation for slope,
   biome and freeboard instead of measuring an unrelated square.
 - Crossing search reuses verified Heightmap tiles from immutable measurements.

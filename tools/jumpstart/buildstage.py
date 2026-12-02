@@ -160,13 +160,10 @@ class BuildStep:
     # someone writes a second reader of the same corpus.  Empty for the
     # inherited row, which runs over nothing.  See UNIT_BLOCK_DEPENDS_ON.
     domain: str = ""
-    # THE GROUND ONE OF THIS STEP'S UNITS STANDS ON IN ANOTHER DOMAIN, read
-    # off the corpus: {unit: {domain: (units, ...)}}.  A crossing is not a
-    # segment, so the domain rule alone can only report a refused segment
-    # as a DEBT to the deck on it -- and a deck whose bank was never graded
-    # has no bench to step from.  This names the pairing EXPLICITLY, from
-    # the corpus that states it, instead of guessing it from the strings.
-    # See STANDS_ON_DEPENDS_ON.
+    # THE GROUND THIS UNIT STANDS ON: {unit: {domain: (units, ...)}}.
+    # Within its own domain the listed units must already finish this step.
+    # Across domains the pairing identifies the exact upstream unit (e.g.
+    # a crossing's abutment road), rather than reporting unscoped debt.
     stands_on: Callable[[Scope], dict[str, dict[str, tuple[str, ...]]]] \
         | None = None
 
@@ -342,6 +339,32 @@ def _north_itinerary(s: Scope) -> dict:
     from roads import north_transport
     return north_transport.load_itinerary(worldseed.north_path(s.seed),
                                           s.seed, s.world, for_write=True)
+
+
+def _north_road_ground(s: Scope) -> dict[str, dict[str, tuple[str, ...]]]:
+    """Use the generated trunk and land joins, never a standing route name."""
+    if not worldseed.north_path(s.seed).is_file():
+        return {}
+    doc = _north_itinerary(s)
+    attachment = doc.get("attachment") or {}
+    root, parent = attachment.get("node"), attachment.get("segment_id")
+    if root not in doc["nodes"] or not parent:
+        raise SystemExit("north road ground has no generated trunk attachment")
+    by_end = {root: parent}
+    for edge in doc["road_edges"]:
+        if edge["b"] in by_end:
+            raise SystemExit(f"north road {edge['id']} repeats a land arrival node")
+        by_end[edge["b"]] = edge["id"]
+    ferry_arrivals = {doc["terminals"][p["b"]]["node_id"] for p in doc["transport"]}
+    out = {}
+    for edge in doc["road_edges"]:
+        source = edge["a"]
+        if source in by_end:
+            out[edge["id"]] = {"segment": (by_end[source],)}
+        elif source not in ferry_arrivals:
+            raise SystemExit(f"north road {edge['id']} has no land or ferry predecessor")
+    return out
+
 
 def _shore_sites(s: Scope) -> list[dict]:
     from roads import shores
@@ -792,6 +815,7 @@ BUILD_STEPS: tuple[BuildStep, ...] = (
                  "emitted immediately before the write it enables, and it is "
                  "declared below in that order.",
         units=_segment_units, argv=_av_road_ground, domain="segment",
+        stands_on=_north_road_ground,
         records=(("road", "zones_generate"), ("road", "terrain_write")),
         records_ordered=True,
     ),
@@ -2198,8 +2222,11 @@ def _run(rt: Runtime, through: int = 99,
         log.append({"step": st.ordinal, "name": st.name,
                     "blocked": sorted(blocked),
                     "debt": {k: sorted(v) for k, v in debt.items()}})
+        completed = set()
         for unit in units:
-            if unit in blocked:
+            pending_ground = [u for u in ground.get(unit, {}).get(st.domain, ())
+                              if u not in completed]
+            if unit in blocked or pending_ground:
                 # WHICH STEP REFUSED WHICH GROUND: the unit itself, or the
                 # units of another domain it stands on.
                 stood = {unit}
@@ -2207,6 +2234,10 @@ def _run(rt: Runtime, through: int = 99,
                     stood |= set(dom_units)
                 who = sorted(f"{n}: {sorted(u & stood)}"
                              for n, u in refused.items() if u & stood)
+                if pending_ground:
+                    who.append(f"{st.name}: not completed {pending_ground}")
+                    refused.setdefault(st.name, set()).add(unit)
+                    worst = worst or 4
                 sys.stderr.write(
                     f"[{st.ordinal}/{steps[-1].ordinal}] {st.name} {unit}: "
                     f"BLOCKED -- {who} refused this unit or the ground it "
@@ -2318,6 +2349,8 @@ def _run(rt: Runtime, through: int = 99,
             if unit_rc:
                 refused.setdefault(st.name, set()).add(unit)
                 worst = worst or unit_rc
+            else:
+                completed.add(unit)
     if refused:
         total = sum(len(u) for u in refused.values())
         sys.stderr.write(
@@ -3012,8 +3045,10 @@ def _collar_retry_run(resume_after: bool = False) -> dict:
                 "'--no-connection-collar' in sys.argv else 7)" % unit)
         return [[PY, "-S", "-c", code]]
 
+    # This fixture has no world plan; exercise the writer retry, not road admission.
     steps = (dc_replace(_step("road_ground"),
-                        units=lambda s: ["T6", "S7"], argv=av),)
+                        units=lambda s: ["T6", "S7"], argv=av,
+                        domain="collar-fixture", stands_on=None),)
     with tempfile.TemporaryDirectory(prefix="buildstage-collar-") as tmp:
         scope = Scope("SelftestCollar", "SelftestCollar", Path(tmp),
                       Path(tmp), Path(tmp))
@@ -3034,6 +3069,62 @@ def _collar_retry_run(resume_after: bool = False) -> dict:
             "rcs": [(e["unit"], e["rc"]) for e in rows],
             "flagged": [e["unit"] for e in rows
                         if "--no-connection-collar" in e["cmd"]]}
+
+
+def _north_ground_order_case(trunk_refuses=True) -> bool:
+    """A failed trunk must not let attached ground or lamps stand by name."""
+    import contextlib
+    import io
+    import tempfile
+    from unittest.mock import patch
+    import yaml
+
+    def av(_rt, unit):
+        code = 7 if trunk_refuses and unit == "base" else 0
+        return [[PY, "-S", "-c", f"raise SystemExit({code})"]]
+
+    units = ["base", "near", "near-next", "far", "sibling"]
+    terrain = dc_replace(_step("road_ground"), units=lambda s: units, argv=av)
+    lights = dc_replace(_step("roadside"), units=lambda s: units, argv=av)
+    with tempfile.TemporaryDirectory(prefix="buildstage-north-ground-") as tmp:
+        root = Path(tmp)
+        name = "SelftestNorth"
+        scope = Scope(name, name, root, root, root)
+        path = root / "north.yaml"
+        path.write_text(yaml.safe_dump(dict(
+            schema_version=1, seed=name, world=name, provisional=False,
+            attachment=dict(node="root", segment_id="base"),
+            nodes={n: {"xz": xy} for n, xy in dict(
+                root=[0, 0], joint=[1, 0], quay=[2, 0],
+                beach=[100, 0], end=[110, 0]).items()},
+            road_edges=[dict(id="near", a="root", b="joint"),
+                        dict(id="near-next", a="joint", b="quay"),
+                        dict(id="far", a="beach", b="end")],
+            terminals={
+                "north-dock-near": dict(segment_id="near-next", node_id="quay",
+                                        xz=[2, 0], sea_xz=[2, 10], final_departure=False),
+                "north-dock-far": dict(segment_id="far", node_id="beach",
+                                       xz=[100, 0], sea_xz=[100, 10], final_departure=False),
+                "north-dock-end": dict(segment_id="far", node_id="end",
+                                       xz=[110, 0], sea_xz=[110, 10], final_departure=True)},
+            transport=[dict(id="voyage", a="north-dock-near", b="north-dock-far",
+                            sea_route=[[2, 10], [100, 10]])],
+            final_departure="north-dock-end")))
+        with (patch.object(worldseed, "north_path", return_value=path),
+              patch(f"{__name__}.road_requirement_status", return_value={"pass": True}),
+              contextlib.redirect_stderr(io.StringIO())):
+            status = run(Runtime(scope, "Selftest"), steps=(terrain, lights))
+        journal = json.loads((root / "build" / "buildstage.json").read_text())
+    ran = {(r["name"], r["unit"]) for r in journal if r.get("rc") == 0}
+    blocked = {(r["name"], r["unit"]) for r in journal if r.get("blocked_by")}
+    if not trunk_refuses:
+        return status == 0 and not blocked and ran == {
+            (step.name, sid) for step in (terrain, lights) for sid in units}
+    return (status == 7
+            and ran == {(step.name, sid) for step in (terrain, lights)
+                        for sid in ("far", "sibling")}
+            and {(step.name, sid) for step in (terrain, lights)
+                 for sid in ("near", "near-next")} <= blocked)
 
 
 def _declared_site_unit_case() -> bool:
@@ -4077,6 +4168,11 @@ def selftest() -> int:
                                "permutation checks nothing", n=1),
                neuter=_neuter("table ordinal reversed"),
                neuters="table ordinal reversed"),
+        R.Case("north_road_ground_waits_for_its_exact_land_predecessor", False,
+               lambda: finding(_north_ground_order_case()
+                               and _north_ground_order_case(trunk_refuses=False),
+                               "refused trunk blocks attached road ground and lamps, "
+                               "not the far ferry bank or independent roads")),
         R.Case("a_lamp_on_a_segment_whose_grade_was_refused_is_refused", True,
                lambda: finding(not _lamp_on_ungraded_segment_refused(),
                                "roadside consumes road_ground and draws the "
