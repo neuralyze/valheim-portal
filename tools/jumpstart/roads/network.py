@@ -1905,6 +1905,7 @@ def _measure_writer_water(seg, patches, zones, pads, discs, placed):
     tol = ribbonmod.appliedmod.AUTHOR_TOLERANCE_M
     taken_after: dict[tuple[int, int], float] = {}
     taken_gen: dict[tuple[int, int], float] = {}
+    minor_after: dict[tuple[int, int], float] = {}
     for sx, sz, delta in ribbonmod.encoded_height_vertices(comps):
         g = ground(sx, sz)
         if g is None:
@@ -1912,9 +1913,12 @@ def _measure_writer_water(seg, patches, zones, pads, discs, placed):
         after = g + delta
         if abs(after - g) > tol:
             taken_after[sx, sz], taken_gen[sx, sz] = after, g
+        elif after != g:
+            minor_after[sx, sz] = after
     rim = J.rim_transfer(
         taken_after, lambda sx, sz: ground(float(sx), float(sz)), None,
         top=1_000_000,
+        minor_after=minor_after,
         height_after=finished)
     refused_at = ribbonmod.refused_at_of(st)
     plane_at: dict[tuple[int, int], float] = {}

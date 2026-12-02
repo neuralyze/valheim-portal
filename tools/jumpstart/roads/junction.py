@@ -2287,7 +2287,7 @@ def rim_of(taken) -> set[tuple[int, int]]:
 
 def rim_transfer(taken_after: dict, height_now, author_now=None, *,
                  height_after, limit_m: float = SLIDE_PER_M,
-                 top: int = 40) -> dict:
+                 top: int = 40, minor_after: dict | None = None) -> dict:
     """Does this write leave a step a walker cannot take AT THE RIM of the
     ground it takes?
 
@@ -2298,6 +2298,9 @@ def rim_transfer(taken_after: dict, height_now, author_now=None, *,
     whose taken set IS everything it writes passes the same function twice
     and says so; `ribbon.py` does not -- see RIM_STEP_DEPENDS_ON.
     `author_now` is optional and only names who is being stepped away from.
+    `minor_after` adds actual writes below the caller's ownership tolerance.
+    Include their exterior edges without absorbing the existing ownership
+    rim where it borders a minor write.
 
     JUDGED AS A DELTA, NEVER AS A STATE, which is `reemit.py`'s rule pointed
     at geometry instead of at time.  A rim pair already over the limit before
@@ -2319,11 +2322,16 @@ def rim_transfer(taken_after: dict, height_now, author_now=None, *,
     absent-versus-empty failure this whole family of gates exists to refuse.
     """
     taken = {(int(x), int(z)): float(y) for (x, z), y in taken_after.items()}
+    minor = minor_after or {}
     rim = rim_of(taken)
+    if minor:
+        rim.update(rim_of(minor) - taken.keys())
 
     def after_or_now(s):
         if s in taken:
             return taken[s]
+        if s in minor:
+            return minor[s]
         return height_after(s[0], s[1])
 
     caused, pre_existing = [], []
@@ -2338,13 +2346,17 @@ def rim_transfer(taken_after: dict, height_now, author_now=None, *,
         if rn is None or rb is None:
             unreadable += 1
             continue
+        minor_rim = r in minor
         for dx in (-1, 0, 1):
             for dz in (-1, 0, 1):
                 t = (r[0] + dx, r[1] + dz)
-                if t not in taken:
-                    continue
+                ta = taken.get(t)
+                if ta is None:
+                    if minor_rim or t not in minor:
+                        continue
+                    ta = minor[t]
                 diagonal = dx != 0 and dz != 0
-                ta, tn = taken[t], height_now(t[0], t[1])
+                tn = height_now(t[0], t[1])
                 if diagonal:
                     # the two corners this move shares, each route judged as
                     # two 1 m edges, and the EASIER route decides
@@ -2399,7 +2411,7 @@ def rim_transfer(taken_after: dict, height_now, author_now=None, *,
                 "sample nobody disagreed about is invisible to it, which is "
                 "how a restitution moves its own cliff onto the segment it "
                 "takes from instead of removing it.",
-        "taken_samples": len(taken),
+        "taken_samples": len(taken) + len(minor),
         "rim_samples": len(rim),
         "rim_pairs_judged": judged,
         "rim_samples_unreadable": unreadable,

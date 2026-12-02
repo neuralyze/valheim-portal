@@ -5594,6 +5594,7 @@ def judge_rim(seg: dict, comps: dict, st: dict, patches: dict, live,
     taken_after: dict[tuple[int, int], float] = {}
     taken_now: dict[tuple[int, int], float] = {}
     taken_gen: dict[tuple[int, int], float] = {}
+    minor_after: dict[tuple[int, int], float] = {}
     rim_gen_missing = 0
     for sx, sz, delta in encoded_height_vertices(comps):
         gen = appliedmod.generated_at(patches, float(sx), float(sz))
@@ -5602,11 +5603,14 @@ def judge_rim(seg: dict, comps: dict, st: dict, patches: dict, live,
             continue
         after = gen + delta
         now = gen + live.delta_at(float(sx), float(sz))
-        # Carried compiler samples and unchanged handoffs do not move ground.
+        # Ownership and water do not change for sub-tolerance nudges.
+        # Their edges still count for physical traversal.
         if abs(after - now) > appliedmod.AUTHOR_TOLERANCE_M:
             taken_after[(sx, sz)] = after
             taken_now[(sx, sz)] = now
             taken_gen[(sx, sz)] = gen
+        elif after != now:
+            minor_after[(sx, sz)] = after
 
     _gcache: dict[tuple[int, int], float | None] = {}
 
@@ -5623,12 +5627,9 @@ def judge_rim(seg: dict, comps: dict, st: dict, patches: dict, live,
     def _height_after(sx: int, sz: int):
         """The applied height ONCE THIS WRITE HAS LANDED.
 
-        Not `_height_now`: the rim is derived from `taken`, which is "moved by
-        more than AUTHOR_TOLERANCE" and is therefore a SUBSET of "written by
-        this write".  A rim sample this write nudges by millimetres still
-        moves, and the walker stands on the moved ground.  And not
-        `delta_at(comps)` for a whole emitted zone either: the carried-forward
-        union is applied AFTER this gate, so here `comps` is this write alone
+        Not `_height_now`: even a millimetre's nudge changes the surface.
+        Nor `delta_at(comps)` for a whole emitted zone: the carried-forward
+        union is applied AFTER this gate, so `comps` is this write alone
         -- see RIM_AFTER_SURFACE_DEPENDS_ON for the T8 phantom that read.
         """
         future = pad_keepouts.finished_y(sx, sz)
@@ -5646,7 +5647,8 @@ def judge_rim(seg: dict, comps: dict, st: dict, patches: dict, live,
                                    # EVERY caused row: each is given its own
                                    # owner below, and a row the list cut off
                                    # is an owner nobody read.
-                                   top=max(40, 8 * len(taken_after)))
+                                   top=max(40, 8 * (len(taken_after) + len(minor_after))),
+                                   minor_after=minor_after)
     # A CAUSED STEP WHOSE RIM IS A PAD THE BUILD LAYS NEXT is judged against
     # that pad's datum -- see PLANNED_PAD_RIM_DEPENDS_ON.  The rows owed are
     # recorded on the write (`rim.owed_to_planned_pads`), not dropped.

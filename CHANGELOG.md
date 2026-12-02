@@ -263,6 +263,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for an unchanged sample in the owning zone.
 - Diagonal rim checks compare the best walking path on each surface, so
   losing a previously safe corner is reported as a new unsafe step.
+- Road previews and writes check sub-centimetre compiler changes for new
+  unsafe rim steps without changing the ownership threshold.
 - Later road writes compare individual arrival berms and transitions, so
   a pre-existing worse defect cannot hide a newly broken step.
 - Writer-water continuation can advance through the original eligible

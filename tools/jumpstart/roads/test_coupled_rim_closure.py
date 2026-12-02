@@ -259,6 +259,31 @@ class EmittedRimTests(unittest.TestCase):
         self.assertAlmostEqual(rows[0]["step_before_m"], .7)
         self.assertAlmostEqual(rows[0]["step_after_m"], .9)
 
+    def test_subcentimetre_road_write_can_create_unsafe_rim(self):
+        patch = R._flat_patch(0, 0, lambda x, z: 39.22 if (x, z) == (1, 0) else 40.)
+        comp = R.tcdata.Compiler(0, 0)
+        i = R.tcdata.PITCH // 2
+        comp.set_height(i, i, .004)
+        judged = self.judge({(0, 0): comp}, {"z_0_0": patch})
+        self.assertNotIn((0, 0), judged["taken_after"])
+        rows = [row for row in judged["rim"]["caused_rows"]
+                if row["taken_xz"] == [0, 0] and row["rim_xz"] == [1, 0]]
+        self.assertEqual(len(rows), 1)
+        self.assertAlmostEqual(rows[0]["step_before_m"], .780)
+        self.assertAlmostEqual(rows[0]["step_after_m"], .784)
+
+    def test_minor_write_does_not_absorb_the_existing_ownership_rim(self):
+        patch = R._flat_patch(0, 0, lambda x, z: 39.42 if (x, z) == (1, 0) else 40.)
+        comp = R.tcdata.Compiler(0, 0)
+        i = R.tcdata.PITCH // 2
+        comp.set_height(i, i, .2)
+        comp.set_height(i + 1, i, -.004)
+        judged = self.judge({(0, 0): comp}, {"z_0_0": patch})
+        rows = [row for row in judged["rim"]["caused_rows"]
+                if row["taken_xz"] == [0, 0] and row["rim_xz"] == [1, 0]]
+        self.assertEqual(len(rows), 1)
+        self.assertAlmostEqual(rows[0]["step_after_m"], .784)
+
     def test_arrival_pin_follows_only_same_owner_and_datum_lattice_overlap(self):
         def pad(id, x, z=0., *, owner='town', y=46.29, role='site_pad'):
             return dict(site_id=id, name=id, x=x, z=z, hw=1.25, hd=1.25, datum_y=y,
