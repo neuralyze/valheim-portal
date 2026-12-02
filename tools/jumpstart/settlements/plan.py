@@ -48,6 +48,7 @@ import json
 import math
 import os
 import sys
+from functools import cache
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -2191,7 +2192,11 @@ def build(picker: S.Picker, run_interior: bool = True,
     # over this seed's windows, so a site no road can reach is portal-only
     # with numbers instead of an edge nothing routes.
     site_reach = RR.SiteReach(picker.fields, picker.loc_path)
-    ocean = {pid: S.ocean_distance(picker.fields[pid]) for pid in picker.fields}
+
+    @cache
+    def ocean(patch: str) -> np.ndarray:
+        # Reported for selected sites only; unselected windows need no EDT.
+        return S.ocean_distance(picker.fields[patch])
 
     # THE HUMAN-DECLARED SITES CLAIM THEIR GROUND FIRST (and only when a seed
     # declares any: a seed without one keeps a byte-identical plan).
@@ -2233,7 +2238,7 @@ def build(picker: S.Picker, run_interior: bool = True,
         town["search_rank"] = pick["rank"]
         town["centre_declared"] = pick["declared_xz"] is not None
         town["dist_wet_cell_m"] = round(float(picker.water(site.patch)[iz, ix]), 1)
-        town["dist_navigable_water_m"] = round(float(ocean[site.patch][iz, ix]), 1)
+        town["dist_navigable_water_m"] = round(float(ocean(site.patch)[iz, ix]), 1)
         town["dist_spawn_m"] = site.dist_spawn_m
         town["island"] = site_island(islands, picker, site.patch, site.x, site.z)
         town["road"] = site_reach.verdict(
@@ -2318,7 +2323,7 @@ def build(picker: S.Picker, run_interior: bool = True,
             "ground_y": round(float(f.h[iz, ix]), 2),
             "rise_160m_m": round(block_rise(picker, o["patch"], pad["x"], pad["z"]), 1),
             "dist_wet_cell_m": round(float(picker.water(o["patch"])[iz, ix]), 1),
-            "dist_navigable_water_m": round(float(ocean[o["patch"]][iz, ix]), 1),
+            "dist_navigable_water_m": round(float(ocean(o["patch"])[iz, ix]), 1),
             "dist_spawn_m": round(math.hypot(pad["x"] - picker.loc.spawn[0],
                                              pad["z"] - picker.loc.spawn[1]), 1),
             "nearest_location": picker.loc.nearest(pad["x"], pad["z"]),

@@ -242,6 +242,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the joint solve, even when the writer's water check passes.
 - Settlement replanning keeps town buildings clear of structures found in
   the world survey, using the same clearing radius as construction.
+- Settlement planning computes navigable-water distances only for windows
+  containing selected sites, using the same measured heights.
 - Settlement planning reads native terrain through the shared array decoder,
   so large scans no longer expand every height and biome into Python objects.
 - Restore the scalar Heightmap and empty-bank regression cases used by
