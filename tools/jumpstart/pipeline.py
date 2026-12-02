@@ -2166,6 +2166,7 @@ def _run(scope: Scope, through: int, stages: tuple[Stage, ...] = STAGES,
       --from K   K and every later stage through `through`, unconditionally,
                  and NOTHING below K whatever its state: a stage below K that
                  is not current is printed as left standing, never run.
+                 Inherited refinement verdicts are still checked read-only.
       --force    every stage through `through` -- unchanged, a deliberate
                  full redo, stage 1 included.
 
@@ -2231,6 +2232,10 @@ def _run(scope: Scope, through: int, stages: tuple[Stage, ...] = STAGES,
                     f"--from {bound} leaves it standing (never run): "
                     f"{_not_current(row)[:300]}\n")
             log.append(entry)
+            if st.refines is not None and row["present"]:
+                rc = _refine(scope, st, stages, root, log, journal, ran, bound)
+                if rc != 0:
+                    return rc
             continue
         upstream = _reproduced_upstream(st, owners, ran)
         if not named and row["satisfied"] and not upstream:
@@ -2423,20 +2428,23 @@ def _refine(scope: Scope, st: Stage, stages: tuple[Stage, ...], root: Path,
         if completed == CENSUS_ROUNDS_MAX:
             break
         rnd = completed + 1
-        may = (name in ran or (bound is not None and early.ordinal >= bound)
-               or not early.writes_world)
+        before_start = bound is not None and st.ordinal < bound
+        may = not before_start and (
+            name in ran or (bound is not None and early.ordinal >= bound)
+            or not early.writes_world)
         if not may:
             redo = _redo_command(scope, early.ordinal, st.ordinal)
+            why = (f"{st.name} is below --from {bound}" if before_start
+                   else f"{name} writes the live world")
             log.append({"stage": st.ordinal, "name": st.name, "rc": 9,
                         "refused": f"{st.name} wants {n} unit(s) of {name} "
-                                   "and this run may not re-run it "
-                                   "(it WRITES THE LIVE WORLD)",
+                                   f"and this run may not refine it ({why})",
                         "redo": redo})
             journal.write_text(json.dumps(log, indent=1))
             sys.stderr.write(
                 f"\n{st.name!r} WANTS {n} unit(s) its {name!r} stage has not "
-                f"read, and {name!r} writes the live world, so this run does "
-                f"not re-run it. The plan stands with those legs refused and "
+                f"read. This run cannot refine it: {why}. "
+                f"The plan stands with those legs refused and "
                 f"the cells named. To read them and re-route:\n  {redo}\n")
             return 9
         why = (f"fixed point round {rnd}/{CENSUS_ROUNDS_MAX}: {st.name!r} "
@@ -3268,7 +3276,8 @@ def _resumed_route_keeps_its_refusal() -> bool:
         stages = (*route, rows[2])
         if _fx_run(scope, stages, through=2) != 9:
             return False
-        return (_fx_run(scope, stages) == 9
+        return (all(_fx_run(scope, stages, from_=start) == 9
+                    for start in (None, 3))
                 and not (scope.work / "out3").exists()
                 and _ran(scope, 1) == _ran(scope, 2) == 1)
 
@@ -3287,7 +3296,8 @@ def _unread_ground_blocks_construction() -> bool:
             return False
         # Once the world-writing survey is current, a normal resume has
         # no authority to read even the single remaining cell.
-        return (_fx_run(scope, stages) == 9
+        return (all(_fx_run(scope, stages, from_=start) == 9
+                    for start in (None, 3))
                 and not (scope.work / "out3").exists()
                 and _ran(scope, 1) == CENSUS_ROUNDS_MAX + 1)
 

@@ -232,6 +232,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of starting construction.
 - Road survey debt blocks construction when the survey limit is reached
   or the current run is not authorized to collect more observations.
+- Starting directly at construction with `--from` also checks inherited
+  route refusals, without rerunning the skipped survey or route.
 - Settlement planning reads native terrain through the shared array decoder,
   so large scans no longer expand every height and biome into Python objects.
 - Restore the scalar Heightmap and empty-bank regression cases used by
