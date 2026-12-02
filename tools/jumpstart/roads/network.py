@@ -1542,7 +1542,7 @@ def trim_terminal_crossing(seg: dict, kw: dict, ww: dict, *, build, refusal,
         except ValueError as exc:
             row["declined"] = f"unbuildable: {str(exc)[:160]}"
             break
-        why = refusal(cand)
+        why = refusal(cand) or _grade_preservation_refusal(cur, cand)
         if why is not None and _TERMINAL_CROSSING_MODE != "forced":
             row["declined"] = f"refused by the plan: {why}"
             break
@@ -5013,6 +5013,21 @@ def _cap_crossing_profile(seg, joint, ceilings):
     return result, {**joint, "hi": upper, "y0": y, "native_basis": basis}
 
 
+def _grade_preservation_refusal(current: dict, candidate: dict) -> str | None:
+    """A water remedy cannot lose an existing authored-grade fit.
+
+    A relaxed base profile is still useful for diagnosing water and coverage;
+    its named-road admission remains the responsibility of the final gate.
+    """
+    cls = current.get("cls", "")
+    measure = road_requirements.measure_ground_grade
+    grade_refusal = road_requirements.ground_grade_refusal
+    why = grade_refusal(measure(candidate), cls)
+    if why is not None and grade_refusal(measure(current), cls) is None:
+        return why
+    return None
+
+
 def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
                 build, refusal, _read_water=None) -> tuple[dict, dict]:
     """Route this leg so the writer need not refuse its batter into water.
@@ -5121,6 +5136,8 @@ def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
             if cand is not original:
                 kw.update(retry_kw)
             why = refusal(cand)
+        if why is None:
+            why = _grade_preservation_refusal(best["seg"], cand)
         if why is not None:
             tried.append({"by": by, "refused_by_plan": why,
                           "length_m": cand["length_m"]})

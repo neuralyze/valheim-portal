@@ -151,6 +151,35 @@ class NativeProfileModelTests(unittest.TestCase):
             record, [], "fixture", fld=None, coverage=False),
             "native_profile_refusal")
 
+    def test_a_water_clear_retry_cannot_lose_the_authored_grade(self):
+        native = self.native
+        points = self.straight()
+        original, joint = self.produce(points, held=35.)
+        corr = native._ww_corridor(native._ww_field(lambda x, z: np.full_like(x, 35.)))
+        measure = native.road_requirements.measure_ground_grade
+
+        for ceiling, expected_grade, expected_water in (
+                (34.5, 0., "REFUSED"), (34.8, .1, "CLEAR")):
+            with self.subTest(ceiling=ceiling):
+                candidate, state = self.produce(points, held=35., ceiling={4: ceiling})
+                C.read_native_profile_model(candidate)
+                self.assertAlmostEqual(measure(candidate), (35. - ceiling) / 2.)
+
+                def build(**_options):
+                    return candidate, state
+
+                def read_water(record, _field):
+                    refused = record is original
+                    return dict(verdict="REFUSED" if refused else "CLEAR",
+                                steps=int(refused), drained=0, worst_m=float(refused),
+                                worst_at=None, _seeds=[], _drops={4: 35. - ceiling})
+
+                with patch.object(native, "_WET_REMEDY", "profile"):
+                    result, _ = native.water_route(corr.fld, corr, original, joint,
+                        build=build, refusal=lambda _record: None, _read_water=read_water)
+                self.assertAlmostEqual(measure(result), expected_grade)
+                self.assertEqual(result["writer_water"]["verdict"], expected_water)
+
     def test_incomplete_native_inputs_remain_a_replan_prerequisite(self):
         record, joint = self.produce(self.straight())
         del joint["cand"]
