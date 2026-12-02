@@ -2326,26 +2326,49 @@ class _StraighteningRefusal(ValueError):
 def _check_straightening(before, after, pois, width_m, cell_m):
     if not pois:
         return
-    displacement = max((math.hypot(b[0]-a[0], b[1]-a[1])
-                        for a, b in zip(before, after)), default=0.0)
-    if displacement == 0.0:
+    before, after = (np.asarray(points, dtype=np.float64) for points in (before, after))
+    # Only changed runs can introduce a new breach. Bound their projected
+    # endpoints using the same arithmetic as polyline_dist (a + (b - a)).
+    moved = np.any(before != after, axis=1)
+    if not moved.any():
         return
-    xs, zs = [p.x for p in pois], [p.z for p in pois]
-    old = poimod.polyline_dist(before, xs, zs)
-    new = poimod.polyline_dist(after, xs, zs)
+    changed = moved[:-1] | moved[1:]
+    starts = after[:-1][changed]
+    ends = starts + (after[1:][changed] - starts)
+    x0, z0 = np.minimum(starts.min(axis=0), ends.min(axis=0))
+    x1, z1 = np.maximum(starts.max(axis=0), ends.max(axis=0))
     half = width_m / 2.0
-    violations = []
-    for p, d0, d1 in zip(pois, old, new):
+    candidates = []
+    for p in pois:
         need = p.hard_m(half)
+        if (x0 - p.x > need or p.x - x1 > need
+                or z0 - p.z > need or p.z - z1 > need):
+            continue
+        candidates.append((p, need))
+    if not candidates:
+        return
+    new = poimod.polyline_dist(after, [p.x for p, _ in candidates],
+                             [p.z for p, _ in candidates])
+    breaches = [(p, need, d1) for (p, need), d1 in zip(candidates, new) if d1 < need]
+    if not breaches:
+        return
+    old = poimod.polyline_dist(before, [p.x for p, _, _ in breaches],
+                              [p.z for p, _, _ in breaches])
+    displacement = None
+    violations = []
+    for (p, need, d1), d0 in zip(breaches, old):
         # Existing unsafe alignments retain their normal final-gate refusal.
         # This is specifically a loss of clearance caused by straightening.
-        if d1 < need <= d0:
+        if need <= d0:
+            if displacement is None:
+                displacement = max(math.hypot(b[0]-a[0], b[1]-a[1])
+                                   for a, b in zip(before[moved], after[moved]))
             violations.append({
                 "name": p.name, "xz": [p.x, p.z],
                 "distance_before_m": float(d0), "distance_m": float(d1),
                 "required_m": need,
                 "writer_required_m": p.gate_m(half),
-                "guidance_radius_m": p.hard_m(half) + arrival_geometry.chord_slack_m(cell_m)
+                "guidance_radius_m": need + arrival_geometry.chord_slack_m(cell_m)
                                      + max(displacement, cell_m)})
     if violations:
         raise _StraighteningRefusal(violations, displacement, (before[0], before[-1]))
@@ -4138,6 +4161,7 @@ def _build_segment_once(fld, edge: dict, corr: routemod.Corridor, pois: list,
         "terminal_caps": terminal_caps,
         "terminal_owners": terminal_owners,
         **({"transport_access": edge["transport_access"]} if edge.get("transport_access") else {}),
+        **({"requirement_approach": True} if edge.get("requirement_approach") else {}),
         "width_m": width_m, "station_m": STATION_M,
         "length_m": round(float(s[-1]), 1),
         "endpoint_standoff_m": {edge["a"]: standoff(edge["a"], pts[0]),
@@ -5547,6 +5571,12 @@ def band_free_probe(corr: routemod.Corridor, free_forbid, build, *,
         why = "writer_water"
     if why is not None:
         return {"verdict": "REFUSED", "by": why, **out}
+    if rec.get("requirement_approach"):
+        grade = road_requirements.measure_ground_grade(rec)
+        grade_refusal = road_requirements.ground_grade_refusal(grade, rec["cls"])
+        if grade_refusal is not None:
+            return {"verdict": "REFUSED", "by": "authored_grade",
+                    "why": grade_refusal, **out}
     # `_rec`/`_joint` are the probe's own leg, kept so the plan can ADOPT it
     # (CENSUS_ADOPT_DEPENDS_ON); popped before the plan is serialised.
     return {"verdict": "SERVABLE", "nodes": rec["nodes"], **out,
@@ -10467,7 +10497,7 @@ def main(*, plan_state: dict | None = None) -> int:
                         p["nodes"], census) else
                        "NOT ROUTED: servable_unrouted]"))
         return (f"  [band-free: {p['verdict']} "
-                f"{p.get('by') or p.get('why', '')[:120]} -- not the census's]")
+                f"{str(p.get('why') or p.get('by') or '')[:120]} -- not the census's]")
 
     def adopt(p: dict | None, eid: str, confined_why: str) -> bool:
         """Route this leg by its band-free probe's line when every station

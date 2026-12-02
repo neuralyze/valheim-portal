@@ -161,7 +161,9 @@ class NativeShorePreview:
         old_path = sys.path[:]
         self.last_source_refusal = None
         try:
-            with (reuse_dry_approach_paths() if self._native_writer else nullcontext()):
+            with (reuse_dry_approach_paths() if self._native_writer else nullcontext(),
+                  self._prepare().routemod.reuse_self_lattices()
+                  if self._native_writer else nullcontext()):
                 return self._evaluate(
                     graph=graph, surf=surf, source_id=source_id,
                     source_node=source_node, terminal_id=terminal_id,

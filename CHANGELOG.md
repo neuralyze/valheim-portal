@@ -184,6 +184,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   biome and freeboard instead of measuring an unrelated square.
 - Crossing search reuses verified Heightmap tiles from immutable measurements.
   Partial tiles still report the same missing or disagreeing samples.
+- Crossing alignment checks skip distant obstacles outside changed runs and
+  preserve exact distances for every new clearance refusal.
+- Shore validation reuses the same exact terrain lattice within each contact
+  instead of measuring identical road geometry repeatedly.
+- Named crossing approaches only request new road surveys if their emitted
+  profile already meets the authored ground grade.
 - Long switchback routes keep their corners without exhausting the Python
   recursion stack during polyline simplification.
 - Crossing route retries use compact exact mask keys without changing

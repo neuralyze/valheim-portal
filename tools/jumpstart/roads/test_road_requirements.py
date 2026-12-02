@@ -254,8 +254,30 @@ class RoadRequirementTests(unittest.TestCase):
         self.assertTrue(routed)
         self.assertEqual(len(routed), len(set(routed)))
 
+    def test_an_overgrade_named_approach_cannot_create_census_debt(self):
+        from roads import network as net
+
+        census = net._cb_census({(3, 3)})
+        corr, free = net._cb_corridor(net._cb_field(), census)
+        for rise, verdict in ((5., 'REFUSED'), (2., 'SERVABLE')):
+            with self.subTest(rise=rise):
+                segment = road('approach-test', 'west-bank', 'west', 'spur',
+                               requirement_approach=True, profile_y=[32., 32.+rise],
+                               census={'stations_uncensused': 2})
+                probe = net.band_free_probe(
+                    corr, free, lambda **_: (segment, {}),
+                    free_arrival_forbid=free,
+                    water=lambda rec, joint, _build: (rec, joint),
+                    refusal=lambda _: None)
+                pending = net.census_wanted(
+                    [], [{'id': segment['id'], 'census_probe': probe}], census)
+                self.assertEqual(probe['verdict'], verdict)
+                self.assertEqual(bool(pending['cells']), verdict == 'SERVABLE')
+                if verdict == 'REFUSED':
+                    self.assertIn('25% > 12%', probe['why'])
+
     def test_native_requirement_gate_delegates_to_all_plan_discriminators(self):
-        import network
+        from roads import network
         physical = [dict(seg, crossings=[], writer_water={'verdict': 'CLEAR'})
                     for seg in [road('east', 'town', 'east-bank'), self.parts[1]]]
         native_marks = [
