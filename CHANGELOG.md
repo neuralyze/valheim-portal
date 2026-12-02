@@ -232,6 +232,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the geography selftest command.
 - Geography selftest survivors use legal deck clearance and aligned landings.
   The wet-ceiling refusal and the low-shore grading checks still run.
+- Newly detected bridge decks try other legal heights before requiring a
+  steeper road grade. Existing bank datums and measured deck floors stay fixed.
 - Crossing previews read the emitted terrain heights. A sub-centimetre
   neighboring nudge no longer hides an unsafe bank step.
 - Crossing seating and deck checks read both emitted height deltas, with

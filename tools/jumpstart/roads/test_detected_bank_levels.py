@@ -68,6 +68,21 @@ class DetectedBankLevelTests(unittest.TestCase):
             lo, hi, held, s, [self.choice(0, 2, 33., 35., 34.)], [.08, .25])
         self.assertIsNone(result)
 
+    def test_legal_deck_at_authored_grade_beats_preferred_steeper_deck(self):
+        # S2's measured bank datums require 2.004 m of rise. The observed
+        # 8 m approach is impossible even at 25%; a longer approach can
+        # carry the same lower legal deck at 12%, but not the preferred one.
+        lo, hi = np.full(4, 28.), np.full(4, 40.)
+        held = np.zeros(4, dtype=bool)
+        N._hold_profile(lo, hi, held, slice(0, 2), 32.5)
+        deck = [self.choice(2, 3, 34.504, 38.374, 35.5)]
+        self.assertIsNone(N._choose_bank_levels(
+            lo, hi, held, np.array([0., 6., 14., 20.]), deck, [.12, .25]))
+        height, = N._choose_bank_levels(
+            lo, hi, held, np.array([0., 6., 23., 29.]), deck, [.12, .25])
+        self.assertGreaterEqual(height, 34.504)
+        self.assertLessEqual((height - 32.5) / 17., .12 + 1e-9)
+
 
 if __name__ == '__main__':
     unittest.main()

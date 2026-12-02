@@ -2448,9 +2448,9 @@ def _hold_profile(lo, hi, held, stations, datum):
 def _choose_bank_levels(lo, hi, held, s, choices, ladder):
     """Choose new detected decks together, before their heights become owned.
 
-    Existing declared datums stay fixed. Compatible preferred choices retain
-    their exact values; otherwise native interval closure finds legal flat
-    windows at the first feasible grade rung. No input bound is mutated.
+    Existing declared datums stay fixed. Keep preferred heights when they
+    fit at the current grade; try other legal heights before climbing to
+    a steeper grade. No input bound is mutated.
     """
     if not choices:
         return []
@@ -2463,24 +2463,25 @@ def _choose_bank_levels(lo, hi, held, s, choices, ladder):
     ds = np.diff(s)
     empty = np.zeros(0, dtype=np.int64)
     allowances = np.zeros(0)
+    lower = upper = None
     for rung in ladder:
+        caps = rung * ds
         _L, _U, ok = routemod._close_bounds(
-            preferred_lo, preferred_hi, rung * ds, empty, empty, allowances)
+            preferred_lo, preferred_hi, caps, empty, empty, allowances)
         if ok:
             return [choice["preferred_y"] for choice in choices]
 
-    lower, upper, assigned = lo.copy(), hi.copy(), held.copy()
-    for choice in choices:
-        stations = slice(choice["first"], choice["last"] + 1)
-        lower[stations] = np.where(
-            assigned[stations], np.maximum(lower[stations], choice["lower_y"]),
-            choice["lower_y"])
-        upper[stations] = np.where(
-            assigned[stations], np.minimum(upper[stations], choice["upper_y"]),
-            choice["upper_y"])
-        assigned[stations] = True
-    for rung in ladder:
-        caps = rung * ds
+        if lower is None:
+            lower, upper, assigned = lo.copy(), hi.copy(), held.copy()
+            for choice in choices:
+                stations = slice(choice["first"], choice["last"] + 1)
+                lower[stations] = np.where(
+                    assigned[stations], np.maximum(lower[stations], choice["lower_y"]),
+                    choice["lower_y"])
+                upper[stations] = np.where(
+                    assigned[stations], np.minimum(upper[stations], choice["upper_y"]),
+                    choice["upper_y"])
+                assigned[stations] = True
         for choice in choices:
             caps[choice["first"]:choice["last"]] = 0.0
         L, U, ok = routemod._close_bounds(
