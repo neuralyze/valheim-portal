@@ -391,7 +391,7 @@ _APPROACH_NEIGHBOURS = ((-1, 0, 1.0), (1, 0, 1.0), (0, -1, 1.0), (0, 1, 1.0),
                         (1, -1, math.sqrt(2)), (1, 1, math.sqrt(2)))
 
 
-def short_dry_component(corr, start, *, max_cells=32):
+def short_dry_component(corr, start, *, max_cells=128):
     """Decide scheduling only: is the native start component small to exhaust?"""
     if (type(corr) is not _NATIVE_CORRIDOR or corr.forbid_all_water is not True
             or _edge_policy() is None

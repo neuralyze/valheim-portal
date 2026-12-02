@@ -220,10 +220,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Different terrain, reach or seed samples still get a fresh evaluation.
 - Crossing sweeps reuse the fixed Heightmap tile bounds for coverage instead
   of rechecking every frame on every batch; height and overlap checks still run.
-- A small far-bank component can prove a crossing infeasible without
-  waiting for the near approach search. Valid plans keep their pairing order.
+- A far-bank component of at most 128 search cells can prove a crossing
+  infeasible before the near approach search. Valid plans keep their pairing order.
 - Restore the scalar Heightmap and empty-bank regression cases used by
   the geography selftest command.
+- Geography selftest survivors use legal deck clearance and aligned landings.
+  The wet-ceiling refusal and the low-shore grading checks still run.
 - Crossing previews read the emitted terrain heights. A sub-centimetre
   neighboring nudge no longer hides an unsafe bank step.
 - Crossing seating and deck checks read both emitted height deltas, with

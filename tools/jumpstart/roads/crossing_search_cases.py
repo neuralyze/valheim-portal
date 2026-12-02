@@ -74,21 +74,22 @@ def search_parity_cases():
 
 def seating_dependency_cases():
     import boardwalk as bw
+    datum = route.WATER_LEVEL + route.DECK_CLEARANCE_M
     span = dict(crossing_id='constructed-cache',segment='constructed-cache',
-        bank_a=dict(xz=[0.0,0.0],ground_y=30.6),
-        bank_b=dict(xz=[0.0,20.0],ground_y=30.6),span_m=20.0,
+        bank_a=dict(xz=[0.0,0.0],ground_y=datum),
+        bank_b=dict(xz=[0.0,20.0],ground_y=datum),span_m=20.0,
         deck_width_m=6.0,bank_level_run_m=6.0,single_H_both_banks=True,
-        deck_y_REQUIRED=30.6,legal_deck_y_interval=[30.6,30.6],
-        water_surface_y=30.0,terminal_banks=[])
+        deck_y_REQUIRED=datum,legal_deck_y_interval=[datum,datum],
+        water_surface_y=route.WATER_LEVEL,terminal_banks=[])
     def clear(x,z):
-        return 28.0 if 1.0<z<19.0 else 30.6
+        return 28.0 if 1.0<z<19.0 else datum
     def failing(x,z):
         if 3.0<=z<=5.0:
-            return 31.042
+            return datum + 0.442
         if 1.0<z<3.0:
             return 27.832
         return clear(x,z)
-    memo = SeatingRefusals(span,30.6)
+    memo = SeatingRefusals(span,datum)
     refusal = memo.probe(failing)
     same = memo.blocked(failing)
     changed = memo.blocked(clear)
@@ -140,21 +141,30 @@ def coastal_handoff_cases():
     from geography import RoadGraph
     from crossing_physical import PhysicalFields
     zz,_xx = np.mgrid[-128:129,-128:129]
-    heights = np.where((zz>0)&(zz<20),28.0,30.6).astype(np.float32)
+    datum = route.WATER_LEVEL + route.DECK_CLEARANCE_M
+    distance = np.maximum(-zz, zz - 20.0)
+    slope = np.maximum(30.6, datum - 0.07 * np.maximum(distance - 8.0, 0.0))
+    heights = np.where((zz>0)&(zz<20),28.0,slope).astype(np.float32)
     field = fieldmod.Field('constructed-coastal-handoff',0.0,0.0,128.5,1.0,257,
                           heights,np.ones((257,257),dtype=np.uint8))
     graph = RoadGraph(field,forbid=np.zeros((64,64),dtype=bool))
     physical = PhysicalFields({field.id:field},
         {'constructed':True,'surface':'heightmap'},keepout_discs=())
     a,b = {'xz':[0.0,-2.0]},{'xz':[0.0,22.0]}
-    near = physical.routed_approach(graph,a,(0.0,-32.0),30.6)
-    far = physical.routed_approach(graph,b,(0.0,52.0),30.6)
+    near = physical.routed_approach(graph,a,(0.0,-49.0),datum,
+                                    fixed_prefix=((0.0,-2.0),(0.0,-10.0)))
+    far = physical.routed_approach(graph,b,(0.0,69.0),datum,
+                                   fixed_prefix=((0.0,22.0),(0.0,30.0)))
     proof = physical._candidate_on_paths({'id':'constructed-low-shore'},
-        a,b,30.6,near,far) if near is not None and far is not None else {
+        a,b,datum,near,far) if near is not None and far is not None else {
             'ok':False,'stage':'canonical_router'}
+    endpoints = [(physical.generated(*s['nodes'][0]), s['profile_y'][0])
+                 for s in proof.get('planned_approaches', ())]
+    freeboard = route.WATER_LEVEL + route.ROAD_FREEBOARD_M
     return [dict(case='unauthored_low_shore_handoff_uses_legal_real_writer',
-                 expected_buildable=True,physical=proof,
-                 matches_expected=proof['ok'])]
+                 expected_buildable=True,physical=proof,endpoints=endpoints,
+                 matches_expected=proof['ok'] and len(endpoints) == 2
+                    and all(native < freeboard <= built for native,built in endpoints))]
 
 
 def short_final_bay_policy_case():

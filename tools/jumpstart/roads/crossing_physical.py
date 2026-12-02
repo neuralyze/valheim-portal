@@ -1013,27 +1013,27 @@ class PhysicalFields:
 
 
 def constructed_geometry_cases():
-    """Unexecuted physical regression arms; no historical S1 world is reused.
+    """Constructed physical regression arms; no historical S1 world is reused.
 
-    The defect arm has zero lateral spread on the old two inset slices, but
-    a 31.042 m dry station propagates a 30.742 m floor onto the adjacent
-    27.832 m wet station, above the unchanged 30.600 m wet ceiling. A uniform
-    30.600 m bench around a 28 m channel is the survivor. These go through
-    the canonical emitted-piece solver and ALL its guards.
+    The defect arm looks flat at both inset slices but a dry high tile
+    forces the neighbouring wet tile above its unchanged ceiling.
+    A level bench at the legal deck datum is the survivor. Both arms
+    go through the emitted-piece solver and all its guards.
     """
     import boardwalk
+    datum = route.WATER_LEVEL + route.DECK_CLEARANCE_M
     span = {"crossing_id": "constructed-geography", "segment": "constructed",
-            "bank_a": {"xz": [0.0, 0.0], "ground_y": 30.6},
-            "bank_b": {"xz": [0.0, 20.0], "ground_y": 30.6},
+            "bank_a": {"xz": [0.0, 0.0], "ground_y": datum},
+            "bank_b": {"xz": [0.0, 20.0], "ground_y": datum},
             "span_m": 20.0, "deck_width_m": max(WIDTH_M.values()),
             "bank_level_run_m": BANK_LEVEL_M, "single_H_both_banks": True,
-            "deck_y_REQUIRED": 30.6, "legal_deck_y_interval": [30.6, 30.6],
-            "water_surface_y": 30.0, "terminal_banks": []}
+            "deck_y_REQUIRED": datum, "legal_deck_y_interval": [datum, datum],
+            "water_surface_y": route.WATER_LEVEL, "terminal_banks": []}
     def survivor(x, z):
-        return 28.0 if 1.0 < z < 19.0 else 30.6
+        return 28.0 if 1.0 < z < 19.0 else datum
     def failing(x, z):
         if 3.0 <= z <= 5.0:
-            return 31.042
+            return datum + 0.442
         if 1.0 < z < 3.0:
             return 27.832
         return survivor(x, z)
@@ -1051,9 +1051,11 @@ def constructed_geometry_cases():
                      "old_inset_lowest_m": lowest,
                      "old_filter_buildable": spread <= 1.0 and lowest >= 30.0,
                      "expected_buildable": expected, "buildable": accepted,
-                     "matches_expected": accepted == expected,
-                     "constructed_wet_ceiling_m": 30.6,
-                     "constructed_required_wet_top_m": 30.742 if not expected else 30.6,
+                     "matches_expected": accepted if expected else
+                         not accepted and any("wet ceiling" in why
+                                              for why in result["guards"]["seating"]),
+                     "constructed_wet_ceiling_m": datum,
+                     "constructed_required_wet_top_m": datum if expected else datum + 0.142,
                      "guards": result["guards"]})
     return rows
 
@@ -1092,10 +1094,14 @@ def constructed_routed_approach_cases():
              "scope": "constructed integer raster, not measured-world evidence"},
             keepout_discs=())
         near_report, far_report = {}, {}
+        # Hold the exact landings along the span axis; the inland path must
+        # still bend around the bay without taking any ground under the deck.
         near = physical.routed_approach(
-            graph, near_bank, (0.0, -80.0), datum, report=near_report)
+            graph, near_bank, (0.0, -80.0), datum, report=near_report,
+            fixed_prefix=((0.0, -2.0), (0.0, -10.0)))
         far = physical.routed_approach(
-            graph, far_bank, (0.0, 84.0), datum, report=far_report)
+            graph, far_bank, (0.0, 84.0), datum, report=far_report,
+            fixed_prefix=((0.0, 22.0), (0.0, 30.0)))
         proof = (physical._candidate_on_paths(
             {"id": name}, near_bank, far_bank, datum, near, far)
             if near is not None and far is not None else
