@@ -5626,12 +5626,11 @@ def band_free_probe(corr: routemod.Corridor, free_forbid, build, *,
     if detached := road_requirements.unpadded_resnap_refusal(rec):
         return {"verdict": "REFUSED", "by": "terminal_contact",
                 "why": detached, **out}
-    if rec.get("requirement_approach"):
-        grade = road_requirements.measure_ground_grade(rec)
-        grade_refusal = road_requirements.ground_grade_refusal(grade, rec["cls"])
-        if grade_refusal is not None:
-            return {"verdict": "REFUSED", "by": "authored_grade",
-                    "why": grade_refusal, **out}
+    grade = road_requirements.measure_ground_grade(rec)
+    grade_refusal = road_requirements.ground_grade_refusal(grade, rec["cls"])
+    if grade_refusal is not None:
+        return {"verdict": "REFUSED", "by": "authored_grade",
+                "why": grade_refusal, **out}
     # `_rec`/`_joint` are the probe's own leg, kept so the plan can ADOPT it
     # (CENSUS_ADOPT_DEPENDS_ON); popped before the plan is serialised.
     return {"verdict": "SERVABLE", "nodes": rec["nodes"], **out,
@@ -8351,7 +8350,8 @@ def _cb_build(corr, census, a, b):
         raw = corr.search(a, b)
         pts, s = routemod.resample(routemod.simplify(raw, tol_m=SIMPLIFY_TOL_M),
                                    STATION_M)
-        return ({"id": "fixture", "length_m": round(float(s[-1]), 1),
+        return ({"id": "fixture", "cls": "spur", "length_m": round(float(s[-1]), 1),
+                 "profile_y": [40.0] * len(pts), "is_bridge": [False] * len(pts),
                  "nodes": [[round(x, 2), round(z, 2)] for x, z in pts],
                  "census": censusmod.coverage_gate(pts, census),
                  "crossings": []}, {})

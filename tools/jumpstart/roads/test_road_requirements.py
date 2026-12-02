@@ -267,27 +267,28 @@ class RoadRequirementTests(unittest.TestCase):
         self.assertTrue(routed)
         self.assertEqual(len(routed), len(set(routed)))
 
-    def test_an_overgrade_named_approach_cannot_create_census_debt(self):
+    def test_an_overgrade_road_cannot_create_census_debt(self):
         from roads import network as net
 
         census = net._cb_census({(3, 3)})
         corr, free = net._cb_corridor(net._cb_field(), census)
-        for rise, verdict in ((5., 'REFUSED'), (2., 'SERVABLE')):
-            with self.subTest(rise=rise):
-                segment = road('approach-test', 'west-bank', 'west', 'spur',
-                               requirement_approach=True, profile_y=[32., 32.+rise],
-                               census={'stations_uncensused': 2})
-                probe = net.band_free_probe(
-                    corr, free, lambda **_: (segment, {}),
-                    free_arrival_forbid=free,
-                    water=lambda rec, joint, _build: (rec, joint),
-                    refusal=lambda _: None)
-                pending = net.census_wanted(
-                    [], [{'id': segment['id'], 'census_probe': probe}], census)
-                self.assertEqual(probe['verdict'], verdict)
-                self.assertEqual(bool(pending['cells']), verdict == 'SERVABLE')
-                if verdict == 'REFUSED':
-                    self.assertIn('25% > 12%', probe['why'])
+        for approach in (False, True):
+            for rise, verdict in ((5., 'REFUSED'), (2., 'SERVABLE')):
+                with self.subTest(approach=approach, rise=rise):
+                    segment = road('probe-test', 'west-bank', 'west', 'spur',
+                                   requirement_approach=approach, profile_y=[32., 32.+rise],
+                                   census={'stations_uncensused': 2})
+                    probe = net.band_free_probe(
+                        corr, free, lambda **_: (segment, {}),
+                        free_arrival_forbid=free,
+                        water=lambda rec, joint, _build: (rec, joint),
+                        refusal=lambda _: None)
+                    pending = net.census_wanted(
+                        [], [{'id': segment['id'], 'census_probe': probe}], census)
+                    self.assertEqual(bool(pending['cells']), verdict == 'SERVABLE')
+                    self.assertEqual(probe['verdict'], verdict)
+                    if verdict == 'REFUSED':
+                        self.assertIn('25% > 12%', probe['why'])
 
     def test_final_water_clear_roads_request_only_grade_eligible_survey_cells(self):
         from roads import network as net
