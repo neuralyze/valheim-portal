@@ -192,6 +192,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   native approach check can leave the monitor showing only preparation.
 - Roads request new surveys only for grade-eligible final lines and named
   crossing probes; water clearance alone does not authorize surveying.
+- Water repairs refit the emitted crossing profile without moving the deck,
+  its bank heights, or the road alignment.
 - Long switchback routes keep their corners without exhausting the Python
   recursion stack during polyline simplification.
 - Crossing route retries use compact exact mask keys without changing

@@ -4970,6 +4970,34 @@ def adjacency_reroute(corr: routemod.Corridor, one, *,
         price *= 2.0
 
 
+def _cap_crossing_profile(seg, joint, ceilings):
+    """Lower ground stations on the emitted line, not a re-detected chord."""
+    model = profile_contract.read_native_profile_model(seg)
+    inputs = model["inputs"]
+    upper = inputs["hi"].copy()
+    for k, cap in ceilings.items():
+        upper[k] = min(upper[k], cap)
+    s = inputs["s"]
+    rows, lo, hi = profile_contract.native_profile_readings(model)
+    y = routemod._exact_reading_profile(
+        seg["profile_y"], inputs["lo"], upper,
+        [(0, len(s), inputs["rung"] * s)], rows, lo, hi)
+    if y is None:
+        raise ValueError("measured water ceiling conflicts with the native crossing profile")
+    result = {**seg, "profile_y": y.tolist()}
+    result.update(profile_stats(y, s, inputs["t"], inputs["tw_lo"],
+                                inputs["tw_hi"], inputs["free"]))
+    bound = profile_contract.bind_native_profile_model(result, model, water_ceiling=ceilings)
+    result["water_ceiling"] = {
+        "stations_asked": len(ceilings),
+        "stations_lowered": int(np.count_nonzero(upper < inputs["hi"])),
+        "stations_under_floor": 0, "bank_runs_lowered": 0,
+        "bank_runs_under_floor": 0}
+    basis = {**joint["native_basis"], "walked_water_ceiling_inputs":
+             bound["physical_basis"]["walked_water_ceiling_inputs"]}
+    return result, {**joint, "hi": upper, "y0": y, "native_basis": basis}
+
+
 def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
                 build, refusal, _read_water=None) -> tuple[dict, dict]:
     """Route this leg so the writer need not refuse its batter into water.
@@ -4996,9 +5024,10 @@ def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
 
     `build(extra_forbid=, extra_guidance=, trim=, ceiling=)` returns `(record, joint)` for
     this leg (`build_segment`, in `main`) and raises ValueError where no line
-    or profile exists.  Every candidate RE-SEARCHES with the same inputs plus
-    its remedy, so a trim or a ceiling on the as-routed line is that line and
-    its arcs to the station -- never a re-measured copy.  `refusal(record)`
+    or profile exists. Alignment retries re-search with the same inputs plus
+    the remedy. A crossing ceiling refits the emitted stations and native
+    constraints rather than sending the fixed chord through the constructor.
+    `refusal(record)`
     names the plan-time refusal a candidate would earn, or None
     (`plan_refusal`, in `main`)."""
     grade, reach, _lattice = writer_batter()
@@ -5011,12 +5040,19 @@ def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
     tried: list[dict] = []
     last_refused: tuple[dict, str] | None = None
 
-    def attempt(kw: dict, by: str) -> tuple[dict, dict] | None:
+    def attempt(kw: dict, by: str, *, crossing_basis=None) -> tuple[dict, dict, dict] | None:
         nonlocal last_refused
         last_refused = None
         arrival_error = None
         try:
-            cand, j = build(**kw)
+            if crossing_basis is None:
+                cand, j = build(**kw)
+            else:
+                prior, state = crossing_basis
+                cand, j = _cap_crossing_profile(prior, state, kw["ceiling"])
+                tracked = getattr(build, "used", None)
+                if tracked is not None and id(prior) in tracked:
+                    tracked[id(cand)] = tracked[id(prior)]
         except OverflowError as exc:
             tried.append({"by": by, "guidance_refusal": str(exc)})
             return None
@@ -5086,7 +5122,7 @@ def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
                          if k not in ("fixed_pts", "ceiling", "trim_applied",
                                       "bank_contacts_excluded")}
             best.update(seg=cand, joint=j, ww=cw, by=by, kw=search_kw)
-        return cand, cw
+        return cand, cw, j
 
     # 1. THE ALIGNMENT: off the water's refused bodies and the refused POI
     #    discs (WALKED_KEEPOUT_DEPENDS_ON) alike.
@@ -5166,19 +5202,20 @@ def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
     if _water_score(best["ww"]):
         base_kw, base_by = dict(best["kw"]), best["by"]
         ceiling: dict[int, float] = {}
-        cur_seg, cur_ww = best["seg"], best["ww"]
+        cur_seg, cur_ww, cur_joint = best["seg"], best["ww"], best["joint"]
         for rnd in range(1, WATER_CEILING_ROUNDS + 1):
             if not cur_ww["_drops"]:
                 break
             for k, d in cur_ww["_drops"].items():
                 ceiling[k] = min(ceiling.get(k, math.inf),
                                  float(cur_seg["profile_y"][k]) - d)
+            crossing_basis = (cur_seg, cur_joint) if any(cur_seg["is_bridge"]) else None
             got = attempt({**base_kw, "ceiling": dict(ceiling),
                            "fixed_pts": cur_seg["nodes"], "trim_applied": True},
-                          on_top(f"ceiling {rnd}"))
+                          on_top(f"ceiling {rnd}"), crossing_basis=crossing_basis)
             if got is None or not _water_score(got[1]):
                 break
-            cur_seg, cur_ww = got
+            cur_seg, cur_ww, cur_joint = got
     # 4. THE TERMINAL CROSSING, on the winner: back to the bench before a
     #    free run that reaches its end, where the trimmed line is no worse
     #    (TERMINAL_CROSSING_TRIM_DEPENDS_ON).
@@ -5252,7 +5289,7 @@ def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
                     if not _water_score(best["ww"]):
                         return "clear", len(excluded_contacts), cases
                 return "constructor_or_plan_refused", len(excluded_contacts), cases
-            current, water = got
+            current, water, _ = got
             cases.append((current, water))
             tried[-1]["bank_contacts"] = copy.deepcopy(_read_bank_contacts(current))
             if not _water_score(water):
@@ -5321,7 +5358,7 @@ def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
             if got is None:
                 report["stop"] = "constructor_or_plan_refused"
                 return
-            candidate, reading = got
+            candidate, reading, _ = got
             if not _water_score(reading):
                 cases, stop, count = [(candidate, reading)], "clear", 0
             else:
