@@ -178,7 +178,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - North road and ferry previews use the same surveyed ground-freezing objects
   as the road writer instead of grading under standing objects.
 - Northern approaches, docks and ferries wait for their generated road ground.
-  The transport writer also checks the emitted trunk reaches the junction.
+  The transport writer checks that the emitted roads reach both the trunk
+  junction and each dock root, not just that their names appear in the ledger.
 - Fine placement checks use the declared rectangle and orientation for slope,
   biome and freeboard instead of measuring an unrelated square.
 - Crossing search reuses verified Heightmap tiles from immutable measurements.

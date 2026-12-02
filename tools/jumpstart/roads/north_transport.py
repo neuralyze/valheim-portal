@@ -597,14 +597,20 @@ def _require_road_ground(itinerary, led):
             continue
         if sid not in emitted:
             raise SystemExit(f"north road {sid} missing/ungraded: no current emitted road ground")
-    model = emitted[parent]
-    nodes, profile, bridges = model["nodes"], model["profile_y"], model["is_bridge"]
-    foot = ribbon.foot_station(
-        nodes, profile, bridges, ribbon.node_arcs(nodes, bridges),
-        *root, terminal_caps=model.get("terminal_caps") or (True, True))
-    half = model["width_m"]/2.0 + model["shoulder_m"]
-    if foot is None or foot[0] > half + ribbon.EDGE_EPS_M:
-        raise SystemExit(f"north trunk road {parent} has no emitted levelled footprint at {root}")
+
+    def require_footprint(sid, point, label):
+        model = emitted[sid]
+        nodes, profile, bridges = model["nodes"], model["profile_y"], model["is_bridge"]
+        foot = ribbon.foot_station(
+            nodes, profile, bridges, ribbon.node_arcs(nodes, bridges),
+            *point, terminal_caps=model.get("terminal_caps") or (True, True))
+        half = model["width_m"]/2.0 + model["shoulder_m"]
+        if foot is None or foot[0] > half + ribbon.EDGE_EPS_M:
+            distance = "no terrain run" if foot is None else f"{foot[0]:g} m away"
+            raise SystemExit(f"{label} road {sid} has no emitted levelled footprint at "
+                             f"{point}: {distance} (half-width {half:g} m)")
+
+    require_footprint(parent, root, "north trunk")
     for tid, terminal in itinerary["terminals"].items():
         sid = terminal["segment_id"]
         row = rows.get(sid)
@@ -614,8 +620,10 @@ def _require_road_ground(itinerary, led):
         if not endpoints:
             raise SystemExit(f"{tid}: serving road has no solved nodes")
         ends = [_xz([n["x"], n["z"]] if isinstance(n, dict) else n[:2], sid) for n in (endpoints[0], endpoints[-1])]
-        if _xz(terminal["xz"], tid) not in ends:
+        root = _xz(terminal["xz"], tid)
+        if root not in ends:
             raise SystemExit(f"{tid}: merged road endpoint differs from the itinerary's exact root")
+        require_footprint(sid, root, tid)
 
 
 def measure(plans, *, builder):
@@ -844,6 +852,8 @@ def _road_ground_regressions():
                  [records[0], *records[2:]], "approach"),
                 ("laid trunk no longer carries the exact itinerary root",
                  [*records, record(5, "trunk", [[-12, -30], [12, -30]])], "trunk"),
+                ("a same-name road was laid away from the planned dock root",
+                 [*records, record(5, "quay", [[9, 10], [9, 20]])], "quay"),
                 ("all exact itinerary road ground laid", records, ""),
             ):
                 got = ""
