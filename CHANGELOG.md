@@ -236,6 +236,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   steeper road grade. Existing bank datums and measured deck floors stay fixed.
 - After an overlong bridge is straightened, road retries price the
   original search path rather than the straightened span.
+- Road retries keep searching when a dry alignment still needs a bridge
+  longer than the native span limit.
 - Crossing previews read the emitted terrain heights. A sub-centimetre
   neighboring nudge no longer hides an unsafe bank step.
 - Crossing seating and deck checks read both emitted height deltas, with

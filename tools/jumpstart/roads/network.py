@@ -4507,6 +4507,14 @@ def span_worst(rec: dict) -> float:
     return max((c["span_m"] for c in rec["crossings"]), default=0.0)
 
 
+def require_span_ceiling(rec: dict) -> None:
+    """Judge the native span, even when the search avoided coarse water."""
+    worst = span_worst(rec)
+    if worst > MAX_BRIDGE_SPAN_M:
+        raise ValueError(f"native span {worst:.2f} m exceeds the "
+                         f"{MAX_BRIDGE_SPAN_M:g} m ceiling")
+
+
 def at_water_price(corr: routemod.Corridor, factor: float | None, fn):
     """`fn()` with the corridor's bridged-metre price times `factor` (None:
     as it stands), put back whatever `fn` does."""
@@ -4546,15 +4554,15 @@ def span_reprice(corr: routemod.Corridor, attempt, *, first_worst: float,
                 "depends_on": list(SPAN_REPRICE_DEPENDS_ON), "factor": f,
                 "first_attempt_worst_span_m": first_worst,
                 "land_only": str(land_exc)[:160], "rungs": rungs,
-                "why": "first route proposed a bridged run past Crossings' "
-                       f"{MAX_BRIDGE_SPAN_M:g} m absolute span ceiling and no "
-                       "land-only route exists; re-routed with bridged metres "
-                       f"priced x{f:g}"}
+                "why": "first route exceeded Crossings' "
+                       f"{MAX_BRIDGE_SPAN_M:g} m absolute span ceiling; the "
+                       "land-only retry did not resolve it; bridged metres "
+                       f"were then priced x{f:g}"}
     measured = [r["worst_span_m"] for r in rungs if "worst_span_m" in r]
     raise ValueError(
         f"no route found inside the {MAX_BRIDGE_SPAN_M:g} m span ceiling: the "
-        f"first route bridges {first_worst:.1f} m, the land-only retry found "
-        f"none ({str(land_exc)[:80]}), and bridged metres priced up to "
+        f"first route bridges {first_worst:.1f} m, the land-only retry "
+        f"did not resolve it ({str(land_exc)[:80]}), and bridged metres priced up to "
         f"x{SPAN_REPRICE_FACTORS[-1]:g} "
         + (f"still bridge {min(measured):.1f} m at the least"
            if measured else "are refused: "
@@ -10514,6 +10522,7 @@ def main(*, plan_state: dict | None = None) -> int:
                                         land_only=True, census=census,
                                         joint=j, extra_forbid=ef,
                                         extra_guidance=eg, **kw)
+                    require_span_ceiling(rec)
                 except DrownedFootprint:
                     raise
                 except ValueError as land_exc:
@@ -10877,10 +10886,8 @@ def main(*, plan_state: dict | None = None) -> int:
                 # 174.7 m, 200.6 m).  Rather than add water-run length to the
                 # search state -- which would multiply a 640,000-cell grid by
                 # the run bound -- re-route the offending segment with water
-                # forbidden outright.  If a land route exists it is the right
-                # answer anyway.  If none exists that is a proof about LAND and
-                # no more: the leg is then re-priced (SPAN_REPRICE_DEPENDS_ON)
-                # rather than refused with the land-only "no route found".
+                # forbidden outright. A coarse dry route can still need an
+                # overlong native bridge; if so, continue to span repricing.
                 joint = {}
                 try:
                     land = build_segment(fld_p, edge,
@@ -10888,6 +10895,7 @@ def main(*, plan_state: dict | None = None) -> int:
                                          land_only=True, census=census,
                                          joint=joint, trim=base_trim,
                                          line_out=searched)
+                    require_span_ceiling(land)
                 except DrownedFootprint:
                     raise
                 except ValueError as land_exc:
@@ -10896,7 +10904,7 @@ def main(*, plan_state: dict | None = None) -> int:
                         first_worst=worst, land_exc=land_exc)
                     seg["span_reprice"] = rep
                     print(f"{edge['id']:22s} SPAN REPRICED: first route "
-                          f"bridged {worst} m, no land route; water x"
+                          f"bridged {worst} m, land-only retry failed; water x"
                           f"{rep['factor']:g} -> longest bridge "
                           f"{span_worst(seg)} m, {seg['length_m']} m; key = "
                           f"network.SPAN_REPRICE_DEPENDS_ON")

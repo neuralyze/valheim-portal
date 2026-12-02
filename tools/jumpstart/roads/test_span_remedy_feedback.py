@@ -202,6 +202,25 @@ class SpanRemedyFeedbackTests(unittest.TestCase):
         self.assertEqual(guided.search(original[0], original[-1]), original)
         self.assert_physical_unchanged(corr, physical)
 
+    def test_north_span_retry_keeps_searching_when_dry_search_still_needs_a_bridge(self):
+        from roads import north_itinerary
+
+        corr = _corridor()
+        base_price = corr.bridge_per_m_cost
+
+        def build(*, land_only=False, **_):
+            # Coarse dry search can still produce an overlong native chasm.
+            # The alternative found by repricing has a shorter legal span.
+            span = (121.27 if land_only else
+                    122.0 if corr.bridge_per_m_cost == base_price else 72.0)
+            return dict(crossings=[dict(span_m=span)], length_m=280.), {}
+
+        chosen, _, rebuild = north_itinerary._north_route_builders(net, corr, build)
+        self.assertEqual(net.span_worst(chosen), 72.0)
+        rebuilt, _ = rebuild()
+        self.assertEqual(net.span_worst(rebuilt), 72.0)
+        self.assertEqual(corr.bridge_per_m_cost, base_price)
+
 
 if __name__ == '__main__':
     unittest.main()

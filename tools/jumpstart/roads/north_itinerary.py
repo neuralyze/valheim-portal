@@ -474,6 +474,7 @@ def _north_route_builders(net, corr, raw):
     if worst > net.MAX_BRIDGE_SPAN_M:
         try:
             land, land_joint = raw(land_only=True, trim=base_trim)
+            net.require_span_ceiling(land)
         except net.DrownedFootprint:
             raise
         except ValueError as exc:
