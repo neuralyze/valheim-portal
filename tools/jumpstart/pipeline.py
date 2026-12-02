@@ -2388,7 +2388,7 @@ def _refine(scope: Scope, st: Stage, stages: tuple[Stage, ...], root: Path,
         return 0
     name, wants, extra, unserved = st.refines
     early = next(s for s in stages if s.name == name)
-    for rnd in range(1, CENSUS_ROUNDS_MAX + 1):
+    for completed in range(CENSUS_ROUNDS_MAX + 1):
         n = wants(scope)
         if n == 0 and _CENSUS_LOOP_MODE != "blind":
             # NOTHING LEFT TO READ IS NOT A FIXED POINT while a leg the
@@ -2409,11 +2409,14 @@ def _refine(scope: Scope, st: Stage, stages: tuple[Stage, ...], root: Path,
                     f"network.CENSUS_ADOPT_DEPENDS_ON.\n")
                 return 9
             log.append({"stage": st.ordinal, "name": st.name,
-                        "fixed_point": f"converged after {rnd - 1} round(s): "
+                        "fixed_point": f"converged after {completed} round(s): "
                                        f"{st.name} wants nothing more of "
                                        f"{name}"})
             journal.write_text(json.dumps(log, indent=1))
             return 0
+        if completed == CENSUS_ROUNDS_MAX:
+            break
+        rnd = completed + 1
         may = (name in ran or (bound is not None and early.ordinal >= bound)
                or not early.writes_world)
         if not may:
@@ -2444,7 +2447,6 @@ def _refine(scope: Scope, st: Stage, stages: tuple[Stage, ...], root: Path,
                       f"has now read", root, log, journal)
         if rc != 0:
             return rc
-    n = wants(scope)
     if n:
         log.append({"stage": st.ordinal, "name": st.name, "rc": 0,
                     "fixed_point": f"NOT CONVERGED after {CENSUS_ROUNDS_MAX} "
@@ -3199,7 +3201,7 @@ def _identical_adoption_restamped() -> bool:
 # it reads cells `a b`, or appends exactly the cells `--wanted` names.  Stage
 # 2 is the "route": it needs `target` and writes the cells it still wants --
 # the drive-3 census and route, CONSTRUCTED, run through the real `run()`.
-def _loop_fx(tmp: Path, target: str, unserved: str = ""
+def _loop_fx(tmp: Path, target: str, unserved: str = "", *, one_per_round: bool = False
              ) -> tuple[Scope, tuple[Stage, ...]]:
     import dataclasses                                      # noqa: PLC0415
     scope, rows = _fx(tmp, 2, world=(1,), requires={2: (1,)})
@@ -3208,9 +3210,10 @@ def _loop_fx(tmp: Path, target: str, unserved: str = ""
         'W="$1"\necho x >> "$W/ran1"\n'
         'if [ "$2" = "--wanted" ]; then cat "$3" >> "$W/out1"; '
         'else printf "a\\nb\\n" > "$W/out1"; fi\n')
+    cap = " | head -n 1" if one_per_round else ""
     (src / "tool2.sh").write_text(
         'W="$1"\necho x >> "$W/ran2"\n'
-        f'printf "%s\\n" {target} | grep -vxF -f "$W/out1" > "$W/out2" '
+        f'printf "%s\\n" {target} | grep -vxF -f "$W/out1"{cap} > "$W/out2" '
         '|| true\n'
         f'printf "%s" "{unserved}" > "$W/unserved"\n')
 
@@ -3235,6 +3238,19 @@ def _servable_unrouted_is_no_fixed_point() -> bool:
         scope, st = _loop_fx(Path(td), "a b", unserved="S13-stathub-dock")
         rc = _fx_run(scope, st)
         return rc == 9 and _ran(scope, 1) == 1 and _ran(scope, 2) == 1
+
+def _last_refinement_round_has_a_verdict() -> bool:
+    import tempfile                                         # noqa: PLC0415
+    target = "a b " + " ".join(f"c{i}" for i in range(CENSUS_ROUNDS_MAX))
+    for unserved, expected in (("crossing-approach", 9), ("", 0)):
+        with tempfile.TemporaryDirectory() as td:
+            scope, st = _loop_fx(Path(td), target, unserved, one_per_round=True)
+            rc = _fx_run(scope, st)
+            if (rc != expected or st[1].refines[1](scope) != 0
+                    or any(_ran(scope, n) != CENSUS_ROUNDS_MAX + 1 for n in (1, 2))):
+                return False
+    return True
+
 
 
 def _wanted_ground_read_and_rerouted() -> bool:
@@ -3575,6 +3591,12 @@ def selftest() -> int:
                            "wanted 0 cells and declared a fixed point with "
                            "S13 (950.5 m) and W9 (2577.0 m) band-free "
                            "SERVABLE, 0 stations unread, unrouted",
+               neuter=_neuter("census loop counts cells only"),
+               neuters="census loop counts cells only"),
+        R.Case("the_final_refinement_round_checks_for_unserved_legs", True,
+               lambda: finding(not _last_refinement_round_has_a_verdict(),
+                               "the last survey can converge only when it "
+                               "leaves no servable leg unrouted"),
                neuter=_neuter("census loop counts cells only"),
                neuters="census loop counts cells only"),
     ]

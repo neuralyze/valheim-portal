@@ -226,6 +226,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   expanded cell. Paths, refusal decisions and tie order are unchanged.
 - Settlement re-solves read the survey's merged Census for their own world
   and seed, so recorded blockers can rule out unsafe foundation sites.
+- The last allowed road survey round still refuses if a reachable road
+  remains unrouted after all requested terrain has been read.
 - Settlement planning reads native terrain through the shared array decoder,
   so large scans no longer expand every height and biome into Python objects.
 - Restore the scalar Heightmap and empty-bank regression cases used by
