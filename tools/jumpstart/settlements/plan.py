@@ -288,16 +288,26 @@ CLEARING_GATE_DEPENDS_ON = clearance.CLEARING_POPULATION_DEPENDS_ON
 
 
 def clearing_refusals(loc: clearance.Locations, site: str, units: list[dict],
-                      depends_on: tuple | None = None) -> list[dict]:
+                      depends_on: tuple | None = None, *,
+                      evidence: CensusEvidence | None = None) -> list[dict]:
     """Every unit whose clearing the BUILD would refuse, with its numbers:
     `build.clearing_gate` over `build.unit_placement`, the placement the
-    build writes for that unit and clears by.  Empty is the pass condition."""
+    build writes and clears by, plus the observed bodies when supplied.
+    Empty is the pass condition for the evidence given."""
     W = _writer()
     dep = CLEARING_GATE_DEPENDS_ON if depends_on is None else depends_on
     out = []
     for u in units:
         g = W.clearing_gate(loc, W.unit_placement(u, loc, site), dep)
         if g["verdict"] == "clear":
+            if evidence is not None:
+                ar = g["ar"]
+                for body in evidence.blockers(ar.centre_x, ar.centre_z, ar.radius_m):
+                    out.append({"unit": u["id"], "xz": [ar.centre_x, ar.centre_z],
+                                "radius_m": g["radius_m"], "location": body["body"],
+                                "population": "census_body", "blocker": body,
+                                "why": f"{body['body']} is {body['dist_m']} m away "
+                                       f"within the combined {body['reach_m']} m reach"})
             continue
         room = g["room"] or {}
         b = room.get("binding") or {}
@@ -2173,7 +2183,8 @@ def build(picker: S.Picker, run_interior: bool = True,
         picker, audit_rows=rows, bill=engine_pad_bill(surface, apron),
         claims=claims,
         clearing=lambda town, patch, stub: clearing_refusals(
-            picker.loc, town, building_units(town, patch, stub)))
+            picker.loc, town, building_units(town, patch, stub),
+            evidence=evidence))
     town_patches = S.trunk_patches(picker.fields)
     islands = island_membership(picker, town_patches)
     # THE ROAD'S OWN READING OF EVERY SITE (road_reach.py): the router's graph
@@ -3735,6 +3746,48 @@ def _case_census_re_solve_uses_only_the_worlds_merged_evidence() -> list[str]:
             return [f"the correctly named Census accepted a foreign {attr}"]
     return []
 
+def _case_census_town_clearance_uses_the_writer_cylinder() -> list[str]:
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    class PlotsChecked(Exception):
+        pass
+
+    loc = _clear_loc()
+    picker = SimpleNamespace(patch_path="", loc_path="", loc=loc)
+    surface = SimpleNamespace(surface=SF.SITE_BILL_SURFACE, seed="fixture")
+    body = {"unturned": (12.4, 12.), "at_yaw": (12.4, 12.),
+            "yaw_deg": 0., "pivot_only": 0}
+    stub = {"id": "workshop", "role": "workshop", "body": "fixture.blueprint",
+            "sha256": None, "x": 120., "z": 200., "yaw_deg": 0.,
+            "footprint": body["unturned"], "pieces": 20,
+            "pad": {"width_m": 20., "depth_m": 20., "target_y": 40.}}
+    rows = []
+
+    def check_plots(_picker, *, clearing, **_kwargs):
+        rows.extend(clearing("fixture", "fixture", {**stub, "x": x})
+                    for x in (120., 160.))
+        raise PlotsChecked
+
+    with (patch(f"{__name__}.scope_of", return_value={"seed": "fixture"}),
+          patch.object(BD, "load_audit", return_value=[]),
+          patch.object(LY, "TownPlanner", side_effect=check_plots),
+          patch.object(_writer().FL, "placed_body_extents", return_value=body)):
+        for evidence in (None, CensusEvidence.from_docs([_CENSUS_DOC])):
+            try:
+                build(picker, surface=surface, evidence=evidence)
+            except PlotsChecked:
+                pass
+    first, far, blocked, far_after = rows
+    if first or far or far_after or len(blocked) != 1:
+        return [f"only the overlapping plot with Census must be refused: {rows}"]
+    hit = blocked[0]
+    if (hit["unit"], hit["location"], hit["blocker"]["dist_m"]) != (
+            "workshop", "census-S11-001", 20.0):
+        return [f"wrong plot/body clearance witness: {hit}"]
+    return []
+
+
 
 CENSUS_CASES = (
     ("census_a_pad_whose_cylinder_meets_a_blocking_body_is_not_legal",
@@ -3743,6 +3796,8 @@ CENSUS_CASES = (
      _case_census_NEUTER_no_evidence_the_first_solve_refuses_nothing),
     ("census_re_solve_uses_only_the_worlds_merged_evidence",
      _case_census_re_solve_uses_only_the_worlds_merged_evidence),
+    ("census_town_clearance_uses_the_writer_cylinder",
+     _case_census_town_clearance_uses_the_writer_cylinder),
 )
 
 
