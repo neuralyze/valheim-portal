@@ -102,19 +102,26 @@ class VerifiedVertices:
 def _verified_vertices(tiles, xs, zs, error_type, cache):
     # The query order determines which coverage error is reported. A tile
     # with any missing or disagreeing vertices uses the original batch reader.
-    keys = np.empty(xs.size, dtype=np.complex128)
-    keys.real = np.floor(xs / TILE_PITCH_M)
-    keys.imag = np.floor(zs / TILE_PITCH_M)
+    tx, tz = np.floor(xs / TILE_PITCH_M), np.floor(zs / TILE_PITCH_M)
+    if (tx.min() < -2**31 or tx.max() >= 2**31
+            or tz.min() < -2**31 or tz.max() >= 2**31):
+        return _vertices(tiles, xs, zs, error_type)
+    # Signed x in the upper bits; biased z below it, preserving tile order.
+    keys = (tx.astype(np.int64) << 32) | (tz.astype(np.int64) + 2**31)
     tile_keys, inverse = np.unique(keys, return_inverse=True)
+    bindings = {}
     result = np.empty(xs.size, dtype=np.float64)
     for group, tile in enumerate(tile_keys):
-        key = int(tile.real), int(tile.imag)
-        if max(abs(key[0]), abs(key[1])) >= 2**46:
-            return _vertices(tiles, xs, zs, error_type)
+        packed = int(tile)
+        key = packed >> 32, (packed & 0xffffffff) - 2**31
         x0, z0 = key[0] * _TILE_SIZE, key[1] * _TILE_SIZE
-        # Distant frames cannot influence this tile. Check all overlapping
-        # owners, including any source replaced since the preceding query.
-        binding = native_frame_binding(entry[0] for entry in tiles.get(key, ()))
+        # Recheck mutable frame references each query, but bind a shared
+        # covering frame set only once within this query.
+        frames = tuple(entry[0] for entry in tiles.get(key, ()))
+        identity = tuple(map(id, frames))
+        if identity not in bindings:
+            bindings[identity] = native_frame_binding(frames)
+        binding = bindings[identity]
         if binding is None:
             return _vertices(tiles, xs, zs, error_type)
         stored = cache.get(key)
