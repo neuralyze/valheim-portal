@@ -1550,19 +1550,25 @@ def patch_request(cands: list[dict], req: dict, prefix: str) -> list[tuple[str, 
     """Patch rows for run_patchscan.sh, one per candidate."""
     p = requirement_defaults(req)
     half = max(p["footprint_m"], *footprint_extent(p)) * 0.5 + PATCH_PAD
-    return [(f"{prefix}#{i}", d["x"], d["z"], half, 1.0) for i, d in enumerate(cands)]
+    # Keep nominees on the rendered integer lattice for the independent scan.
+    return [(f"{prefix}#{i}", d["x"], d["z"],
+             math.ceil(half) + .5 if d.get("rendered_nomination") else half, 1.0)
+            for i, d in enumerate(cands)]
 
 
 def refine(
     d: dict, patch: dict, req: dict, anchor_xz, avoid_xz, g: dict, spawn_xz=None,
     declared_req: dict | None = None,
-) -> dict:
+    *, nominate: bool = False, exclude=(), mask=None,
+) -> dict | None:
     """Re-decide one candidate at 1 m, sliding the footprint to its best offset.
 
     Every whole-metre offset of the declared footprint (including its chosen
     orientation) inside the patch is scored, and distances invalidated by the
     move are recomputed for the new centre. Returns the candidate with 1 m
     `flat`, 1 m `biome_purity`, a `moved_m` record and `refined: True`.
+    Nomination returns only an eligible centre and its spread; the native
+    finding scan and writer still judge the proposal.
     """
     from scipy import ndimage
 
@@ -1640,6 +1646,22 @@ def refine(
         bedt = _biome_edt(g, BIOME_ID[str(p["near_biome"]).lower()])
         bd = bedt[gj, gi]
         okm &= bd <= p["within_biome_m"]
+    if nominate:
+        okm &= np.isfinite(bottom) & np.isfinite(top)
+        if p["require_overland"]:
+            rooted = reach_plane(g, spawn_xz)
+            if rooted is None:
+                return None
+            okm &= rooted[gj, gi]
+        if mask is not None:
+            okm &= mask[gj, gi]
+        for x, z, radius in exclude:
+            okm &= (xx - x)**2 + (zz - z)**2 > radius**2
+        if not okm.any():
+            return None
+        i, j = np.unravel_index(int(np.argmin(np.where(okm, spread, np.inf))),
+                                okm.shape)
+        return {"x": float(xs[j]), "z": float(zs[i]), "flat": float(spread[i, j])}
 
     # What the slide OPTIMISES. Flatness alone is wrong whenever the search had
     # to be widened: the patch then contains ground that is flatter but wetter,
@@ -1707,11 +1729,12 @@ def refine(
             "biome_purity": float(pur[ci]),
             "anchor_dist": float(ad[ci]),
             "flat_resolution_m": 1.0,
-            "flat_spread_coarse_m": round(d["flat"], 2),
             "moved_m": round(moved, 1),
             "refined": True,
         }
     )
+    if not d.get("rendered_nomination"):
+        out["flat_spread_coarse_m"] = round(d["flat"], 2)
     out["water_dist"] = float(_sample(g, _water_edt(g), nx, nz))
     if avoid_xz is not None and len(avoid_xz):
         tree = _loc_tree(g, avoid_xz)

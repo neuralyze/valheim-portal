@@ -59,6 +59,7 @@ Grids and location dumps come from the sibling `tools/seedscan` harness:
 from __future__ import annotations
 
 import argparse
+from hashlib import file_digest
 import json
 import math
 import os
@@ -862,6 +863,68 @@ def solve_coarse(
     )
 
 
+def _rendered_candidates(fld, g, anchors, avoid_xz, req, exclude, spawn_xz, mask_for):
+    """Search the declared coastal domain for independent scan centres.
+
+    Each tile has a footprint halo so proposals can cross tile boundaries.
+    Its best eligible centre per orientation buys a fresh native scan.
+    """
+    candidates = []
+    orientations = (False, True) if req.get("footprint_xz_m") else (False,)
+    for swap in orientations:
+        variant = dict(req, _swap=swap)
+        params = SF.requirement_defaults(variant)
+        halo = max(SF.window_cells(params, 1.0)) // 2
+        size = min(fld.n, 256 + 2 * halo)
+        stride = size - 2 * halo
+        if stride <= 0:
+            continue
+        for named in anchor_instances(anchors, req):
+            anchor = named["xz"]
+            x, z = anchor
+            radius = params["within_m"]
+            mask = mask_for(variant, anchor)
+            starts = []
+            for center, origin in ((z, fld.z0), (x, fld.x0)):
+                lo = max(0, math.ceil(center - radius - origin) - halo)
+                hi = min(fld.n - 2 * halo, math.floor(center + radius - origin) - halo + 1)
+                starts.append(sorted({min(n, fld.n - size) for n in range(lo, hi, stride)}))
+            for i in starts[0]:
+                for j in starts[1]:
+                    crop = np.s_[i:i+size, j:j+size]
+                    cx, cz = fld.x0 + j + (size - 1) / 2, fld.z0 + i + (size - 1) / 2
+                    patch = dict(cx=cx, cz=cz, half=size/2, step=1.0, n=size,
+                                 height=fld.heights[crop], biome=fld.biomes[crop])
+                    got = SF.refine(dict(x=cx, z=cz), patch, variant, anchor,
+                                    avoid_xz, g, spawn_xz, nominate=True,
+                                    exclude=exclude, mask=mask)
+                    if got is not None:
+                        candidates.append(dict(got, _swap=swap, anchor=named["desc"],
+                            anchor_xz=anchor, rendered_nomination=True,
+                            footprint_orientation=pad_text(*SF.footprint_extent(params))))
+    candidates.sort(key=lambda d: (d["flat"], d["x"], d["z"], d["_swap"]))
+    return candidates[:REFINE_POOL]
+
+
+def _placement_nomination_field(path, fields, seed):
+    path = Path(path)
+    source = path.with_suffix(path.suffix + ".source.json")
+    if not source.is_file():
+        return None
+    receipt = json.loads(source.read_text())
+    fld = fields.get((receipt.get("rendered_connectivity") or {}).get("patch"))
+    if fld is None or fld.step != 1.0 or fld.x0 % 1 or fld.z0 % 1:
+        return None
+    with path.open("rb") as stream:
+        digest = file_digest(stream, "sha256").hexdigest()
+    if (receipt.get("seed") != seed or SF.vhpatch_seed(path)[1] != seed
+            or receipt.get("surface") != "heightmap" or receipt.get("lattice") != "PatchScan"
+            or receipt.get("producer") != "roads.field.request" or receipt.get("sha256") != digest):
+        raise SystemExit(f"REFUSING: stale or foreign rendered placement field: {path}")
+    return fld
+
+
+
 RIVER_PROBES = 256
 RIVER_TOLERANCE_M = 1.0
 RIVER_MAX_BAD = 0.02
@@ -1486,7 +1549,10 @@ def site_block(d: dict, req: dict, anchor_desc: str, routes: dict) -> dict:
     if d.get("flatten_cost"):
         block["flatten_cost"] = d["flatten_cost"]
     if d.get("refined"):
-        block["flat_spread_coarse_m"] = d.get("flat_spread_coarse_m")
+        if d.get("rendered_nomination"):
+            block["candidate_source"] = "rendered_heightmap"
+        else:
+            block["flat_spread_coarse_m"] = d.get("flat_spread_coarse_m")
         block["flat_p5_p95_m"] = round(d.get("flat_p5_p95_m", float("nan")), 2)
         block["refined_moved_m"] = d.get("moved_m", 0.0)
     if v:
@@ -1804,6 +1870,9 @@ def main(argv: list[str] | None = None) -> int:
                         else network_land(fields, xz))
         return nets[xz]
 
+    nomination_field = None
+    nomination_loaded = False
+
     def spawn_mask(variant: dict, anchor_xz):
         net = net_for(spawn_xz, "the spawn (StartTemple)")
         if "unread" in net or not serves(net, anchor_xz):
@@ -1836,6 +1905,19 @@ def main(argv: list[str] | None = None) -> int:
                 g, anchors, avoid_xz, req, exclude, refine, spawn_xz,
                 mask_for=spawn_mask if waterfront_gated(p, req) else None,
             )
+            if (refine and (relaxed or err) and args.field
+                    and waterfront_gated(p, req) and (req.get("near") or req.get("near_xz"))):
+                if not nomination_loaded:
+                    net_for(spawn_xz, "the spawn (StartTemple)")
+                    nomination_field = _placement_nomination_field(args.field, fields or {}, args.seed)
+                    nomination_loaded = True
+                if nomination_field is not None:
+                    nominees = _rendered_candidates(nomination_field, g, anchors,
+                        avoid_xz, req, exclude, spawn_xz, spawn_mask)
+                    if nominees:
+                        print(f"  .. {preset}/{p['id']}: {len(nominees)} "
+                              "rendered nominations for native refinement", file=sys.stderr)
+                        pool, err = nominees + pool, None
             if err:
                 failures += 1
                 print(f"  !! {preset}/{p['id']}: {err}")
@@ -2067,12 +2149,13 @@ def main(argv: list[str] | None = None) -> int:
                     "inherited", "yaw", "by_cardinal_yaw", "why")}
                 if args.label == "primary":
                     p.setdefault("rotation", {})["yaw"] = yaw_value(solved_yaw["yaw"])
-            if job["relaxed"] and target.get("violations"):
-                target["relaxed"] = job["relaxed"]
-            elif job["relaxed"]:
+            relaxation = None if best.get("rendered_nomination") else job["relaxed"]
+            if relaxation and target.get("violations"):
+                target["relaxed"] = relaxation
+            elif relaxation:
                 # the relaxed search found something that satisfies the declared
                 # requirement after all (the 1 m pass moved it back inside)
-                target["relaxed"] = dict(job["relaxed"], why="widened during search; final site satisfies the declared requirement")
+                target["relaxed"] = dict(relaxation, why="widened during search; final site satisfies the declared requirement")
             if any(v["constraint"] == "min_height_m" for v in target.get("violations", ())):
                 best_fb = None
                 dry_cells = 0

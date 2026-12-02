@@ -198,6 +198,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   destination or authorize surveys if the emitted road misses the original contact.
 - Fresh-world geography and road checks read the location scan from their
   own pipeline run rather than looking for it in shared scratch directories.
+- When the coarse placement grid misses a coastal shelf, the solver uses
+  measured Heightmap data to propose sites for a fresh native scan. The
+  original placement, shoreline and foundation checks still apply.
 - Water repairs refit the emitted crossing profile without moving the deck,
   its bank heights, or the road alignment.
 - Long switchback routes keep their corners without exhausting the Python
