@@ -20,7 +20,7 @@ cache compiler refusals, legal-plan counts, construction coverage or side plans.
 The immutable, hashable signature must cover ALL coarse routing inputs (including
 empty_bank_key's corridor/masks/labels/bank/minimum run), datum, goal ordering,
 and the native method/code/policy token. That token must cover dispatched sampler,
-route generator, routed_approach, certificate and graph methods; simplify/resample,
+route generator, routed_approach and graph methods; simplify/resample,
 straighten/transverse_window/footprint offsets and their constants; water level,
 widths, bank run, station spacing, freeboard, cut/fill, batter grade/reach, water
 stand-off and edge-cost/search policy. Include callable AND __code__ identity when

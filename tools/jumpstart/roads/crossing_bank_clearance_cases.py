@@ -467,36 +467,31 @@ def _mandatory_origin_uncertainty():
 
 
 def _mandatory_route_consumer():
+    from contextlib import closing
     from crossing_reachability_cases import fixture
-    _coarse, graph, _bank = fixture(n=65)
-    bank = {"xz": [0.0, 0.0], "level_y": 30.6}
-    native = _field("exact-interior-annulus", lambda x, z: np.where(
-        (x*x+z*z >= 1) & (x*x+z*z <= 9), 26.0, 34.0), extent=128)
-    # Separate exact generated terrain from the all-dry coarse routing hint.
-    # Do not wrap native methods: that would deliberately disable the proof.
-    physical, stats = _physical(native), {}
-    refused_paths = list(physical._route_paths(graph, bank, stats))
-    eligible = stats.get("eligible_graph_goals", 0)
-    endpoint_witness = _scalar_chord(physical, bank, 4.0, 0.0)
+
+    _coarse, graph, dry = fixture(n=65)
+    wet = {"xz": [20.0, 0.0], "level_y": 34.0}
+    native = _field("wet-bank-annulus", lambda x, z: np.where(
+        ((x-20)**2+z*z >= 1) & ((x-20)**2+z*z <= 9), 26.0, 34.0), extent=128)
+    physical = _physical(native)
+    physical.bind_approach_graphs(graph, graph)
+    witness = _scalar_chord(physical, wet, 4.0, 0.0)
+    crossing = {"id": "wet-bank"}
+    proofs = (physical.candidate(crossing, wet, dry, 34.0),
+              physical.candidate(crossing, dry, wet, 34.0))
     native.h[:] = 34.0
-    survivor_stats = {}
-    stream = physical._route_paths(graph, bank, survivor_stats)
-    try:
-        survivor = next(stream, None)
-    finally:
-        stream.close()
-    return dict(case="interior_annulus_exhausts_handoffs_without_route_queries",
-        matches_expected=bool(not refused_paths and eligible > 10
-            and stats.get("footprint_proven_impossible") == eligible
-            and stats.get("route_queries") == 0
-            and endpoint_witness["endpoints_dry"]
-            and not endpoint_witness["sampled_chord_dry"]
-            and survivor is not None),
-        eligible_graph_goals=eligible,
-        footprint_proven_impossible=stats.get("footprint_proven_impossible"),
-        route_queries=stats.get("route_queries"),
-        changed_raw_heights_have_survivor=survivor is not None,
-        scalar_witness=endpoint_witness)
+    with closing(_physical(native)._route_paths(graph, wet, {})) as routes:
+        survivor = next(routes, None)
+    return dict(case="certified_wet_bank_refuses_pair_before_optional_routing",
+        matches_expected=bool(witness["endpoints_dry"]
+            and not witness["sampled_chord_dry"] and survivor is not None
+            and all(proof["status"] == "refused" and proof["stage"] == "bank_footprint"
+                    and proof["routed_pairs_tested"] == 0 and proof["banks"][1-side] == {}
+                    and proof["banks"][side]["bank_clearance_certificate"]["bank_xz"] == wet["xz"]
+                    for side, proof in enumerate(proofs))),
+        statuses=[proof["status"] for proof in proofs],
+        scalar_witness=witness)
 
 
 def _mandatory_probe_cases():

@@ -334,7 +334,6 @@ class PhysicalFields:
         import crossing_contract as contract
         import crossing_sampling as sampling
         import crossing_search as search
-        import crossing_bank_clearance as clearance
         import crossing_graph_snapshot as snapshot
         import ribbon
         from crossing_route_catalog import native_frame_binding
@@ -344,8 +343,7 @@ class PhysicalFields:
                 or type(graph.corr) is not route.Corridor):
             return None
         methods = ("generated", "vertex", "_covering", "contains", "sample_many",
-                   "routed_approach", "_bank_clearance_certificate",
-                   "_route_paths_uncached")
+                   "routed_approach", "_route_paths_uncached")
         if any(getattr(getattr(self, name), "__func__", None)
                is not getattr(PhysicalFields, name) for name in methods):
             return None
@@ -371,8 +369,7 @@ class PhysicalFields:
             # Include helper code/defaults and the plain configuration it reads.
             # Keeping this local also detects policy edits while a generator is
             # suspended. No rendered height array is copied or hashed.
-            for module in (route, contract, sampling, search, clearance, fieldmod,
-                           snapshot):
+            for module in (route, contract, sampling, search, fieldmod, snapshot):
                 functions = tuple(function_token(value)
                     for value in vars(module).values()
                     if isinstance(value, types.FunctionType)
@@ -467,13 +464,6 @@ class PhysicalFields:
         goals = np.flatnonzero(distance >= BANK_LEVEL_M+STATION_M)
         goals = goals[np.argsort(distance[goals], kind="stable")]
         stats["eligible_graph_goals"] = len(goals)
-        certificate = self._bank_clearance_certificate(graph, bank)
-        if certificate is not None:
-            stats.update(goals_considered=len(goals), router_refused=len(goals),
-                         route_queries=0, base_search_expansions=0,
-                         footprint_proven_impossible=len(goals),
-                         bank_clearance_certificate=certificate)
-            return
         from crossing_search import EdgeCosts
         try:
             edge_costs = EdgeCosts(corr)
@@ -585,6 +575,22 @@ class PhysicalFields:
         # Fixed canonical construction request, independent of optional goals.
         # Missing here is REQUIRED coverage and still refuses immediately.
         self.patches(boardwalk.span_zones(span))
+        # A measured obstruction at either bank makes the pair impossible.
+        # Check both before enumerating optional handoffs on either shore.
+        for side, (bank, graph) in enumerate(zip(
+                (near_bank, far_bank), self.approach_graphs)):
+            certificate = self._bank_clearance_certificate(graph, bank)
+            if certificate is not None:
+                upper = max(row["generated_upper_m"]
+                            for row in certificate["covered_angle_intervals"])
+                water = certificate["water_level_m"]
+                banks = [{}, {}]
+                banks[side]["bank_clearance_certificate"] = certificate
+                return dict(ok=False, status="refused", stage="bank_footprint",
+                    why=[f"bank {bank['xz']}: every approach orientation has a "
+                         f"required probe at or below {upper:.6f} m "
+                         f"(water {water:g} m)"],
+                    banks=banks, routed_pairs_tested=0)
         memo = SeatingRefusals(span,datum)
         self._compiler_pool = {}
         self._bank_pin_failures = {}

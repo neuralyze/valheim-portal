@@ -144,6 +144,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refusals. Only a measured step onto the destination can guide a riser regrade.
 - Crossing planning skips the branch solver when the approach already
   cannot fit its authored ground grade.
+- A crossing with a provably wet approach at either bank is rejected before
+  routing either side. Missing required terrain still stops the check.
 - Crossing search reuses verified Heightmap tiles from immutable measurements.
   Partial tiles still report the same missing or disagreeing samples.
 - Long switchback routes keep their corners without exhausting the Python
