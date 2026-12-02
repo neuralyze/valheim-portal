@@ -39,10 +39,12 @@ from pathlib import Path
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
+if str(HERE.parent) not in sys.path:
+    sys.path.append(str(HERE.parent))
 sys.path.insert(0, str(HERE.parent / "terraform"))
 sys.path.insert(0, str(HERE.parent / "blueprints"))
 
-import heights as vhpatch  # noqa: E402  terraform/heights.py, the VHPATCH1 reader
+from roads import field as road_field  # noqa: E402
 from site_finder import flatten_cost  # noqa: E402  the ONE definition of the bill
 
 # MEASURED, assembly_valheim IL: ZoneSystem::c_WaterLevel.
@@ -112,12 +114,10 @@ class Field:
 
 
 def load(path: str | Path) -> dict[str, Field]:
-    out: dict[str, Field] = {}
-    for pid, p in vhpatch.load(path).items():
-        h = np.asarray(p.heights, dtype=np.float32).reshape(p.n, p.n)
-        b = np.frombuffer(bytes(p.biomes), dtype=np.uint8).reshape(p.n, p.n)
-        out[pid] = Field(pid, p.cx, p.cz, p.half, p.step, p.n, h, b)
-    return out
+    # The road reader already decodes VHPATCH1 into NumPy views. Do not
+    # expand the same field into Python float and biome lists first.
+    return {pid: Field(pid, f.cx, f.cz, f.half, f.step, f.n, f.h, f.biome)
+            for pid, f in road_field.load(path).items()}
 
 
 def field_for(fields: dict[str, Field], x: float, z: float, pad_m: float = 0.0

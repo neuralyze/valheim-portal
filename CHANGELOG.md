@@ -226,6 +226,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   expanded cell. Paths, refusal decisions and tie order are unchanged.
 - Settlement re-solves read the survey's merged Census for their own world
   and seed, so recorded blockers can rule out unsafe foundation sites.
+- Settlement planning reads native terrain through the shared array decoder,
+  so large scans no longer expand every height and biome into Python objects.
 - Restore the scalar Heightmap and empty-bank regression cases used by
   the geography selftest command.
 - Geography selftest survivors use legal deck clearance and aligned landings.
