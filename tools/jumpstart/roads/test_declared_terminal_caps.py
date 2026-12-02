@@ -96,6 +96,22 @@ class DeclaredTerminalCapsTests(unittest.TestCase):
                     N._declared_terminal_caps(edge, points, heights, bridge, [bank])
             old['profile_y'][0] = changed
 
+    def test_shore_search_reports_stale_bank_before_reading_terrain(self):
+        from shore_road_preview import NativeShorePreview
+        from shores import ShoreSearchRefusal, solve_site
+
+        nodes, crossing, *_ = self.fixture()
+        nodes['bank-a'].update(patch='unread', island='main')
+        proof = nodes['bank-a']['measured']['physical']
+        # The opposite bank's access is part of this source's authority too.
+        proof['planned_approaches'][1]['profile_y'][0] = 40.5
+        need = dict(id='shore-from-bank', anchor='bank-a')
+        with patch.object(N.specmod, 'NODES', nodes), \
+             patch.object(N.specmod, 'DECLARED_CROSSINGS', [crossing]):
+            with self.assertRaisesRegex(
+                    ShoreSearchRefusal, r'shore-from-bank.*bank-a.*25% > 8%.*re-emit geography'):
+                solve_site(need, nodes, {}, native_preview=NativeShorePreview(native_writer=True))
+
     def test_deck_planner_refuses_overgrade_crossing_at_either_bank(self):
         import copy
 

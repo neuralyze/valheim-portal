@@ -138,6 +138,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   limit, and rooted surveys keep each nominated landmass distinct.
 - Road and standalone bridge planning remeasure both stored trunk approaches.
   Older overgrade proofs cannot grant bank ownership or authorize a deck plan.
+- Waterfront planning reports a stale crossing bank before searching for
+  landings. The required shore site remains unmet until geography is rebuilt.
 - Arrival checks keep measured ground steps and unread samples as separate
   refusals. Only a measured step onto the destination can guide a riser regrade.
 - Crossing planning skips the branch solver when the approach already

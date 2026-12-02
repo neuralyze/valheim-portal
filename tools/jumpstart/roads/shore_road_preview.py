@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from crossing_contract import BANK_LEVEL_M, transverse_window
+from crossing_contract import BANK_LEVEL_M, require_declared_bank, transverse_window
 from crossing_physical import CoverageError
 from crossing_search import TerminalSearch, reuse_dry_approach_paths
 from arrival_geometry import fixed_landing_rejection
@@ -146,6 +146,15 @@ class NativeShorePreview:
         kernel.specmod = SimpleNamespace(**vars(self._spec))
         self._kernel = kernel
         return kernel
+
+    def _require_source_bank(self, source_id, source):
+        crossing_id = source.get("crossing")
+        if source.get("kind") != "abutment" or not crossing_id:
+            return
+        self._prepare()
+        crossing = next((edge for edge in self._spec.DECLARED_CROSSINGS
+                         if edge["crossing_id"] == crossing_id), None)
+        require_declared_bank(crossing, {**self._spec.NODES, source_id: source}, source_id)
 
     def __call__(self, *, graph, surf, source_id, source_node, terminal_id,
                  root, bearing, width_m, level_y, source_approach=None):

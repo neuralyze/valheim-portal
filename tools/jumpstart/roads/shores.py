@@ -713,6 +713,14 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
     if anchor_override is None and anchor_id not in nodes:
         raise SystemExit(f"REFUSING {requirement['id']}: required generated semantic anchor {anchor_id} is absent; its travel/site requirement remains unmet")
     node = nodes[anchor_id]
+    if native_writer:
+        # This prerequisite is independent of the prospective dock geometry.
+        # A refused bank must not look like thousands of bad landings.
+        try:
+            native_preview._require_source_bank(anchor_id, node)
+        except ValueError as exc:
+            raise ShoreSearchRefusal(
+                f"REFUSING {requirement['id']}: {exc}; required site remains unmet") from exc
     anchor = tuple(anchor_override or node["xz"])
     core = worldseed.resolve(fields, node["patch"])
     survey_id = requirement.get("survey_patch") or "shore-" + worldseed.FUNCTION_OF.get(core.id, core.id)
