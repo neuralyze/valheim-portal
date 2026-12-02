@@ -391,6 +391,33 @@ _APPROACH_NEIGHBOURS = ((-1, 0, 1.0), (1, 0, 1.0), (0, -1, 1.0), (0, 1, 1.0),
                         (1, -1, math.sqrt(2)), (1, 1, math.sqrt(2)))
 
 
+def short_dry_component(corr, start, *, max_cells=32):
+    """Decide scheduling only: is the native start component small to exhaust?"""
+    if (type(corr) is not _NATIVE_CORRIDOR or corr.forbid_all_water is not True
+            or _edge_policy() is None
+            or any(name in vars(corr) for name in ("_step_cost", "blocked"))):
+        return False
+    seen, pending = {start}, [start]
+    try:
+        while pending:
+            a = pending.pop()
+            i, j = a
+            for di, dj, scale in _APPROACH_NEIGHBOURS:
+                ni, nj = i + di, j + dj
+                if not (0 <= ni < corr.m and 0 <= nj < corr.m):
+                    continue
+                b = ni, nj
+                if b in seen or corr._step_cost(a, b, scale * corr.cell_m) is None:
+                    continue
+                if len(seen) == max_cells:
+                    return False
+                seen.add(b)
+                pending.append(b)
+    except (ArithmeticError, IndexError, TypeError, ValueError):
+        return False
+    return True
+
+
 class ApproachTree:
     """Incremental single-source search using Corridor's actual edge predicate.
 

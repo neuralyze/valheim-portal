@@ -627,8 +627,10 @@ class PhysicalFields:
                 stats.setdefault("representative_refusals",{}).setdefault(stage,plan)
 
     def candidate(self, crossing, near_bank, far_bank, datum):
+        import copy
+        from itertools import chain
         import boardwalk
-        from crossing_search import SeatingRefusals
+        from crossing_search import SeatingRefusals, short_dry_component
         if not hasattr(self,"approach_graphs"):
             raise CoverageError("physical approach graphs have not been bound")
         span = self._span(crossing,near_bank,far_bank,datum)
@@ -671,6 +673,25 @@ class PhysicalFields:
         counts, examples = {},{}
         actual_pairs = equivalent_groups = 0
 
+        # Either bank can make the pair impossible. Let a cheaply exhausted
+        # far bank reach its ordinary physical verdict before waiting on the
+        # near bank. A usable far plan keeps its original position in pairing.
+        far_graph = self.approach_graphs[1]
+        if far_graph is not None:
+            corridor = copy.copy(far_graph.corr)
+            corridor.forbid = ~far_graph.ok
+            corridor.forbid_all_water = True
+            try:
+                far_start = corridor.nearest_allowed(*far_bank["xz"])
+            except ValueError:
+                far_start = None
+            if far_start is not None and short_dry_component(corridor, far_start):
+                first = next(generators[1], None)
+                if first is None:
+                    exhausted[1] = True
+                else:
+                    generators[1] = chain((first,), generators[1])
+
         def signature(plan):
             return tuple(tuple(self._delta_at(plan["comps"],x,z)
                 for x,z in failure["vertices"]) for failure in memo.failures)
@@ -685,7 +706,7 @@ class PhysicalFields:
                 indexes[side] = (groups,len(memo.failures))
             return groups
 
-        while not all(exhausted):
+        while not all(exhausted) and not (exhausted[1] and not plans[1]):
             for side in (0,1):
                 if exhausted[side]:
                     continue
