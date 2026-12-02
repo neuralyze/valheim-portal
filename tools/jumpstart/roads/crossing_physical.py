@@ -180,7 +180,8 @@ class PhysicalFields:
         import copy
         import ribbon
         from types import SimpleNamespace
-        from crossing_search import approach_tree, dry_mask_disconnects, fresh_dry_approach_path
+        from crossing_search import (
+            _bank_water_standoff, approach_tree, dry_mask_disconnects, fresh_dry_approach_path)
 
         corr = copy.copy(graph.corr if _base is None else _base)
         if _base is None:
@@ -261,8 +262,8 @@ class PhysicalFields:
             seeds = [(x, z, max(high[k]-route.CUT_FILL_MAX,
                 datum if level_probes[k] else
                 fieldmod.WATER_LEVEL+route.ROAD_FREEBOARD_M)) for x, z, k in wet]
-            extra = route.water_standoff_forbid(
-                corr, seeds, half_m=width/2.0, grade=ribbon.BATTER_GRADE,
+            extra = _bank_water_standoff(
+                _trees, corr, seeds, half_m=width/2.0, grade=ribbon.BATTER_GRADE,
                 reach_m=ribbon.BATTER_MAX_M)
             changed = extra & ~corr.forbid
             if report is not None:

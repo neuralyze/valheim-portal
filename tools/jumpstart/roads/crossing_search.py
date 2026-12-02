@@ -39,6 +39,50 @@ def _edge_policy():
     return (_route.GRADE_CEILING, tuple(sorted(_route.BIOME_NAMES.items())))
 
 
+def _water_policy():
+    functions = (_route.water_standoff_forbid, _route._water_edt_tiles,
+                 _route._water_edt_halo, _route.ndimage.label,
+                 _route.ndimage.binary_dilation, _route.ndimage.distance_transform_edt)
+    return tuple((fn, getattr(fn, "__code__", None)) for fn in functions)
+
+
+_native_water_policy = _water_policy()
+
+
+def _bank_water_standoff(trees, corr, seeds, *, half_m, grade, reach_m):
+    """Reuse the complete wet mask only inside one immutable bank search."""
+    from crossing_route_catalog import native_frame_binding
+
+    transform = _route.water_standoff_forbid
+    if trees is None or type(corr) is not _NATIVE_CORRIDOR or not seeds:
+        return transform(corr, seeds, half_m=half_m, grade=grade, reach_m=reach_m)
+    capacity = min(64, (32 * 1024 * 1024) // (corr.m * corr.m)) if corr.m > 0 else 0
+    binding = None
+    if capacity and _water_policy() == _native_water_policy:
+        binding = native_frame_binding((corr.fld,), policy_token=(
+            corr.m, corr.cell_m, corr.x0, corr.z0, half_m, grade, reach_m,
+            _route.WATER_LEVEL, _route.WATER_STANDOFF_SIMPLIFY_M))
+    if binding is None:
+        trees.pop("_bank_water", None)
+        return transform(corr, seeds, half_m=half_m, grade=grade, reach_m=reach_m)
+    entry = trees.get("_bank_water")
+    if entry is None or entry[0] != binding:
+        entry = trees["_bank_water"] = (binding, OrderedDict())
+    masks = entry[1]
+    key = tuple(seeds)
+    try:
+        mask = masks[key]
+    except KeyError:
+        mask = transform(corr, seeds, half_m=half_m, grade=grade, reach_m=reach_m)
+        mask.flags.writeable = False
+        masks[key] = mask
+        if len(masks) > capacity:
+            masks.popitem(last=False)
+    else:
+        masks.move_to_end(key)
+    return mask
+
+
 class EdgeCosts:
     """One bank's immutable native edge data, shared by mask-only tree copies.
 

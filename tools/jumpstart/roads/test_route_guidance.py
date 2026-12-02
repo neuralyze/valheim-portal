@@ -197,6 +197,33 @@ class RouteGuidanceTests(unittest.TestCase):
         changed.guidance = None
         self.assertFalse(pool.compatible(changed))
 
+    def test_bank_water_feedback_rechecks_changed_measurements_and_reach(self):
+        from crossing_search import _bank_water_standoff
+
+        corr = corridor()
+        frame = corr.fld
+        seed = (0.5, 0.5, 36.0)
+        kwargs = dict(half_m=1.0, grade=1.0, reach_m=6.0)
+        trees = {}
+        frame.h = np.frombuffer(frame.h.tobytes(), dtype="<f4").reshape(frame.h.shape)
+        frame.biome = np.frombuffer(frame.biome.tobytes(), dtype="u1").reshape(frame.biome.shape)
+        original = _bank_water_standoff(trees, corr, [seed], **kwargs)
+        short = _bank_water_standoff(trees, corr, [seed], **dict(kwargs, reach_m=1.0))
+        self.assertLess(short.sum(), original.sum())
+        # Replacing a bytes-backed raster or mutating a borrowed one must
+        # read the new wet body, even when the same seed and cache are reused.
+        wet = frame.h.copy()
+        wet[16:21, 17:29] = 27.0
+        frame.h = np.frombuffer(wet.tobytes(), dtype="<f4").reshape(wet.shape)
+        expanded = _bank_water_standoff(trees, corr, [seed], **kwargs)
+        self.assertGreater(expanded.sum(), original.sum())
+        frame.h = wet
+        np.testing.assert_array_equal(
+            _bank_water_standoff(trees, corr, [seed], **kwargs), expanded)
+        wet.fill(40.)
+        np.testing.assert_array_equal(
+            _bank_water_standoff(trees, corr, [seed], **kwargs), original)
+
     def test_terminal_retries_keep_live_mask_and_reprice_mutated_guide(self):
         corr = corridor()
         corr.guidance = np.zeros((corr.m, corr.m))
