@@ -222,6 +222,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of rechecking every frame on every batch; height and overlap checks still run.
 - A far-bank component of at most 128 search cells can prove a crossing
   infeasible before the near approach search. Valid plans keep their pairing order.
+- Crossing approach search looks up the edge-cost cache page once per
+  expanded cell. Paths, refusal decisions and tie order are unchanged.
 - Restore the scalar Heightmap and empty-bank regression cases used by
   the geography selftest command.
 - Geography selftest survivors use legal deck clearance and aligned landings.

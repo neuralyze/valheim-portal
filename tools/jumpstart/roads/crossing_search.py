@@ -171,24 +171,28 @@ class EdgeCosts:
                 return False
         return True
 
+    def _new_page(self, page_id):
+        page = (bytearray(256*8), array("d", [0.0])*(256*8))
+        self._pages[page_id] = page
+        return page
+
+    def _fill(self, states, costs, slot, a, b, distance):
+        value = self._native._step_cost(a, b, distance)
+        self.evaluated += 1
+        if value is None:
+            states[slot] = 1
+        else:
+            costs[slot] = value
+            states[slot] = 2
+        return value
+
     def _cost(self, current, direction, a, b, distance):
         page_id, local = divmod(current, 256)
-        page = self._pages.get(page_id)
-        if page is None:
-            page = (bytearray(256*8), array("d", [0.0])*(256*8))
-            self._pages[page_id] = page
-        states, costs = page
+        states, costs = self._pages.get(page_id) or self._new_page(page_id)
         slot = local*8+direction
         state = states[slot]
         if not state:
-            value = self._native._step_cost(a, b, distance)
-            self.evaluated += 1
-            if value is None:
-                states[slot] = 1
-                return None
-            costs[slot] = value
-            states[slot] = 2
-            return value
+            return self._fill(states, costs, slot, a, b, distance)
         return None if state == 1 else costs[slot]
 
 
@@ -448,6 +452,8 @@ class ApproachTree:
             edge_costs = None
         target = goal[0]*m+goal[1]
         neighbours = _APPROACH_NEIGHBOURS
+        cell_m, forbid = corr.cell_m, corr.forbid
+        pages = None if edge_costs is None else edge_costs._pages
         while target not in self.closed and self.queue:
             cost, current = heapq.heappop(self.queue)
             if current in self.closed:
@@ -455,6 +461,10 @@ class ApproachTree:
             self.closed.add(current)
             self.expanded += 1
             i, j = divmod(current, m)
+            if pages is not None:
+                page_id, local = divmod(current, 256)
+                states, costs = pages.get(page_id) or edge_costs._new_page(page_id)
+                first = local*8
             for direction, (di, dj, scale) in enumerate(neighbours):
                 ni, nj = i+di, j+dj
                 if not (0 <= ni < m and 0 <= nj < m):
@@ -463,12 +473,17 @@ class ApproachTree:
                 if node in self.closed:
                     continue
                 if edge_costs is None:
-                    edge = corr._step_cost((i,j), (ni,nj), scale*corr.cell_m)
-                elif corr.blocked(ni, nj):
+                    edge = corr._step_cost((i,j), (ni,nj), scale*cell_m)
+                elif forbid is not None and bool(forbid[ni, nj]):
                     continue
                 else:
-                    edge = edge_costs._cost(current, direction, (i,j), (ni,nj),
-                                           scale*corr.cell_m)
+                    slot = first+direction
+                    state = states[slot]
+                    if state == 1:
+                        continue
+                    edge = (costs[slot] if state else
+                            edge_costs._fill(states, costs, slot, (i,j), (ni,nj),
+                                             scale*cell_m))
                 if edge is None:
                     continue
                 proposed = cost+edge
