@@ -556,20 +556,59 @@ def measure_passages(itinerary, plans, fields, *, surface=None, actor="NorthTran
 
 def _require_road_ground(itinerary, led):
     import yaml
+    import ribbon
+    from ledger.writer import retired_seqs
     path = worldseed.segments_path(itinerary["seed"])
     if not path.is_file():
         raise SystemExit(f"missing merged north road contract {path}")
     doc = yaml.safe_load(path.read_text())
     worldseed.require_scope("north road segments", path, found_seed=doc.get("seed"), found_world=doc.get("world"), seed_=itinerary["seed"], world_=itinerary["world"])
-    rows = {r["id"]: r for r in doc.get("segments", [])}
+    rows = {}
+    for row in doc.get("segments", []):
+        sid = row["id"]
+        if sid in rows:
+            raise SystemExit(f"north road contract repeats {sid}")
+        rows[sid] = row
+    attachment = itinerary.get("attachment") or {}
+    parent = attachment.get("segment_id")
+    node = itinerary.get("nodes", {}).get(attachment.get("node"))
+    if not parent or not node:
+        raise SystemExit("north itinerary has no generated trunk attachment")
+    root = _xz(node.get("xz"), "north trunk attachment")
+    required = [parent, *(edge["id"] for edge in itinerary["road_edges"])]
+    missing = [sid for sid in required if sid not in rows]
+    if missing:
+        raise SystemExit(f"north itinerary roads missing from merged plan: {missing}")
     records = led.records()
-    from ledger.writer import retired_seqs
     retired = retired_seqs(records)
-    laid = {r.get("meta", {}).get("segment") for r in records if r.get("op") == "terrain_write" and r.get("seq") not in retired and r.get("params", {}).get("role") == "road_segment"}
+    latest = {}
+    for rec in records:
+        p, m = rec.get("params") or {}, rec.get("meta") or {}
+        if (rec.get("op") == "terrain_write" and p.get("role") == "road_segment"
+                and rec.get("seq") not in retired):
+            latest[m.get("segment")] = f"{p.get('name')}#{rec.get('seq')}"
+    models = ribbon.road_models_from_records(records)
+    emitted = {sid: model for sid, identity in latest.items()
+               if (model := models.get(identity)) and model["segment_id"] == sid}
+    # All land-bearing legs must have been emitted, not just the two roads
+    # with docks on them. Deck-only legs have no step-4 terrain to emit.
+    for sid in required:
+        if sid != parent and ribbon.fully_bridged(rows[sid]):
+            continue
+        if sid not in emitted:
+            raise SystemExit(f"north road {sid} missing/ungraded: no current emitted road ground")
+    model = emitted[parent]
+    nodes, profile, bridges = model["nodes"], model["profile_y"], model["is_bridge"]
+    foot = ribbon.foot_station(
+        nodes, profile, bridges, ribbon.node_arcs(nodes, bridges),
+        *root, terminal_caps=model.get("terminal_caps") or (True, True))
+    half = model["width_m"]/2.0 + model["shoulder_m"]
+    if foot is None or foot[0] > half + ribbon.EDGE_EPS_M:
+        raise SystemExit(f"north trunk road {parent} has no emitted levelled footprint at {root}")
     for tid, terminal in itinerary["terminals"].items():
         sid = terminal["segment_id"]
         row = rows.get(sid)
-        if row is None or sid not in laid:
+        if row is None or sid not in emitted:
             raise SystemExit(f"{tid}: serving road {sid} missing/ungraded; transport may not build around refused road ground")
         endpoints = row.get("nodes", [])
         if not endpoints:
@@ -763,6 +802,60 @@ def _departure_preflight_regression(doc):
                     for vessel, reading in large.items()}, refusal=error)
 
 
+def _road_ground_regressions():
+    """Both dock roads can be laid even when the path from the trunk is not."""
+    from tempfile import TemporaryDirectory
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    import yaml
+    import ribbon
+
+    seed = world = "NorthGroundTest"
+    roads = [
+        ("trunk", [[-12, 0], [12, 0]]),
+        ("approach", [[0, 0], [0, 10]]),
+        ("quay", [[0, 10], [0, 20]]),
+        ("far-road", [[100, 20], [100, 40]]),
+    ]
+    itinerary = dict(seed=seed, world=world,
+                     nodes={"root": {"xz": [0, 0]}},
+                     attachment={"node": "root", "segment_id": "trunk"},
+                     road_edges=[{"id": sid} for sid, _ in roads[1:]],
+                     terminals={"near": dict(segment_id="quay", xz=[0, 20]),
+                                "far": dict(segment_id="far-road", xz=[100, 20])})
+
+    def record(i, sid, nodes):
+        seg = dict(id=sid, nodes=nodes, profile_y=[31, 31],
+                   is_bridge=[False, False], width_m=6.0)
+        return dict(seq=i, op="terrain_write", params=dict(
+            role="road_segment", name=f"road_{sid.replace('-', '_')}"), meta=dict(
+                segment=sid, road_model=ribbon.emitted_road_model(seg, 21.0)))
+
+    records = [record(i, *road) for i, road in enumerate(roads, 1)]
+    cases = []
+    with TemporaryDirectory(prefix="north-road-ground-") as td:
+        path = Path(td) / "segments.yaml"
+        path.write_text(yaml.safe_dump(dict(seed=seed, world=world, segments=[
+            dict(id=sid, nodes=nodes) for sid, nodes in roads])))
+        with patch.object(worldseed, "segments_path", return_value=path):
+            for name, chain, refusal in (
+                ("no root road despite both dock roads laid", records[1:], "trunk"),
+                ("no interior leg despite both dock roads laid",
+                 [records[0], *records[2:]], "approach"),
+                ("laid trunk no longer carries the exact itinerary root",
+                 [*records, record(5, "trunk", [[-12, -30], [12, -30]])], "trunk"),
+                ("all exact itinerary road ground laid", records, ""),
+            ):
+                got = ""
+                try:
+                    _require_road_ground(itinerary, SimpleNamespace(records=lambda: chain))
+                except SystemExit as exc:
+                    got = str(exc)
+                cases.append(dict(name=name, refusal=got,
+                                  ok=(refusal in got if refusal else not got)))
+    return cases
+
+
 def selftest():
     """Pure known-bad contract regressions; never opens a ledger/server."""
     import copy
@@ -825,6 +918,7 @@ def selftest():
             got = True
         cases.append(dict(name=name, refused=got, want_refused=want, ok=got == want))
     cases.extend(_resume_regressions())
+    cases.extend(_road_ground_regressions())
     cases.append(_departure_preflight_regression(doc))
     print(json.dumps(cases, indent=2))
     return 0 if all(c["ok"] for c in cases) else 1
