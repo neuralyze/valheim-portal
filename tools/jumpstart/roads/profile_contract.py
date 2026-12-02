@@ -387,8 +387,8 @@ def read_native_profile_model(seg):
     return model
 
 
-def bind_native_profile_model(seg, model):
-    """Rebind only a legal total profile; no geometry or constraints may move."""
+def bind_native_profile_model(seg, model, *, water_ceiling=None):
+    """Rebind a legal profile, optionally tightening measured station caps."""
     raw = _plain({k: v for k, v in model.items() if k not in ("cand", "sha256")})
     before, after = raw["binding"], _binding(seg)
     raw = _encode_bounds(raw)
@@ -403,6 +403,18 @@ def bind_native_profile_model(seg, model):
         _fail("profile-only feedback changed original native constraints")
     if any(before[k] != after[k] for k in before if k != "profile_y"):
         _fail("profile-only feedback changed native geometry or ownership")
+    if water_ceiling:
+        inputs = raw["inputs"]
+        caps = {int(k): v for k, v in
+                (raw["physical_basis"]["walked_water_ceiling_inputs"] or {}).items()}
+        for k, cap in water_ceiling.items():
+            if type(k) is not int or not 0 <= k < len(inputs["hi"]) or not math.isfinite(cap):
+                _fail("invalid measured station ceiling")
+            old = inputs["hi"][k]
+            inputs["hi"][k] = cap if old is None else min(cap, old)
+            caps[k] = min(cap, caps.get(k, math.inf))
+        raw["physical_basis"]["walked_water_ceiling_inputs"] = _plain(caps)
+        _encode_bounds(raw)
     raw["binding"] = after
     _check_profile(_normalise(raw))
     raw["sha256"] = _digest(raw)

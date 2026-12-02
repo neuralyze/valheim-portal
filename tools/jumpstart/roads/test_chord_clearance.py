@@ -76,6 +76,57 @@ class ChordClearanceTests(unittest.TestCase):
                               fixed_pts=raw, census=None)
         np.testing.assert_array_equal(raw, original)
 
+    def test_writer_ceiling_repairs_a_straightened_crossing_in_place(self):
+        def build(**kw):
+            state = {}
+            rec = net.build_segment(self.field, self.edge, self.corr, [self.poi],
+                                    census=None, joint=state, **kw)
+            return rec, state
+
+        original, joint = build()
+        deck = np.asarray(original['is_bridge'], dtype=bool)
+        self.assertTrue(deck.any())
+        station = 10
+        self.assertFalse(deck[station])
+        upper = original['profile_y'][station] - .25
+
+        # The measured fixture's searched chord cannot be rediscovered from
+        # its rounded emitted nodes. This is a ceiling retry, not a new chord.
+        with self.assertRaisesRegex(ValueError, 'chord changes fixed input geometry'):
+            build(fixed_pts=original['nodes'], trim_applied=True,
+                  ceiling={station: upper})
+
+        def read_water(record, field):
+            reading = net.writer_water(record, field)
+            # Inject one station-owned ceiling into the otherwise real
+            # raster verdict. No endpoint or deck station is adjustable.
+            if record['profile_y'][station] > upper + 1e-8:
+                reading.pop('_judged', None)
+                reading.update(verdict='REFUSED', steps=reading['steps'] + 1,
+                               worst_m=max(reading['worst_m'], .25),
+                               _drops={station: record['profile_y'][station] - upper})
+            return reading
+
+        with (patch.object(net, '_WET_REMEDY', 'profile'),
+              patch.object(net, '_PLAN_PATCHES', net._generated_patches),
+              patch.object(net, '_PLAN_KEEPOUTS', lambda _: []),
+              patch.object(net, '_GEN_PATCHES', {})):
+            result, state = net.water_route(self.field, self.corr, original, joint,
+                                            build=build, refusal=lambda _: None,
+                                            _read_water=read_water)
+            self.assertEqual(net.writer_water(result, self.field)['verdict'], 'CLEAR')
+        self.assertEqual(net.final_verdict(result['writer_water']), 'CLEAR')
+        self.assertLessEqual(result['profile_y'][station], upper + 1e-8)
+        np.testing.assert_array_equal(result['nodes'], original['nodes'])
+        np.testing.assert_array_equal(result['is_bridge'], original['is_bridge'])
+        locked = deck | joint['held']
+        np.testing.assert_array_equal(np.asarray(result['profile_y'])[locked],
+                                      np.asarray(original['profile_y'])[locked])
+        model = net.profile_contract.read_native_profile_model(result)
+        self.assertLessEqual(model['inputs']['hi'][station], upper)
+        self.assertLessEqual(state['hi'][station], upper)
+        self.assertGreater(joint['hi'][station], upper)
+
     def test_failed_guidance_does_not_change_shared_search_masks(self):
         raw = self.corr.search((-60.,-100.), (60.,100.))
         # This corridor contains the original curved alignment but no wider

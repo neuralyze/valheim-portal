@@ -179,6 +179,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as the road writer instead of grading under standing objects.
 - Fine placement checks use the declared rectangle and orientation for slope,
   biome and freeboard instead of measuring an unrelated square.
+- Water-repair regrading uses the crossing's emitted stations and keeps the
+  existing bridge and bank heights instead of trying to redraw the chord.
 - Crossing search reuses verified Heightmap tiles from immutable measurements.
   Partial tiles still report the same missing or disagreeing samples.
 - Long switchback routes keep their corners without exhausting the Python
