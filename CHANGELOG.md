@@ -242,6 +242,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the joint solve, even when the writer's water check passes.
 - North planning calculates repeated survey sweeps once without changing
   the cells each window requires.
+- Saved-world surveys and acceptance refuse incomplete native object
+  exports rather than treating missing objects as clear ground.
 - Settlement replanning keeps town buildings clear of structures found in
   the world survey, using the same clearing radius as construction.
 - Settlement planning computes navigable-water distances only for windows

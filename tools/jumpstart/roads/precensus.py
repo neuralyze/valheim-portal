@@ -1335,25 +1335,13 @@ ZONE_CTRL = "_ZoneCtrl"
 def read_zdo_census(tsv: Path) -> list[dict]:
     """Rows of the gate's whole-save ZDO census as `{prefab,x,y,z}`.
 
-    The file is `accept/instruments.census`'s own artefact -- one tab-
-    separated row per ZDO, `hash name x y z qx qy qz qw` -- and it is read
-    here rather than re-derived because it is already the one reader for
-    that format.
+    The native metadata must account for each row before a generated zone
+    can be called surveyed. Empty prefab names remain unknown, not clear.
     """
-    out: list[dict] = []
-    with Path(tsv).open(encoding="utf-8", errors="ignore") as fh:
-        for line in fh:
-            if line.startswith("#"):
-                continue
-            f = line.rstrip("\n").split("\t")
-            if len(f) < 5:
-                continue
-            try:
-                out.append({"prefab": f[1], "x": float(f[2]),
-                            "y": float(f[3]), "z": float(f[4])})
-            except ValueError:
-                continue
-    return out
+    from accept.instruments import zdo_packet_rows
+
+    return [{"prefab": name, "x": pos[0], "y": pos[1], "z": pos[2]}
+            for _, name, pos in zdo_packet_rows(Path(tsv))]
 
 
 def census_from_save(tsv: Path, nodes, *, band_half_m: float = BAND_HALF_M,
@@ -2042,7 +2030,7 @@ def main() -> int:
     ap.add_argument("--dry", action="store_true")
     ap.add_argument("--zdos",
                     help="for from_save: the gate's whole-save ZDO census "
-                         "TSV, e.g. /tmp/accept/<world>/<fp>/zdos.tsv. "
+                         "TSV with its native .meta.tsv sidecar. "
                          "OPTIONAL -- without it this op ACQUIRES its own "
                          "reading from the save (see acquire_zdo_census)")
     ap.add_argument("--world-src", default="",

@@ -97,6 +97,28 @@ class ObservedGroundTests(unittest.TestCase):
             with self.subTest(x=x):
                 self.assertEqual(R.delta_at(protected["_comps"], x, 6.0), 0.0)
 
+    def test_saved_survey_refuses_an_incomplete_object_packet(self):
+        controller = "1703108136\t_ZoneCtrl\t0\t0\t0\t0\t0\t0\t1\n"
+        unknown = "12345\t\t4\t50\t6\t0\t0\t0\t1\n"
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td) / "zdos.tsv"
+            source.with_suffix(".meta.tsv").write_text(f"zdo_census\t{source}\t2\n")
+
+            def observe():
+                return C.census_from_save(source, [(4., 6.)], ground_of=lambda *_: 50.)
+
+            source.write_text(controller + unknown)
+            self.assertEqual(observe().placed_positions(), [(4., 6.)])
+            defects = (
+                (controller, "declared 2.*read 1"),
+                (controller + unknown.replace("\t50\t", "\tbroken\t"), "zdos.tsv:2"),
+            )
+            for data, reason in defects:
+                with self.subTest(reason=reason):
+                    source.write_text(data)
+                    with self.assertRaisesRegex(ValueError, reason):
+                        observe()
+
     def test_native_plan_refuses_cliffs_its_observed_body_guard_causes(self):
         captured = {}
         original = R.stamp

@@ -961,26 +961,49 @@ def zdo_census_tsv(cache: Path, fp: str, args) -> Path:
     return tsv
 
 
+def zdo_packet_rows(tsv: Path):
+    """Read the native packet, refusing incomplete coverage before publication."""
+    meta = tsv.with_suffix(".meta.tsv")
+    with meta.open(encoding="utf-8") as stream:
+        claims = [line.rstrip("\n").split("\t") for line in stream
+                  if line.startswith("zdo_census\t")]
+    if len(claims) != 1 or len(claims[0]) != 3:
+        raise ValueError(f"{meta}: expected exactly one native zdo_census row count")
+    try:
+        expected = int(claims[0][2])
+    except ValueError as exc:
+        raise ValueError(f"{meta}: invalid native zdo_census row count") from exc
+    count = 0
+    with tsv.open(encoding="utf-8") as stream:
+        for line_no, line in enumerate(stream, 1):
+            if line.startswith("#"):
+                continue
+            try:
+                prefab_hash, name, *values = line.rstrip("\n").split("\t")
+                prefab_hash = int(prefab_hash)
+                coordinates = tuple(map(float, values))
+                if len(coordinates) != 7 or not all(map(math.isfinite, coordinates)):
+                    raise ValueError("expected finite position and rotation")
+            except ValueError as exc:
+                raise ValueError(f"{tsv}:{line_no}: invalid native ZDO row") from exc
+            count += 1
+            yield prefab_hash, name, coordinates
+    if count != expected:
+        raise ValueError(f"{tsv}: native census declared {expected} objects but read {count}")
+
+
 def census(cache: Path, fp: str, args) -> Census:
     tsv = zdo_census_tsv(cache, fp, args)
     meta = cache / fp / "zdos.meta.tsv"
     names = modded_name_table(cache)
     rows, unresolved = [], 0
-    with tsv.open() as fh:
-        for line in fh:
-            if line.startswith("#"):
-                continue
-            f = line.rstrip("\n").split("\t")
-            if len(f) < 9:
-                continue
-            nm = f[1]
-            if not nm:
-                nm = names.get(int(f[0]), "")
-                if not nm:
-                    nm = "hash:" + f[0]
-                    unresolved += 1
-            rows.append((nm, float(f[2]), float(f[3]), float(f[4]),
-                         float(f[5]), float(f[6]), float(f[7]), float(f[8])))
+    for prefab_hash, name, coordinates in zdo_packet_rows(tsv):
+        if not name:
+            name = names.get(prefab_hash)
+            if not name:
+                name = f"hash:{prefab_hash}"
+                unresolved += 1
+        rows.append((name, *coordinates))
     rad = hgt = float("nan")
     for line in meta.read_text().splitlines():
         f = line.split("\t")
