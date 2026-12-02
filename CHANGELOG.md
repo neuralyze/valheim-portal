@@ -255,6 +255,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Road rim, water, and arrival preflights judge the float32 compiler
   samples that will be emitted. Shared zone-edge copies no longer stand in
   for an unchanged sample in the owning zone.
+- Diagonal rim checks compare the best walking path on each surface, so
+  losing a previously safe corner is reported as a new unsafe step.
 - Later road writes compare individual arrival berms and transitions, so
   a pre-existing worse defect cannot hide a newly broken step.
 - Writer-water continuation can advance through the original eligible

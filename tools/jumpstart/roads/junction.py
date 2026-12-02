@@ -2312,6 +2312,7 @@ def rim_transfer(taken_after: dict, height_now, author_now=None, *,
     takes its AFTER height when this write authors it and its current height
     otherwise, because the corner is ground the walker actually stands on
     once the write has landed.
+    The before and after surfaces can have different easier corners.
 
     A rim sample nothing can read is UNREADABLE and is neither passed nor
     refused -- it is counted and named, because a silent skip here is the
@@ -2353,10 +2354,12 @@ def rim_transfer(taken_after: dict, height_now, author_now=None, *,
                         if ca is None or cn is None:
                             continue
                         wa = max(abs(ta - ca), abs(ca - rn))
-                        wn = (max(abs(tn - cn), abs(cn - rb))
-                              if tn is not None else None)
                         if best_a is None or wa < best_a:
-                            best_a, best_n = wa, wn
+                            best_a = wa
+                        if tn is not None:
+                            wn = max(abs(tn - cn), abs(cn - rb))
+                            if best_n is None or wn < best_n:
+                                best_n = wn
                     if best_a is None:
                         unreadable += 1
                         continue
