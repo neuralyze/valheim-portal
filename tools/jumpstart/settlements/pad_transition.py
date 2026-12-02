@@ -15,6 +15,8 @@ IsFrozen = Callable[[Vertex], bool]
 DIRECTIONS = ((-1, 0), (0, -1), (0, 1), (1, 0))
 # Leave room for the compiler's binary32 payload, not a different rim limit.
 _ENCODE_RESERVE_M = 1e-5
+_NEXT_PAD_RESERVE_M = 5 * _ENCODE_RESERVE_M
+_WRITE_EPS_M = 1e-6
 
 
 @dataclass(frozen=True)
@@ -25,17 +27,52 @@ class Transition:
     edge: tuple[Vertex, Vertex] | None = None
 
 
+def _future_intervals(variables, before, future, edge_floor):
+    """Keep one free vertex between this apron and each future pad viable.
+
+    A vertex we take today is frozen on the next write. If it is one or two
+    cardinal edges from a future core, leave enough height budget for that
+    core's datum. A previously steeper edge retains its measured allowance.
+    Longer routes and all actual writes still need the native rim check.
+    """
+    def neighbours(point):
+        level = before(point)
+        if level is not None and isfinite(level):
+            for dx, dz in DIRECTIONS:
+                peer = (point[0] + dx, point[1] + dz)
+                other = before(peer)
+                if other is not None and isfinite(other):
+                    yield peer, max(edge_floor, abs(level - other))
+
+    intervals = {}
+    for i, p in enumerate(variables):
+        lo, hi = -float("inf"), float("inf")
+        for q, cost in neighbours(p):
+            if q in future:
+                lo, hi = max(lo, future[q] - cost), min(hi, future[q] + cost)
+            else:
+                for r, tail in neighbours(q):
+                    if r in future:
+                        lo = max(lo, future[r] - cost - tail)
+                        hi = min(hi, future[r] + cost + tail)
+        if lo != -float("inf"):
+            intervals[i] = lo + _NEXT_PAD_RESERVE_M, hi - _NEXT_PAD_RESERVE_M
+    return intervals
+
+
 def solve(
     stamps: Mapping[Vertex, float], *, radius_m: int, current: Height,
     generated: Height, frozen: IsFrozen, reserved: Mapping[Vertex, float],
     step_limit_m: float, exceeds_step_limit: Callable[[float, float], bool],
-    clamp_m: float, dry_floor_m: float,
+    clamp_m: float, dry_floor_m: float, future: Mapping[Vertex, float] | None = None,
 ) -> Transition:
     """Grade only unowned, unreserved apron vertices; fixed stamps do not move.
 
     Each cardinal edge must remain walkable or not worsen its previous step.
     The caller must compile the result and independently judge the decoded
     rim, previous ownership, road arrivals and the actual survey population.
+    Only newly written apron vertices are constrained by nearby future pads;
+    an unchanged vertex remains free for a later writer to use.
     No input is mutated on either return path.
     """
     if not stamps or radius_m < 1:
@@ -112,15 +149,44 @@ def solve(
 
     if not variables:
         return Transition({})
-    answer = linprog(
-        np.r_[np.zeros(n), np.ones(n)],
-        A_ub=coo_matrix((coefficients, (rows, columns)),
-                        shape=(len(limits), 2*n)).tocsr(),
-        b_ub=limits, bounds=bounds + [(0., None)] * n, method="highs",
-    )
-    if answer.status == 2:
-        return Transition({}, "infeasible apron intervals")
-    if not answer.success:
-        raise RuntimeError(f"foundation transition did not solve: {answer.message}")
-    return Transition({p: float(y) for p, y in zip(variables, answer.x[:n], strict=True)
-                       if abs(y - before(p)) > 1e-6})
+    objective = np.r_[np.zeros(n), np.ones(n)]
+    matrix = coo_matrix((coefficients, (rows, columns)),
+                        shape=(len(limits), 2*n)).tocsr()
+    bounds.extend([(0., None)] * n)
+    future_intervals = None
+    constrained = set()
+    conflict = None
+    while True:
+        answer = linprog(objective, A_ub=matrix, b_ub=limits, bounds=bounds, method="highs")
+        if answer.status == 2:
+            why = "infeasible apron intervals"
+            if conflict is not None:
+                p, value, lo, hi = conflict
+                why += (f" while preserving a future pad near {p}: "
+                        f"{value:.4f} m outside [{lo:.4f}, {hi:.4f}] m")
+            return Transition({}, why)
+        if not answer.success:
+            raise RuntimeError(f"foundation transition did not solve: {answer.message}")
+        written = {p: float(y) for p, y in zip(variables, answer.x[:n], strict=True)
+                   if abs(y - before(p)) > _WRITE_EPS_M}
+        if not written or not future:
+            return Transition(written)
+        if future_intervals is None:
+            future_intervals = _future_intervals(variables, before, future,
+                                                 step_limit_m - _ENCODE_RESERVE_M)
+        retry = False
+        for i, (lo, hi) in future_intervals.items():
+            p = variables[i]
+            value = written.get(p)
+            if i in constrained or value is None or lo <= value <= hi:
+                continue
+            lower, upper = bounds[i]
+            bounds[i] = lo, hi = max(lo, lower), min(hi, upper)
+            if lo > hi:
+                return Transition({}, f"future pad and apron bounds do not meet: "
+                                      f"[{lo:.4f}, {hi:.4f}] m at {p}", vertex=p)
+            conflict = p, value, lo, hi
+            constrained.add(i)
+            retry = True
+        if not retry:
+            return Transition(written)
