@@ -211,7 +211,6 @@ def approach_tree(trees, corr, start, *, base):
     unsupported data is a refusal: either creates a real, fresh ApproachTree.
     ``base`` only selects the bucket; both buckets key the complete mask.
     """
-    import hashlib
     import numpy as np
     pool = trees.get("edge_costs")
     supported = isinstance(pool, EdgeCosts) and pool.compatible(corr)
@@ -224,15 +223,16 @@ def approach_tree(trees, corr, start, *, base):
         for name in ("base", "masked", "masked_lru"):
             trees.pop(name, None)
         trees["_edge_tree_owner"] = owner
-    digest = None if mask is None else hashlib.sha256(mask.tobytes()).digest()
-    key = (start, digest)
     if not supported:
         # Without an immutable owner there is no safe cheap identity for
         # changed terrain or custom policy. Keep native evaluation, not stale
         # closed sets/refusals from a previous unknown snapshot.
         tree = ApproachTree(corr, start)
-        trees["base" if base else "masked"] = (key, tree)
+        trees["base" if base else "masked"] = ((start, None), tree)
         return tree
+    # The owner fixes the shape. Pack all logical cells into an exact key
+    # instead of hashing a full byte per cell on every repeated goal.
+    key = (start, None if mask is None else np.packbits(mask).tobytes())
     if base:
         entry = trees.get("base")
         tree = None if entry is None or entry[0] != key else entry[1]
@@ -243,8 +243,7 @@ def approach_tree(trees, corr, start, *, base):
         saved = tree.corr.forbid
         if not ((saved is None and mask is None)
                 or saved is not None and mask is not None and np.array_equal(saved, mask)):
-            # Verify equality even after a digest hit: only an exact mask may
-            # share Dijkstra state.
+            # The key describes the original mask; reject a changed tree copy.
             tree = None
     if tree is None:
         tree = ApproachTree(corr, start, edge_costs=pool)
