@@ -150,6 +150,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cannot fit its authored ground grade.
 - A crossing with a provably wet approach at either bank is rejected before
   routing either side. Missing required terrain still stops the check.
+- Crossing previews leave the ground under a proposed deck untouched, even
+  when an angled road approach or its grading extends into the span.
 - Crossing search reuses verified Heightmap tiles from immutable measurements.
   Partial tiles still report the same missing or disagreeing samples.
 - Long switchback routes keep their corners without exhausting the Python

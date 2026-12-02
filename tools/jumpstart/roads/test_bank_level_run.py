@@ -14,7 +14,7 @@ import field as F
 
 class BankLevelRunTests(unittest.TestCase):
     @staticmethod
-    def approach(*, blocked_boundary=False, distances=None):
+    def approach(*, blocked_boundary=False, distances=None, deck_skew=0., ground_y=40.6):
         bank = np.array([72.3, 13.7])
         direction = np.array([math.cos(.3), math.sin(.3)])
         distances = np.arange(0., 16., 2.) if distances is None else np.asarray(distances)
@@ -25,12 +25,12 @@ class BankLevelRunTests(unittest.TestCase):
             distance = (xs-bank[0])*direction[0] + (zs-bank[1])*direction[1]
             heights = np.minimum(48.35, 44.6 + .65*distance)
         else:
-            heights = np.full(xs.shape, 42.)
+            heights = np.full(xs.shape, ground_y)
         field = F.Field('constructed-bank', 0., 0., 256.5, 1., len(axis),
                         heights, np.zeros(heights.shape, dtype=np.uint16))
         physical = P.PhysicalFields({'constructed-bank': field},
                                     {'seed': 'constructed-bank'}, keepout_discs=[])
-        other = bank - 20.*direction
+        other = bank - 20.*np.array([math.cos(.3+deck_skew), math.sin(.3+deck_skew)])
         result = physical._compile_side(
             {'id': 'level-run'}, {'xz': bank.tolist()}, {'xz': other.tolist()},
             40., {'nodes': nodes.tolist(), 'goal_xz': nodes[-1].tolist()}, 0)
@@ -66,6 +66,11 @@ class BankLevelRunTests(unittest.TestCase):
         self.assertEqual(result['stage'], 'pinned_bank_constraint')
         self.assertGreater(result['footprint_high_y']-result['cut_fill_max_m'], 40.)
         self.assertEqual(result['required_y'], 40.)
+
+    def test_skewed_approach_cannot_grade_the_deck_bed(self):
+        result, _ = self.approach(deck_skew=.65, ground_y=42.)
+        self.assertFalse(result["ok"], "a crossing approach may not grade under the deck")
+        self.assertEqual(result["stage"], "approach_writer")
 
     def test_small_neighbor_nudge_cannot_hide_an_authored_bank_step(self):
         import ribbon

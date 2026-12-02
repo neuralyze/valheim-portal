@@ -707,9 +707,9 @@ class PhysicalFields:
     def _compile_side(self,crossing,bank,other_bank,datum,path,side):
         """One actual approach road, fitted/rasterised ONCE, not once per pair.
 
-        The other REAL bank is a bridge-marked clipping continuation; it creates
-        no road terrain across the declared water span. Opposite-bank roads are
-        separate segments in production, not one synthetic jointly fitted road.
+        The opposite bank marks the bridge continuation. A skewed road or
+        rim closure can still overlap its bed, so neither side may grade
+        inside the span. Both approach stamps see the same protected strip.
         """
         import ribbon
         from types import SimpleNamespace
@@ -781,7 +781,21 @@ class PhysicalFields:
         patches = self.patches(zones)
         pads = ribbon.PadKeepOut([],[])
         discs = ribbon.poi_standoff_discs(zones) if self.keepout_discs is None else list(self.keepout_discs)
-        comps,stats = ribbon.stamp(seg,patches,zones,pads,poi_keepouts=discs)
+        a, b = (points[-2], points[-1]) if side == 0 else (points[-1], points[-2])
+        ax, az = map(float, a)
+        dx, dz = float(b[0])-ax, float(b[1])-az
+        span = math.hypot(dx, dz)
+        ux, uz = dx/span, dz/span
+        half = route.footprint_half_m(width)
+
+        def deck_ground(x, z):
+            x, z = x-ax, z-az
+            if 0.0 < x*ux+z*uz < span and abs(z*ux-x*uz) <= half:
+                return "unchanged deck ground"
+            return None
+
+        comps,stats = ribbon.stamp(seg,patches,zones,pads,poi_keepouts=discs,
+                                   foreign_at=deck_ground)
         judgement = self._judge_written(comps,patches,(seg,),stats["road_clip_at"])
         judgement["over_clamp"] = stats["over_clamp"]
         if stats["over_clamp"] or stats["road_clip_at"] or not judgement["ok"]:
