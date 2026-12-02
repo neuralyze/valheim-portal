@@ -156,6 +156,37 @@ class NativeShorePreview:
                          if edge["crossing_id"] == crossing_id), None)
         require_declared_bank(crossing, {**self._spec.NODES, source_id: source}, source_id)
 
+    def _route_protections(self, kernel, corridor, width_m):
+        claims = () if self._pad_keepouts is None else self._pad_keepouts.routing_claims
+        pad_mask = kernel.pad_forbid_mask(
+            claims, corridor.x0, corridor.z0, corridor.cell_m, corridor.m,
+            kernel.routemod.footprint_half_m(float(width_m)))
+        observed = None
+        if self._known_pois:
+            key = (corridor.x0, corridor.z0, corridor.cell_m, corridor.m, float(width_m))
+            if key not in self._known_masks:
+                hard, soft, _ = kernel.poimod.masks(
+                    self._known_pois, corridor.x0, corridor.z0, corridor.cell_m,
+                    corridor.m, float(width_m) / 2.0)
+                self._known_masks[key] = hard, soft
+            observed = self._known_masks[key]
+        return pad_mask, observed
+
+    def _protected_anchor_graph(self, graph, width_m):
+        """Nominate inland anchors in pockets split by actual route keep-outs."""
+        if self._pad_keepouts is None and not self._known_pois:
+            return graph
+        corr = graph.corr
+        mask, observed = self._route_protections(self._prepare(), corr, width_m)
+        if observed is not None:
+            mask |= observed[0]
+        if corr.forbid is not None:
+            mask |= corr.forbid
+        if not np.any(mask & graph.ok):
+            return graph
+        mask |= ~graph.ok
+        return type(graph)(corr.fld, forbid=mask, cls=graph.cls)
+
     def __call__(self, *, graph, surf, source_id, source_node, terminal_id,
                  root, bearing, width_m, level_y, source_approach=None):
         old_path = sys.path[:]
@@ -296,10 +327,7 @@ class NativeShorePreview:
         corridor.forbid = np.logical_not(graph.ok)
         if graph.corr.forbid is not None:
             corridor.forbid |= graph.corr.forbid
-        pad_mask = kernel.pad_forbid_mask(
-            kernel._PAD_CLAIMS, corridor.x0, corridor.z0,
-            corridor.cell_m, corridor.m,
-            kernel.routemod.footprint_half_m(float(width_m)))
+        pad_mask, observed = self._route_protections(kernel, corridor, width_m)
         corridor.forbid |= pad_mask
         fixed = getattr(graph, "_fixed_shore_masks", None)
         if fixed is not None and fixed[0] is graph.ok and fixed[1] is graph.corr.forbid:
@@ -308,15 +336,8 @@ class NativeShorePreview:
                 pad_mask |= opaque
         else:
             fixed = None
-        if self._known_pois:
-            key = (corridor.x0, corridor.z0, corridor.cell_m, corridor.m,
-                   float(width_m))
-            if key not in self._known_masks:
-                hard, soft, _ = kernel.poimod.masks(
-                    self._known_pois, corridor.x0, corridor.z0,
-                    corridor.cell_m, corridor.m, float(width_m) / 2.0)
-                self._known_masks[key] = hard, soft
-            hard, soft = self._known_masks[key]
+        if observed is not None:
+            hard, soft = observed
             corridor.forbid |= hard
             if fixed is not None:
                 pad_mask |= hard

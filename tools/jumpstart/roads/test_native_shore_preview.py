@@ -97,6 +97,31 @@ class DryShoreFootprintTests(unittest.TestCase):
             measured._sample_dry_footprint(np.array([[0., 0.], [128., 0.]]))
 
 
+class FerryAnchorTests(unittest.TestCase):
+    def test_pad_split_keeps_a_shore_side_inland_anchor(self):
+        from shore_transport import _destination_anchors, _source_cell
+
+        n = 129
+        terrain = S.F.Field("pad-split", 0., 0., n / 2, 1., n,
+                            np.full((n, n), 40., dtype=np.float32),
+                            np.ones((n, n), dtype=np.uint8))
+        graph = S.geography.RoadGraph(terrain, cls="spur",
+                                     forbid=np.zeros((32, 32), dtype=bool))
+        xs, zs = [-20., -28., 20., 28.], [0.] * 4
+        ranks = range(4)
+        unprotected = list(_destination_anchors(graph, graph, xs, zs, ranks))
+        self.assertEqual(unprotected, [(-20., 0.)])
+
+        pad = dict(x=0., z=0., hw=2., hd=65., role="site_pad")
+        preview = NativeShorePreview(pad_keepouts=SimpleNamespace(routing_claims=[pad]))
+        protected = preview._protected_anchor_graph(graph, 4.)
+        selected = list(_destination_anchors(graph, protected, xs, zs, ranks))
+        self.assertEqual(selected, [(-20., 0.), (20., 0.)])
+        landings = [protected.lab[_source_cell(protected, anchor)] for anchor in selected]
+        self.assertNotEqual(*landings)
+        self.assertEqual(landings[1], protected.lab[_source_cell(protected, (48., 0.))])
+
+
 class NativeShorePreviewTests(unittest.TestCase):
     def test_unavoidable_inland_channel_uses_native_crossing_and_profile(self):
         graph, surface, source = mixed_channel_fixture()
