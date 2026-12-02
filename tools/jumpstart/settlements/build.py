@@ -3675,7 +3675,7 @@ def _pad_exterior_rim(comps, patches, applied) -> dict:
     return report
 
 
-def _foundation_compilers(placements, patches, applied, reserved, protected):
+def _foundation_compilers(placements, patches, applied, reserved, protected, *, future=None):
     """Stamp one connected, co-level footprint and fit only its free apron."""
     from copy import deepcopy
     from functools import cache
@@ -3749,7 +3749,7 @@ def _foundation_compilers(placements, patches, applied, reserved, protected):
         fitted = solve(stamps, radius_m=radius, current=current, generated=natural,
                        frozen=frozen, reserved=reserved, step_limit_m=SLIDE_PER_M,
                        exceeds_step_limit=step_over_limit, clamp_m=tcdata.CLAMP_M,
-                       dry_floor_m=WATER_LEVEL + .001)
+                       dry_floor_m=WATER_LEVEL + .001, future=future)
         if fitted.refusal:
             failures.append((radius, fitted.refusal, fitted.vertex or fitted.edge))
             continue
@@ -3785,6 +3785,30 @@ def _foundation_groups(units, planned, ribbon):
             group = [u for u in units if u["id"] in connected]
             pending.difference_update(connected)
             yield group, connected - ids
+
+
+def _foundation_reservations(pads, ids, scan):
+    """Keep other cores unowned; expose nearby unlaid datums to the apron fit."""
+    pending_ids = {ident for ident, *_ in pads.unlaid} - ids
+    reserved = {}
+    pending = set()
+    for ident, x, z, hw, hd in pads.rects:
+        datum = pads.by_id[ident].get("pad_y")
+        if ident in ids or datum is None:
+            continue
+        if not (set(FL.zones_for(x, z, 2*hw+1, 2*hd+1)) & scan):
+            continue
+        for ix in range(math.floor(x-hw), math.ceil(x+hw)+1):
+            for iz in range(math.floor(z-hd), math.ceil(z+hd)+1):
+                if FL.stamps(ix-x, hw) and FL.stamps(iz-z, hd):
+                    point = (ix, iz)
+                    former = reserved.setdefault(point, datum)
+                    if abs(former - datum) > .001:
+                        reserved[point] = math.inf
+                    if ident in pending_ids:
+                        pending.add(point)
+    future = {point: reserved[point] for point in pending if math.isfinite(reserved[point])}
+    return reserved, future, pending_ids
 
 
 def emit_foundation(b, doc, units, site, loc, planned):
@@ -3832,19 +3856,7 @@ def emit_foundation(b, doc, units, site, loc, planned):
                          for walk in pads.arrival_walks(road)
                          for p in ribbon.arrival_walk_vertices(walk)}
     patches = FL.run_patchscan(sorted(read_zones), SEED, FL.SCRATCH / f"patch_{name}.bin")
-    reserved = {}
-    for ident, x, z, hw, hd in pads.rects:
-        datum = pads.by_id[ident].get("pad_y")
-        if ident in ids or datum is None:
-            continue
-        if not (set(FL.zones_for(x, z, 2*hw+1, 2*hd+1)) & scan):
-            continue
-        for ix in range(math.floor(x-hw), math.ceil(x+hw)+1):
-            for iz in range(math.floor(z-hd), math.ceil(z+hd)+1):
-                if FL.stamps(ix-x, hw) and FL.stamps(iz-z, hd):
-                    former = reserved.setdefault((ix, iz), datum)
-                    if abs(former-datum) > .001:
-                        reserved[ix, iz] = math.inf  # No new stamp can claim this disputed vertex.
+    reserved, future_apron, future = _foundation_reservations(pads, ids, scan)
 
     @cache
     def ground(x, z):
@@ -3852,7 +3864,7 @@ def emit_foundation(b, doc, units, site, loc, planned):
         return None if base is None else base + applied.sample(x, z)[0]
 
     comps, op_y, bills, rim, apron, stamps = _foundation_compilers(
-        placements, patches, applied, reserved, lambda _x, _z: False)
+        placements, patches, applied, reserved, lambda _x, _z: False, future=future_apron)
     points = set(stamps) | apron.keys()
     changed = {p for p in points if abs(ribbon.rim_height_after(
         *p, generated_at(patches, *p), comps, lambda x,z: applied.sample(x,z)[0])
@@ -3894,12 +3906,10 @@ def emit_foundation(b, doc, units, site, loc, planned):
                         for dx in (-reach,reach) for dz in (-reach,reach)))
 
         comps, op_y, bills, rim, apron, stamps = _foundation_compilers(
-            placements, patches, applied, reserved, unavailable)
+            placements, patches, applied, reserved, unavailable, future=future_apron)
         points = set(stamps) | apron.keys()
         if not comps.keys() <= probes.keys():
             raise SystemExit(f"REFUSED {name}: alternate apron left the generated survey scope")
-
-    future = {ident for ident, *_ in pads.unlaid} - ids
 
     def after(x, z):
         target = pads.finished_y(x, z, only=future)

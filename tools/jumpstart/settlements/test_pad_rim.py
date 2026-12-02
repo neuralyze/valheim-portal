@@ -133,3 +133,30 @@ class SettlementPadRimTests(unittest.TestCase):
             ):
                 SB._foundation_compilers([({"id": "foundation"}, place, [(0, 0)])],
                                          patches, ground, {}, lambda _x, _z: False)
+
+    def test_earlier_apron_preserves_two_edge_connection_to_later_pad(self):
+        from junction import SLIDE_PER_M, step_over_limit
+        from pad_transition import solve
+
+        first, second = (0, 2), (2, 0)
+        later = {second: 42.03}
+
+        def natural(_):
+            return 40.
+
+        common = dict(generated=natural, step_limit_m=SLIDE_PER_M,
+                      exceeds_step_limit=step_over_limit, clamp_m=8., dry_floor_m=30.001)
+        earlier = solve({first: 42.}, radius_m=2, current=natural,
+                        frozen=lambda _: False, reserved=later, future=later, **common)
+        self.assertIsNone(earlier.refusal)
+        self.assertNotIn(second, earlier.heights)
+
+        def predecessor(point):
+            return 42. if point == first else earlier.heights.get(point, natural(point))
+
+        final = solve(later, radius_m=3, current=predecessor,
+                      frozen=lambda p: p == first or p in earlier.heights,
+                      reserved={first: 42.}, **common)
+        self.assertIsNone(final.refusal)
+        self.assertFalse(final.heights.keys() & earlier.heights.keys())
+        self.assertTrue(final.heights)
