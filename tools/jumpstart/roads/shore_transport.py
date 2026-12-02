@@ -23,6 +23,26 @@ def _source_cell(graph, anchor):
     return source
 
 
+def _destination_anchors(graph, protected_graph, xs, zs, order):
+    """Keep the original ranked anchors, then add newly split components."""
+    emitted = set()
+    graphs = (graph,) if protected_graph is graph else (graph, protected_graph)
+    for candidate_graph in graphs:
+        seen = set()
+        for k in order:
+            xy = float(xs[k]), float(zs[k])
+            cell = _source_cell(candidate_graph, xy)
+            if cell is None:
+                continue
+            component = int(candidate_graph.lab[cell])
+            if component in seen:
+                continue
+            seen.add(component)
+            if xy not in emitted:
+                emitted.add(xy)
+                yield xy
+
+
 def _source_components(graph, anchor, complete):
     """Measured dry components in the router's actual allowed source cell."""
     source = _source_cell(graph, anchor)
@@ -579,25 +599,16 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
         order = indices[np.argsort(np.hypot(xs[indices]-probe[0], zs[indices]-probe[1]), kind="stable")]
         far_graph = S.geography.RoadGraph(S.F.Field(field.id, field.cx, field.cz,
             field.half, field.step, field.n, field.heights, field.biomes), cls="spur")
-        anchors, seen = [], set()
-        for k in order:
-            ci, cj = far_graph.corr.cell_of(float(xs[k]), float(zs[k]))
-            gi, gj = far_graph.si[ci, cj], far_graph.sj[ci, cj]
-            if (far_graph.dist[ci, cj]*far_graph.corr.cell_m > far_graph.snap_m
-                    or not far_graph.ok[gi, gj]):
-                continue
-            road_component = int(far_graph.lab[gi, gj])
-            if road_component not in seen:
-                seen.add(road_component)
-                anchors.append((fine_label, (float(xs[k]), float(zs[k]))))
-        for fine_label, inland_anchor in anchors:
+        width_tiles = 2
+        protected_graph = native_preview._protected_anchor_graph(far_graph, width_tiles * 2.0)
+        for inland_anchor in _destination_anchors(far_graph, protected_graph, xs, zs, order):
             far_id = "ferry-eastisle-inland"
             far_nodes = dict(nodes, **{far_id: dict(xz=inland_anchor,
                 patch=fid, island=f"ferry-component-{fine_label}",
                 kind="extremity", level_y=field.height_at(*inland_anchor))})
             far_req = dict(node="ferry-terminal-eastisle", id="ferry-terminal-eastisle",
                 anchor=far_id, kind="jetty", role="ferry_terminal_place",
-                cls=source_req["cls"], width_tiles=2, survey_patch=fid,
+                cls=source_req["cls"], width_tiles=width_tiles, survey_patch=fid,
                 search_center=list(probe))
             src_req = dict(source_req)
             selected = {}
@@ -778,7 +789,9 @@ def selftest():
           patch.object(S, "solve_site", side_effect=measured_endpoints),
           patch.object(S, "GeneratedSurface", return_value=missing_surface)):
         try:
-            solve_pair(nodes, {field.id: field}, search, complete, native_preview=object())
+            from shore_road_preview import NativeShorePreview
+            solve_pair(nodes, {field.id: field}, search, complete,
+                       native_preview=NativeShorePreview())
         except S.MissingGeneratedCoverage:
             assert visited == [a["id"], b["id"]]
         else:

@@ -252,6 +252,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   original search path rather than the straightened span.
 - Road retries keep searching when a dry alignment still needs a bridge
   longer than the native span limit.
+- Ferry searches retain their original inland anchors and also try anchors
+  in route components separated by protected objects or settlement pads.
 - Crossing previews read the emitted terrain heights. A sub-centimetre
   neighboring nudge no longer hides an unsafe bank step.
 - Crossing seating and deck checks read both emitted height deltas, with
