@@ -4609,7 +4609,7 @@ def adjacency_mask(corr: routemod.Corridor, discs) -> np.ndarray:
 
 
 def span_retry_guidance(corr: routemod.Corridor, rec: dict) -> np.ndarray | None:
-    """Cost hints over over-ceiling crossing footprints, never physical forbids."""
+    """Price the searched path of an over-ceiling span, never forbid cells."""
     out = np.zeros((corr.m, corr.m), dtype=bool)
     radius = (routemod.footprint_half_m(float(rec["width_m"]))
               + math.sqrt(2.0) * corr.cell_m / 2.0)
@@ -4617,13 +4617,15 @@ def span_retry_guidance(corr: routemod.Corridor, rec: dict) -> np.ndarray | None
     for crossing in rec.get("crossings") or ():
         if float(crossing["span_m"]) <= MAX_BRIDGE_SPAN_M:
             continue
-        stations = crossing.get("stations")
-        if stations is None or len(stations) != 2:
-            continue
-        first, last = map(int, stations)
-        if not 0 <= first <= last < len(nodes):
-            continue
-        points = nodes[first:last + 1]
+        points = _crossing_search_path(crossing)
+        if points is None:
+            stations = crossing.get("stations")
+            if stations is None or len(stations) != 2:
+                continue
+            first, last = map(int, stations)
+            if not 0 <= first <= last < len(nodes):
+                continue
+            points = nodes[first:last + 1]
         pairs = (zip(points, points[1:]) if len(points) > 1
                  else ((points[0], points[0]),))
         for a, b in pairs:

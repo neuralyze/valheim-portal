@@ -87,6 +87,19 @@ class SpanRemedyFeedbackTests(unittest.TestCase):
         self.assert_physical_unchanged(corr, physical)
         self.assertIsNone(corr.guidance)
 
+    def test_straightened_span_prices_the_original_dry_search_path(self):
+        corr = _corridor()
+        rec = dict(width_m=6.0, nodes=[[-128., 0.], [0., 0.], [128., 0.]],
+                   crossings=[dict(stations=[0, 2], span_m=256.0,
+                                   water_surface_y=None, reason='chasm',
+                                   search_path_before_chord=[
+                                       [-128., 0.], [-96., -64.],
+                                       [96., -64.], [128., 0.]])])
+        hint = net.span_retry_guidance(corr, rec)
+        self.assertTrue(hint[corr.cell_of(0., -64.)])
+        self.assertFalse(hint[corr.cell_of(0., 0.)])
+        self.assertIsNone(corr.guidance)
+
     def test_exact_ceiling_and_shorter_spans_supply_no_retry_hint(self):
         corr = _corridor()
         rec = dict(width_m=6.0,
