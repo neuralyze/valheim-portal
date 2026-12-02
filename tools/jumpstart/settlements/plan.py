@@ -70,6 +70,8 @@ import tcdata  # noqa: E402  terraform/tcdata.py: the TerrainComp lattice
 # SITE_BILL_SURFACE_DEPENDS_ON live in blueprints/site_finder.py, beside
 # `flatten_cost`, so this solver and `solve_placements.py` bill one way.
 import site_finder as SF  # noqa: E402
+from accept.instruments import GROUND_QUANTUM_M  # noqa: E402
+from junction import SLIDE_PER_M  # noqa: E402
 
 PATCHES = "/tmp/settle/h1m.bin"
 
@@ -677,6 +679,54 @@ def building_units(town: str, patch: str, b: dict) -> list[dict]:
 _KEY = 1 << 21        # |x|, |z| < 2^20 m: every world this tree can generate
 
 
+def _heightmap_vertex(surface, x: int, z: int) -> float | None:
+    zone = tcdata.zone_of(x, z)
+    h = surface.h.get(zone)
+    if h is None:
+        return None
+    ix, iz = tcdata.vertex_mask_index(*tcdata.zone_centre(*zone), x, z)
+    return float(h[iz, ix])
+
+
+def _terrace_conflict(a, b, rise, height_at):
+    """Find a measured cardinal transect that cannot join two fixed stamps.
+
+    Allow the native slide limit or the steeper existing edge, plus the
+    acceptance quantum per edge. Even giving *all* intermediate samples
+    freedom cannot close a transect whose edge budgets sum to less than
+    the datum difference. Unmeasured transects do not produce a refusal.
+    """
+    if a is None or b is None:
+        return None
+    edge_floor = SLIDE_PER_M + GROUND_QUANTUM_M
+    for axis in (0, 1):
+        end, start = a[axis + 2], b[axis]
+        if end >= start:
+            end, start = b[axis + 2], a[axis]
+        edges = start - end
+        if edges <= 0 or rise <= edges * edge_floor:
+            continue
+        cross = 1 - axis
+        for fixed in range(max(a[cross], b[cross]), min(a[cross + 2], b[cross + 2]) + 1):
+            p, q = ((end, fixed), (start, fixed)) if axis == 0 else ((fixed, end), (fixed, start))
+            previous = height_at(*p)
+            if previous is None or not math.isfinite(previous):
+                continue
+            budget = edges * edge_floor
+            for cursor in range(end + 1, start + 1):
+                value = height_at(cursor, fixed) if axis == 0 else height_at(fixed, cursor)
+                if value is None or not math.isfinite(value):
+                    break
+                budget += max(0., abs(value - previous) - SLIDE_PER_M)
+                if budget >= rise:
+                    break
+                previous = value
+            else:
+                return {"from": p, "to": q, "edges": edges,
+                        "required_m": rise, "budget_m": budget, "excess_m": rise - budget}
+    return None
+
+
 class SiteClaims:
     """The ground every write already in this plan claims, and the one
     question asked of it: does THIS claim touch ground that belongs to
@@ -684,7 +734,8 @@ class SiteClaims:
     towns, then declared outliers, then searched ones -- so what is already
     claimed is exactly what the next candidate must yield to."""
 
-    def __init__(self, footprint_of=None):
+    def __init__(self, footprint_of=None, *, height_at=None):
+        self.height_at = height_at
         self.claims: list[dict] = []
         # `body name -> (footprint_x_m, footprint_z_m)`; absent, a unit's
         # body is its pad, which is `build.unit_records`' own fallback.
@@ -701,11 +752,17 @@ class SiteClaims:
             x, z = float(u["x"]), float(u["z"])
             lo = pts.min(axis=0) if len(pts) else np.array([x, z])
             hi = pts.max(axis=0) if len(pts) else np.array([x, z])
+            # The writer stamps a rectangle; do not infer missing interior
+            # samples from a bounding box if that ever changes.
+            lattice = (tuple(map(int, (*lo, *hi))) if len(pts) and
+                       len(pts) == (hi[0] - lo[0] + 1) * (hi[1] - lo[1] + 1)
+                       else None)
             us.append({
                 "id": u["id"], "x": x, "z": z,
                 "yaw": float(u.get("yaw") or 0.0),
                 "foot_w": float(u["foot_w"]), "foot_d": float(u["foot_d"]),
                 "samples": pts,
+                "lattice": lattice,
                 "keys": np.sort((pts[:, 0] + _KEY) * (2 * _KEY)
                                 + (pts[:, 1] + _KEY)),
                 "box": (min(float(lo[0]), x - r), min(float(lo[1]), z - r),
@@ -766,8 +823,20 @@ class SiteClaims:
                 continue
             if "every_kind" not in dep and o["kind"] != claim["kind"]:
                 continue
+            rise = (abs(claim["target_y"] - o["target_y"])
+                    if self.height_at is not None and o["site"] == claim["site"]
+                    and o["kind"] == claim["kind"] == "town"
+                    and o["target_y"] is not None and claim["target_y"] is not None else 0.)
             for u in claim["units"]:
                 for v in o["units"]:
+                    if rise:
+                        witness = _terrace_conflict(u["lattice"], v["lattice"], rise, self.height_at)
+                        if witness is not None:
+                            out.append({"site": claim["site"], "unit": u["id"],
+                                        "against": o["site"], "against_unit": v["id"],
+                                        "verdict": "terrace_transition", "transition": witness,
+                                        "targets": [claim["target_y"], o["target_y"]]})
+                            continue
                     ub, vb = u["box"], v["box"]
                     if (ub[0] > vb[2] + spread or vb[0] > ub[2] + spread
                             or ub[1] > vb[3] + spread or vb[1] > ub[3] + spread):
@@ -805,6 +874,12 @@ def claim_brief(hits: list[dict], limit: int = 4) -> str:
         if h.get("verdict") == "unread":
             parts.append(h["why"])
             continue
+        if h.get("verdict") == "terrace_transition":
+            t = h["transition"]
+            parts.append(f"{h['unit']} to {h['against_unit']}: datums differ by "
+                         f"{t['required_m']:.3f} m but {t['edges']} measured edges "
+                         f"allow {t['budget_m']:.3f} m ({t['from']} to {t['to']})")
+            continue
         parts.append(
             f"{h['unit']} meets {h['against_unit']} ({h['against']}, "
             f"{h['against_kind']}) {h['centre_m']} m centre to centre: "
@@ -816,14 +891,14 @@ def claim_brief(hits: list[dict], limit: int = 4) -> str:
     return "; ".join(parts) + (f"; and {more} more" if more > 0 else "")
 
 
-def claim_audit(plan: dict, depends_on=None) -> dict:
+def claim_audit(plan: dict, depends_on=None, *, height_at=None) -> dict:
     """EVERY WRITE THIS PLAN MAKES against every other: each site's
     `build.unit_records` units grouped by the target they are written at,
-    judged in placement order.  The plan-level check -- it needs no solver
-    and reads nothing but the plan and the writer."""
+    judged in placement order. With a measured Heightmap sampler, it also
+    checks the edge budget between neighbouring terraces in the same town."""
     B = _writer()
     recs = {r["id"]: r for r in plan["outliers"]}
-    claims = SiteClaims()
+    claims = SiteClaims(height_at=height_at)
     found: list[dict] = []
     writes = units = 0
     for site in list(plan["towns"]) + list(recs):
@@ -845,14 +920,17 @@ def claim_audit(plan: dict, depends_on=None) -> dict:
             "writes": writes, "units": units,
             "clearance_m": clearance.TERRAIN_SPREAD_M,
             "conflicts": found,
-            "refused": [f"{h.get('unit') or h['site']}: ground claimed -- "
+            "refused": [claim_brief([h]) if h["verdict"] == "terrace_transition"
+                        else f"{h.get('unit') or h['site']}: ground claimed -- "
                         + claim_brief([h]) for h in found],
             "method": ("every lattice sample terraform/flatten.py::build "
                        "stamps for every settlements/build.py::unit_records "
                        "unit, owned by (site, target_y); two owners may not "
                        "stamp one sample, and no foreign sample may lie "
                        "within clearance.TERRAIN_SPREAD_M of a body at its "
-                       "yaw (the emitter's rotation)")}
+                       "yaw (the emitter's rotation)"
+                       + ("; a fully measured transect may also disprove a "
+                          "same-town terrace transition" if height_at is not None else ""))}
 
 
 def certify_plan(plan: dict, surface: SF.EngineSurface) -> dict:
@@ -910,7 +988,7 @@ def certify_plan(plan: dict, surface: SF.EngineSurface) -> dict:
                     f"{u['id']}: over_clamp {st['over_clamp']} fill "
                     f"{st['max_fill']} cut {st['max_cut']} at target "
                     f"{u['target_y']} on the {surface.surface} surface")
-    claims = claim_audit(plan)
+    claims = claim_audit(plan, height_at=lambda x, z: _heightmap_vertex(surface, x, z))
     refused += claims["refused"]
     return {"surface": surface.surface, "seed": surface.seed,
             "depends_on": list(SF.SITE_BILL_SURFACE_DEPENDS_ON),
@@ -2099,7 +2177,8 @@ def build(picker: S.Picker, run_interior: bool = True,
     # the declared outliers, then the searched ones (SITE_CLAIM_DEPENDS_ON).
     claims = SiteClaims(footprint_of=lambda name: (
         (float(by_name[name]["footprint_x_m"]),
-         float(by_name[name]["footprint_z_m"])) if name in by_name else None))
+         float(by_name[name]["footprint_z_m"])) if name in by_name else None),
+        height_at=lambda x, z: _heightmap_vertex(surface, x, z))
     planner = LY.TownPlanner(
         picker, audit_rows=rows, bill=engine_pad_bill(surface, apron),
         claims=claims,
@@ -3072,6 +3151,37 @@ def _case_claim_audit_one_cluster_is_one_owner() -> list[str]:
         f"{len(got['conflicts'])} conflict(s)"]
 
 
+
+def _case_claim_refuses_unjoinable_measured_terraces() -> list[str]:
+    # Ulfsland: these disjoint writer footprints are seven lattice edges
+    # apart at x=502. Their fixed datums need 6.86 m across those edges.
+    house = dict(id="house", x=495.3, z=835.6, yaw=80., pad_w=20.3,
+                 pad_d=20., foot_w=14.3, foot_d=9.2, target_y=53.02)
+    hut = dict(id="hut", x=496.8, z=857.7, yaw=80., pad_w=11.1,
+               pad_d=11.1, foot_w=4.4, foot_d=4.4, target_y=46.16)
+    measured = (53.7531623840332, 53.42450714111328, 52.975582122802734,
+                52.60780334472656, 52.17893600463867, 51.78404998779297,
+                51.741092681884766, 51.92521286010742)
+    ground = {(502, z): h for z, h in enumerate(measured, 845)}
+    registry = SiteClaims(height_at=lambda x, z: ground.get((x, z)))
+    registry.add(registry.claim("town", "town", [house], house["target_y"]))
+
+    def check(unit):
+        return registry.conflicts(registry.claim("town", "town", [unit], unit["target_y"]))
+
+    hits = check(hut)
+    if (len(hits) != 1 or hits[0]["verdict"] != "terrace_transition"
+            or abs(hits[0]["transition"]["excess_m"] - 1.39030061445) > 1e-6):
+        return [f"disjoint measured terraces admit a 6.86 m drop over seven edges: {hits}"]
+    if check({**hut, "target_y": 48.}):
+        return ["an alternate datum within the measured edge budget was refused"]
+    # Preserve the actual allowance on terrain already steeper than the limit.
+    ground[502, 846] += 3.
+    if check(hut):
+        return ["an already-steep measured transect was treated as uniformly flat"]
+    return []
+
+
 SITE_CLAIM_CASES = (
     ("claim_the_5_7_m_pair_is_REFUSED",
      _case_claim_the_5_7_m_pair_is_REFUSED),
@@ -3095,6 +3205,8 @@ SITE_CLAIM_CASES = (
      _case_claim_audit_one_cluster_is_one_owner),
     ("claim_published_keepout_covers_every_written_sample",
      _case_claim_published_keepout_covers_every_written_sample),
+    ("claim_refuses_unjoinable_measured_terraces",
+     _case_claim_refuses_unjoinable_measured_terraces),
 )
 
 
