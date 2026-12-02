@@ -274,6 +274,47 @@ class ResumeIntegrationTests(unittest.TestCase):
                 S.derive(nodes, fields, **args, progress=resumed)
             self.assertEqual(tuple(resumed.load_completed()[requirement["id"]]["root"]), roots[1])
 
+    def test_completed_sites_recheck_emitted_ground_grade(self):
+        ordinary = [r for r in S.REQUIREMENTS if r["node"] != "ferry-east"]
+        ferry = next(r for r in S.REQUIREMENTS if r["node"] == "ferry-east")
+        ends = [ferry, dict(ferry, id=S.FERRY_REQUIREMENT["b"],
+                            node=S.FERRY_REQUIREMENT["b"])]
+        requirements = ordinary + ends
+        basis = {"requirement_ids": [r["id"] for r in ordinary] + ["ferry-east-isle"]}
+        for overgrade in (None, ordinary[0]["id"], ends[1]["id"]):
+            with (self.subTest(overgrade=overgrade), tempfile.TemporaryDirectory() as temporary,
+                  contextlib.redirect_stdout(io.StringIO())):
+                path = Path(temporary) / "shore.json"
+                progress = ShoreProgress(path, basis)
+                sites = []
+                for i, requirement in enumerate(requirements):
+                    x = i * 50.
+                    datum = 30.6
+                    y = datum + (.5 if requirement["id"] == overgrade else .1)
+                    road = dict(nodes=[[x, -8.], [x, -6.], [x, 0.]],
+                                profile_y=[y, datum, datum], is_bridge=[False] * 3,
+                                writer_water={"verdict": "CLEAR"})
+                    sites.append(dict(id=requirement["id"], node=requirement["node"],
+                                      structural={"ok": True},
+                                      occupied_bounds=[x, x + 8., 0., 15.],
+                                      road_preview=dict(arrival_level_y=datum, native_approach=road)))
+                sites[-2]["pair_requirement"] = dict(S.FERRY_REQUIREMENT, status="measured",
+                                                      sea_route=[[0., 0.], [50., 0.]],
+                                                      measurement={"min_depth_m": 4.})
+                for site in sites[:-2]:
+                    progress.complete_requirement(site["id"], site)
+                progress.complete_requirement("ferry-east-isle", sites[-2:])
+
+                def resume():
+                    return S.derive({}, {}, ferry_search=None, complete=None,
+                                    progress=ShoreProgress(path, basis))
+
+                if overgrade is None:
+                    self.assertEqual(resume(), sites)
+                else:
+                    with self.assertRaisesRegex(SystemExit, rf"{overgrade}: emitted ground grade 25%"):
+                        resume()
+
 
 if __name__ == '__main__':
     unittest.main()

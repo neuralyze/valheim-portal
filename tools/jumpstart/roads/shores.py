@@ -264,14 +264,9 @@ def load(*, required=True):
     if len(sites) != len(classes) or {s.get("node") for s in sites} != set(classes):
         raise SystemExit(f"REFUSING {path}: missing, duplicate or extra named waterfront requirements")
     require_pairs(sites)
-    from road_requirements import ground_grade_refusal, measure_ground_grade
     try:
         for site in sites:
-            deck_level(site)
-            record = site["road_preview"].get("native_approach") or {}
-            why = ground_grade_refusal(measure_ground_grade(record), classes[site["node"]])
-            if why is not None:
-                raise ValueError(f"{site['id']}: {why}")
+            _require_site_road(site, classes[site["node"]])
     except ValueError as exc:
         raise SystemExit(f"REFUSING {path}: {exc}; rerun shore producer") from exc
     if any(site.get("pile_prefab", "wood_pole_log_4") not in A.JETTY_PILE_PREFABS
@@ -983,6 +978,19 @@ def derive(nodes, fields, *, ferry_search, complete, progress=None,
         from shore_road_preview import NativeShorePreview
         native_preview = NativeShorePreview(native_writer=True, pad_keepouts=pad_keepouts)
     completed = progress.load_completed() if progress is not None else {}
+    # The checkpoint binds the search inputs, not the physical validity of its
+    # payload. Check the emitted roads before cached sites constrain later
+    # searches or become the producer's published sites.
+    if completed:
+        try:
+            for requirement in REQUIREMENTS:
+                if requirement["node"] == "ferry-east":
+                    for site in completed.get("ferry-east-isle", ()):
+                        _require_site_road(site, requirement["cls"])
+                elif requirement["id"] in completed:
+                    _require_site_road(completed[requirement["id"]], requirement["cls"])
+        except ValueError as exc:
+            raise ShoreSearchRefusal(f"REFUSING invalid completed shore checkpoint: {exc}") from exc
     sites = []
     for requirement in REQUIREMENTS:
         if requirement["node"] == "ferry-east":
@@ -1020,6 +1028,15 @@ def deck_level(site):
     if type(level) not in (float, int) or not math.isfinite(level) or level <= W.WATER_LEVEL:
         raise ValueError(f"{site['id']}: missing or invalid measured shore-deck datum")
     return float(level)
+
+
+def _require_site_road(site, road_class):
+    from road_requirements import ground_grade_refusal, measure_ground_grade
+    deck_level(site)
+    record = site["road_preview"].get("native_approach") or {}
+    why = ground_grade_refusal(measure_ground_grade(record), road_class)
+    if why is not None:
+        raise ValueError(f"{site['id']}: {why}")
 
 
 def road_nodes(sites):
