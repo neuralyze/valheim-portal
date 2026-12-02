@@ -165,6 +165,38 @@ class RouteGuidanceTests(unittest.TestCase):
             corr.S[3, 4] += 100.
             self.assertIsNone(fresh_dry_approach_path(corr, start, goal))
 
+    def test_dry_route_does_not_search_large_component_for_grade_isolated_goal(self):
+        from crossing_search import ApproachTree
+
+        n = 132
+        fld = fieldmod.Field("constructed-dry-approach", 0.0, 0.0, n / 2, 1.0, n,
+            np.full((n, n), 40.0, dtype=np.float32),
+            np.ones((n, n), dtype=np.uint8))
+        corr = route.Corridor(fld, cell_m=4.0)
+        corr.forbid_all_water = True
+        start, goal = (15, 15), (15, 17)
+        corr.S[goal] = 45.0
+        settled = []
+        original = ApproachTree.path_to
+
+        def measure(tree, target):
+            result = original(tree, target)
+            settled.append(tree.expanded)
+            return result
+
+        with patch.object(ApproachTree, 'path_to', measure):
+            self.assertIsNone(fresh_dry_approach_path(corr, start, goal))
+        self.assertLessEqual(sum(settled), 128, "a proven isolated goal must not flood the bank")
+
+        # A blocked cell may be the source because native edges test only
+        # their destination. Reopening grade access must recover that path.
+        corr.S[goal] = 40.0
+        corr.forbid = np.zeros((corr.m, corr.m), dtype=bool)
+        corr.forbid[start] = True
+        expected = ApproachTree(corr, start).path_to(goal)
+        self.assertIsNotNone(expected)
+        self.assertEqual(fresh_dry_approach_path(corr, start, goal), expected)
+
     def test_edge_owner_isolates_source_and_replacement_uses_fresh_native_trees(self):
         corr = corridor()
         corr.guidance = np.zeros((corr.m, corr.m))

@@ -359,6 +359,11 @@ def empty_bank_key(graph, corr, bank, minimum_run):
             route.Corridor.cell_world)
 
 
+_APPROACH_NEIGHBOURS = ((-1, 0, 1.0), (1, 0, 1.0), (0, -1, 1.0), (0, 1, 1.0),
+                        (-1, -1, math.sqrt(2)), (-1, 1, math.sqrt(2)),
+                        (1, -1, math.sqrt(2)), (1, 1, math.sqrt(2)))
+
+
 class ApproachTree:
     """Incremental single-source search using Corridor's actual edge predicate.
 
@@ -388,9 +393,7 @@ class ApproachTree:
             # trees, callers must create a fresh tree after changing inputs.
             edge_costs = None
         target = goal[0]*m+goal[1]
-        neighbours = ((-1,0,1.0), (1,0,1.0), (0,-1,1.0), (0,1,1.0),
-                      (-1,-1,math.sqrt(2)), (-1,1,math.sqrt(2)),
-                      (1,-1,math.sqrt(2)), (1,1,math.sqrt(2)))
+        neighbours = _APPROACH_NEIGHBOURS
         while target not in self.closed and self.queue:
             cost, current = heapq.heappop(self.queue)
             if current in self.closed:
@@ -425,6 +428,49 @@ class ApproachTree:
         while path[-1] != self.start:
             path.append(self.parent[path[-1]])
         return [corr.cell_world(*divmod(node, m)) for node in reversed(path)]
+
+
+def _fresh_dry_path(corr, start, goal):
+    if _dry_goal_isolated(corr, start, goal):
+        return None
+    return ApproachTree(corr, start).path_to(goal)
+
+
+def _dry_goal_isolated(corr, start, goal):
+    """Prove a small goal component cannot be entered from the bank.
+
+    A reverse walk follows the exact directed native edge predicate. Hitting
+    its work bound is not proof: the caller still runs the same forward tree.
+    """
+    if (start == goal or type(corr) is not _NATIVE_CORRIDOR
+            or corr.forbid_all_water is not True or corr.guidance is not None
+            or _edge_policy() is None
+            or any(name in vars(corr) for name in ("_step_cost", "blocked"))):
+        return False
+    seen = {goal}
+    pending = [goal]
+    step = corr._step_cost
+    m, cell_m = corr.m, corr.cell_m
+    try:
+        while pending:
+            current = pending.pop()
+            i, j = current
+            for di, dj, scale in _APPROACH_NEIGHBOURS:
+                a, b = i+di, j+dj
+                if not (0 <= a < m and 0 <= b < m):
+                    continue
+                previous = a, b
+                if previous in seen or step(previous, current, scale*cell_m) is None:
+                    continue
+                # An unenterable cell can still be the forward search origin.
+                if previous == start or len(seen) == 128:
+                    return False
+                seen.add(previous)
+                pending.append(previous)
+    except (ArithmeticError, IndexError, TypeError, ValueError):
+        # A reverse-only edge may not be read by the forward search.
+        return False
+    return True
 
 
 _DRY_CACHE_BYTES = 128 * 1024 * 1024
@@ -487,7 +533,7 @@ class _DryApproachAnswers:
 
         # Never retain an interrupted search or any higher-level physical
         # refusal. Footprint, water feedback and writer guards run again.
-        answer = ApproachTree(corr, start).path_to(goal)
+        answer = _fresh_dry_path(corr, start, goal)
         while self.answers and (len(self.answers) >= _DRY_CACHE_ENTRIES
                 or static_bytes + self.dynamic_bytes + dynamic_bytes > _DRY_CACHE_BYTES):
             _, (_, evicted_bytes) = self.answers.popitem(last=False)
@@ -512,7 +558,7 @@ def reuse_dry_approach_paths():
 def fresh_dry_approach_path(corr, start, goal):
     answers = _dry_approach_answers.get()
     if answers is None:
-        return ApproachTree(corr, start).path_to(goal)
+        return _fresh_dry_path(corr, start, goal)
     return answers.path(corr, start, goal)
 
 
