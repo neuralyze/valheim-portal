@@ -239,6 +239,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes, even when the writes are too small to change terrain ownership.
 - Crossing previews and the road writer keep both bank join planes outside
   the protected deck strip, even when a skewed span rounds its projection.
+- A measured bridge-bank centre outside the held deck's cut/fill band rules
+  out the pair before routing. Unproved centres still use the normal checks.
 - A measured voyage to another harbour cannot fulfill the named East Isle
   ferry requirement. Both designated terminals must match the voyage.
 - A retained East Isle voyage is refused if its route, boat positions,

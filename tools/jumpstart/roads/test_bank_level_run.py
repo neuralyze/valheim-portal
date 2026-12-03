@@ -67,6 +67,47 @@ class BankLevelRunTests(unittest.TestCase):
         self.assertGreater(result['footprint_high_y']-result['cut_fill_max_m'], 40.)
         self.assertEqual(result['required_y'], 40.)
 
+    def test_pair_refuses_measured_centre_outside_the_held_datum_before_routing(self):
+        import route
+        from crossing_reachability_cases import fixture, isolate
+
+        source, graph, near = fixture()
+        field = next(iter(source.fields))
+        isolate(graph, near)
+        far = {"xz": [8., 0.]}
+        datum = 40.
+        cap = route.CUT_FILL_MAX
+        for index, height in ((1, datum+cap+1), (0, datum-cap-1)):
+            with self.subTest(bank=index, height=height):
+                field.h[:] = datum
+                bank = (near, far)[index]
+                x, z = bank["xz"]
+                row, col = field.h.shape[0]//2+int(z), field.h.shape[1]//2+int(x)
+                field.h[row, col] = height
+                physical = P.PhysicalFields({field.id: field}, {}, keepout_discs=[])
+                physical.bind_approach_graphs(graph, graph)
+                proof = physical.candidate({"id": "centre-clamp"}, near, far, datum)
+                self.assertEqual(proof["stage"], "bank_datum", proof)
+                self.assertEqual(proof["routed_pairs_tested"], 0)
+                self.assertEqual(proof["banks"][index]["bank_datum_certificate"],
+                                 dict(bank_xz=bank["xz"], generated_y=height,
+                                      required_y=datum, cut_fill_max_m=cap))
+
+        field.h[:] = datum+cap
+        physical = P.PhysicalFields({field.id: field}, {}, keepout_discs=[])
+        physical.bind_approach_graphs(graph, graph)
+        boundary = physical.candidate({"id": "clamp-edge"}, near, far, datum)
+        self.assertNotEqual(boundary["stage"], "bank_datum", boundary)
+
+        # A fractional corridor origin can put the routed first cell within
+        # the prepend tolerance but not exactly on the declared bank.
+        graph.corr.x0, graph.corr.z0 = -64.+5e-10, -64.
+        field.h[64, 72] = datum+cap+1
+        physical = P.PhysicalFields({field.id: field}, {}, keepout_discs=[])
+        physical.bind_approach_graphs(graph, graph)
+        unknown = physical.candidate({"id": "unproved-bank-root"}, near, far, datum)
+        self.assertNotEqual(unknown["stage"], "bank_datum", unknown)
+
     def test_skewed_approach_cannot_grade_the_deck_bed(self):
         result, _ = self.approach(deck_skew=.65, ground_y=42.)
         self.assertFalse(result["ok"], "a crossing approach may not grade under the deck")

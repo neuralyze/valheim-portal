@@ -291,6 +291,41 @@ class PhysicalFields:
             corr.forbid = corr.forbid | extra
             rounds += 1
 
+    def _bank_datum_refusal(self, graph, bank, datum):
+        """A measured centre probe alone can disprove the fixed bank level."""
+        if (type(self) is not PhysicalFields or self._tiles is not self._exact_tiles
+                or not self._native_generated_samples()
+                or getattr(self.sample_many, "__func__", None) is not PhysicalFields.sample_many
+                or getattr(self.routed_approach, "__func__", None)
+                    is not PhysicalFields.routed_approach):
+            return None
+        corr = graph.corr
+        if type(corr) is not route.Corridor or corr.cell_m <= 0 or corr.m < 1:
+            return None
+        x, z = map(float, bank["xz"])
+        span = (corr.m-1)*corr.cell_m
+        # Local prefixes start exactly at the bank. Ordinary paths prepend
+        # it unless their first cell is within 1e-9 m. On the native half-grid
+        # that exception can only be an exact match. Otherwise leave routing
+        # to establish the actual station. Simplification/resampling retain it.
+        grid = (corr.x0, corr.z0, corr.cell_m)
+        if (not x.is_integer() or not z.is_integer()
+                or not all((2*value).is_integer() for value in grid)
+                or max(abs(x), abs(z), abs(corr.x0)+span,
+                       abs(corr.z0)+span, corr.cell_m) >= 2**50):
+            return None
+        try:
+            height = self.vertex(x, z)
+        except CoverageError:
+            return None
+        cap = route.CUT_FILL_MAX
+        # The held bank station includes offset zero for every tangent.
+        # Compare in the same subtraction/addition order as _compile_side.
+        if height-cap > datum or height+cap < datum:
+            return dict(bank_xz=bank["xz"], generated_y=height,
+                        required_y=datum, cut_fill_max_m=cap)
+        return None
+
     def _bank_clearance_certificate(self, graph, bank):
         """Optional necessary footprint proof, including tiny/duplicate stations."""
         import crossing_contract as contract
@@ -648,10 +683,20 @@ class PhysicalFields:
         # Fixed canonical construction request, independent of optional goals.
         # Missing here is REQUIRED coverage and still refuses immediately.
         self.patches(boardwalk.span_zones(span))
+        bank_graphs = tuple(zip((near_bank, far_bank), self.approach_graphs))
+        for side, (bank, graph) in enumerate(bank_graphs):
+            certificate = self._bank_datum_refusal(graph, bank, datum)
+            if certificate is not None:
+                h, cap = certificate["generated_y"], certificate["cut_fill_max_m"]
+                banks = [{}, {}]
+                banks[side]["bank_datum_certificate"] = certificate
+                return dict(ok=False, status="refused", stage="bank_datum",
+                    why=[f"bank {bank['xz']}: measured centre {h:.6f} m cannot hold "
+                         f"{datum:g} m within the {cap:g} m cut/fill limit"],
+                    banks=banks, routed_pairs_tested=0)
         # A measured obstruction at either bank makes the pair impossible.
         # Check both before enumerating optional handoffs on either shore.
-        for side, (bank, graph) in enumerate(zip(
-                (near_bank, far_bank), self.approach_graphs)):
+        for side, (bank, graph) in enumerate(bank_graphs):
             certificate = self._bank_clearance_certificate(graph, bank)
             if certificate is not None:
                 upper = max(row["generated_upper_m"]
