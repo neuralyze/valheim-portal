@@ -22,8 +22,12 @@ def deck_ground_mask(bank, opposite):
     half = routemod.footprint_half_m(WIDTH_M["trunk"])
 
     def inside(x, z):
-        x, z = x-ax, z-az
-        return 0.0 < x*ux+z*uz < span and abs(z*ux-x*uz) <= half
+        # Test each open plane from its own origin. Comparing a normalized
+        # projection to span can round the opposite bank inside the deck.
+        px, pz = x - ax, z - az
+        return (px * dx + pz * dz > 0.0
+                and (bx - x) * dx + (bz - z) * dz > 0.0
+                and abs(pz * ux - px * uz) <= half)
 
     return inside
 

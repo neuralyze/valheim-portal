@@ -72,6 +72,37 @@ class BankLevelRunTests(unittest.TestCase):
         self.assertFalse(result["ok"], "a crossing approach may not grade under the deck")
         self.assertEqual(result["stage"], "approach_writer")
 
+    def test_skewed_walked_bank_centre_belongs_to_the_road(self):
+        import ribbon
+
+        # Fresh-seed rank 162: the normalized projection of the second
+        # bank rounded inside the deck despite being on its join plane.
+        other, bank = (2698., -2044.), (2716., -2046.)
+        protected = P.deck_ground_mask(bank, other)
+        self.assertFalse(protected(*other))
+        self.assertFalse(protected(*bank))
+        under_deck = (2715., -2046.)
+        self.assertTrue(protected(*under_deck))
+
+        field = F.Field("bank-plane", 2720., -2048., 128.5, 1., 257,
+                        np.full((257, 257), 32.75),
+                        np.zeros((257, 257), dtype=np.uint8))
+        physical = P.PhysicalFields({field.id: field}, {}, keepout_discs=[])
+        nodes = [list(bank), [2725., -2047.], [2734., -2048.]]
+        plan = physical._compile_side(
+            {"id": "bank-plane"}, {"xz": bank}, {"xz": other}, 32.5,
+            {"nodes": nodes, "goal_xz": nodes[-1]}, 1)
+        self.assertTrue(plan["ok"], plan)
+        self.assertAlmostEqual(physical._delta_at(plan["comps"], *bank), -.25)
+        self.assertIsNone(physical._delta_at(plan["comps"], *under_deck))
+
+        segment = dict(plan["segment"], terminal_owners={"bank": {
+            "crossing_id": "bank-plane", "bank_xz": bank, "opposite_xz": other}})
+        compilers, _ = ribbon.stamp(segment, plan["patches"],
+                                    sorted(plan["comps"]), ribbon.PadKeepOut([], []))
+        self.assertAlmostEqual(physical._delta_at(compilers, *bank), -.25)
+        self.assertIsNone(physical._delta_at(compilers, *under_deck))
+
     def test_small_neighbor_nudge_cannot_hide_an_authored_bank_step(self):
         import ribbon
         import route
