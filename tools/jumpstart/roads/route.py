@@ -1273,7 +1273,7 @@ def _reading_matrix(columns, weights, size):
 
 
 def _exact_reading_profile(y0, lo, hi, chains, readings, lower, upper, *,
-                           closure_only=False):
+                           closure_only=False, coupled_readings=0):
     """Fit actual interpolated readings, not sufficient station envelopes.
 
     A reading is a sparse row of station weights with its original lower and
@@ -1318,10 +1318,43 @@ def _exact_reading_profile(y0, lo, hi, chains, readings, lower, upper, *,
         problem_rhs = np.concatenate((rhs, y0, -y0))
         objective = np.concatenate((np.zeros(size), np.ones(size)))
         variable_bounds.extend([(0., None)] * size)
-    fit = linprog(
-        objective, A_ub=problem, b_ub=problem_rhs, bounds=variable_bounds,
-        method="highs", options={"primal_feasibility_tolerance": 1e-9,
-                                  "dual_feasibility_tolerance": 1e-9})
+    options = {"primal_feasibility_tolerance": 1e-9,
+               "dual_feasibility_tolerance": 1e-9}
+
+    def solve(rows=None):
+        return linprog(
+            objective, A_ub=problem if rows is None else problem[rows],
+            b_ub=problem_rhs if rows is None else problem_rhs[rows],
+            bounds=variable_bounds, method="highs", options=options)
+
+    fit = None
+    if coupled_readings and not closure_only and len(rhs) >= 8192:
+        # A relaxed optimum is also the full optimum if it satisfies every
+        # omitted row. Keep grade, displacement and cross-road readings in
+        # every solve; add any native readings that the proposed move breaks.
+        n = len(upper)
+        active = np.ones(len(problem_rhs), dtype=bool)
+        active[:n - coupled_readings] = False
+        active[n:2 * n - coupled_readings] = False
+        active[:len(rhs)] |= matrix @ y0 > rhs + 1e-9
+        for _ in range(8):
+            if active.all():
+                break
+            trial = solve(active)
+            if trial.status == 2:
+                return None
+            if not trial.success:
+                break
+            violated = matrix @ trial.x[:size] > rhs + 1e-9
+            if not violated.any():
+                fit = trial
+                break
+            added = violated & ~active[:len(rhs)]
+            if not added.any():
+                break
+            active[:len(rhs)] |= added
+    if fit is None:
+        fit = solve()
     if fit.status == 2:
         return None
     if not fit.success:

@@ -226,7 +226,8 @@ def refit_native_profiles(
     fit = route._exact_reading_profile(
         np.concatenate(profiles), np.concatenate(lows), np.concatenate(highs),
         chains, matrix, np.concatenate([*(part[1] for part in base), lower]),
-        np.concatenate([*(part[2] for part in base), upper]))
+        np.concatenate([*(part[2] for part in base), upper]),
+        coupled_readings=len(columns))
     if fit is None:
         return None
     proposals = {}
