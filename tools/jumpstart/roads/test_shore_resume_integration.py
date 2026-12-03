@@ -14,6 +14,7 @@ import ribbon
 import shores as S
 from shore_basis import checkpoint_basis
 from shore_progress import ShoreProgress
+from test_native_profile_refit import native_segment
 
 
 class ResumeIntegrationTests(unittest.TestCase):
@@ -274,26 +275,29 @@ class ResumeIntegrationTests(unittest.TestCase):
                 S.derive(nodes, fields, **args, progress=resumed)
             self.assertEqual(tuple(resumed.load_completed()[requirement["id"]]["root"]), roots[1])
 
-    def test_completed_sites_recheck_emitted_ground_grade(self):
+    def test_completed_sites_recheck_native_profile_and_emitted_grade(self):
         ordinary = [r for r in S.REQUIREMENTS if r["node"] != "ferry-east"]
         ferry = next(r for r in S.REQUIREMENTS if r["node"] == "ferry-east")
         ends = [ferry, dict(ferry, id=S.FERRY_REQUIREMENT["b"],
                             node=S.FERRY_REQUIREMENT["b"])]
         requirements = ordinary + ends
         basis = {"requirement_ids": [r["id"] for r in ordinary] + ["ferry-east-isle"]}
-        for overgrade in (None, ordinary[0]["id"], ends[1]["id"]):
-            with (self.subTest(overgrade=overgrade), tempfile.TemporaryDirectory() as temporary,
-                  contextlib.redirect_stdout(io.StringIO())):
+        cases = [(None, None)] + [(site_id, error)
+            for site_id in (ordinary[0]["id"], ends[1]["id"])
+            for error in ("overgrade", "stale")]
+        for affected, flaw in cases:
+            with (self.subTest(affected=affected, flaw=flaw),
+                  tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stdout(io.StringIO())):
                 path = Path(temporary) / "shore.json"
                 progress = ShoreProgress(path, basis)
                 sites = []
                 for i, requirement in enumerate(requirements):
                     x = i * 50.
                     datum = 30.6
-                    y = datum + (.5 if requirement["id"] == overgrade else .1)
-                    road = dict(nodes=[[x, -8.], [x, -6.], [x, 0.]],
-                                profile_y=[y, datum, datum], is_bridge=[False] * 3,
-                                writer_water={"verdict": "CLEAR"})
+                    road = native_segment([[x, -8.], [x, -6.], [x, 0.]],
+                                          profile=[datum + .1, datum, datum])
+                    if requirement["id"] == affected:
+                        road["profile_y"][0] = datum + (.5 if flaw == "overgrade" else .05)
                     sites.append(dict(id=requirement["id"], node=requirement["node"],
                                       structural={"ok": True},
                                       occupied_bounds=[x, x + 8., 0., 15.],
@@ -309,10 +313,12 @@ class ResumeIntegrationTests(unittest.TestCase):
                     return S.derive({}, {}, ferry_search=None, complete=None,
                                     progress=ShoreProgress(path, basis))
 
-                if overgrade is None:
+                if flaw is None:
                     self.assertEqual(resume(), sites)
                 else:
-                    with self.assertRaisesRegex(SystemExit, rf"{overgrade}: emitted ground grade 25%"):
+                    why = ("emitted ground grade 25%" if flaw == "overgrade" else
+                           "native profile model geometry/profile/ownership binding mismatch")
+                    with self.assertRaisesRegex(SystemExit, rf"{affected}: {why}"):
                         resume()
 
 

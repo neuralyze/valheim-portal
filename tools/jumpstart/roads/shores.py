@@ -1031,12 +1031,17 @@ def deck_level(site):
 
 
 def _require_site_road(site, road_class):
+    from profile_contract import NativeProfileModelError, read_native_profile_model
     from road_requirements import ground_grade_refusal, measure_ground_grade
     deck_level(site)
     record = site["road_preview"].get("native_approach") or {}
     why = ground_grade_refusal(measure_ground_grade(record), road_class)
     if why is not None:
         raise ValueError(f"{site['id']}: {why}")
+    try:
+        read_native_profile_model(record)
+    except NativeProfileModelError as exc:
+        raise ValueError(f"{site['id']}: {exc}") from exc
 
 
 def road_nodes(sites):

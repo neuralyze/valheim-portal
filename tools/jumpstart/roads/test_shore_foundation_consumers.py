@@ -14,6 +14,7 @@ sys.path[:0] = [str(HERE), str(HERE.parent)]
 import shores as S
 import shore_build as SB
 import north_transport as NT
+from test_native_profile_refit import native_segment
 
 
 def geometry(kind="jetty", **changes):
@@ -213,7 +214,7 @@ class ShoreFoundationConsumerTests(unittest.TestCase):
         self.assertTrue(selected["structural"]["ok"])
         self.assertTrue(selected["boat_clearance"]["ok"])
 
-    def test_load_refuses_an_old_overgrade_waterfront_publication(self):
+    def test_load_refuses_an_overgrade_or_unbound_waterfront_publication(self):
         # The old native Temple preview's 25% track was marked accepted
         # despite being a trunk. Do not trust its claimed class or summary.
         east = next(r for r in S.REQUIREMENTS if r["node"] == "ferry-east")
@@ -221,9 +222,9 @@ class ShoreFoundationConsumerTests(unittest.TestCase):
                                               id=S.FERRY_REQUIREMENT["b"])]
         sites = [
             dict(requirement, rail_from="wood_pole", rail_post_prefabs=["wood_pole"],
-                 road_preview=dict(arrival_level_y=S.DECK_Y, native_approach=dict(
-                     nodes=[[0., 0.], [2., 0.]], profile_y=[30.6, 30.7],
-                     is_bridge=[False, False], grade_max_measured=.05)))
+                 road_preview=dict(arrival_level_y=S.DECK_Y,
+                     native_approach=native_segment([[0., 0.], [2., 0.]],
+                                                    profile=[30.6, 30.7])))
             for requirement in requirements
         ]
         next(s for s in sites if s["id"] == east["id"])["pair_requirement"] = dict(
@@ -251,6 +252,11 @@ class ShoreFoundationConsumerTests(unittest.TestCase):
                 road["profile_y"] = [30.6, 30.7]
                 publication.write_text(yaml.safe_dump(doc))
                 self.assertEqual(len(S.load()), len(requirements))
+                road.pop("native_profile_model")
+                publication.write_text(yaml.safe_dump(doc))
+                with self.assertRaisesRegex(SystemExit,
+                        r"harbour-temple-south: segment has no complete native_profile_model"):
+                    S.load()
 
     def test_supported_stone_cannot_accept_a_boat_inside_its_pier(self):
         site, pieces, fields, surface = site_on_coast("jetty")

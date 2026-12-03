@@ -242,6 +242,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the joint solve, even when the writer's water check passes.
 - Resumed shore plans recheck the emitted road grade at every cached berth,
   including both ferry ends, before using that berth in later searches.
+- Reloaded shore plans also refuse missing or mismatched native road models,
+  even when the saved approach appears to meet its grade limit.
 - With the same immutable inputs, an interrupted shore-road search resumes
   after completed adjacency retries without skipping the unfinished attempt.
 - Dock foundation checks reuse exact rendered corner addresses across
