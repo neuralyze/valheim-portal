@@ -2611,6 +2611,8 @@ class PadKeepOut:
         `only` limits it to those pads (ARRIVAL_PADS_DEPENDS_ON): a road's
         earthwork is pinned to the pads it ARRIVES at, never to a pad it
         merely passes -- that pad shapes its own surroundings when built."""
+        if only is not None and not only:
+            return None
         for sid, cx, cz, hw, hd in self.unlaid:
             if only is not None and sid not in only:
                 continue

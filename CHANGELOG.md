@@ -226,6 +226,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   expanded cell. Paths, refusal decisions and tie order are unchanged.
 - Road rim closure reuses generated lattice heights within each stamp.
   Ordered predecessor reads, compiler bytes and physical verdicts are unchanged.
+- Road rim closure skips planned-pad scans when the approach has no arrival
+  pads. It still checks real arrival foundations and live pad ownership.
 - Crossing approaches batch generated centreline heights without changing
   the original NumPy rounding, coverage errors or custom sampler behavior.
 - Crossing searches check longitudinal feasibility without constructing a
