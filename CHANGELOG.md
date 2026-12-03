@@ -224,6 +224,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   infeasible before the near approach search. Valid plans keep their pairing order.
 - Crossing approach search looks up the edge-cost cache page once per
   expanded cell. Paths, refusal decisions and tie order are unchanged.
+- Road simplification projects short native brackets without temporary
+  NumPy arrays, preserving retained vertices and tolerance ties.
 - Road rim closure reuses generated lattice heights within each stamp.
   Ordered predecessor reads, compiler bytes and physical verdicts are unchanged.
 - Road rim closure skips planned-pad scans when the approach has no arrival

@@ -742,6 +742,12 @@ def simplify(nodes: list[tuple[float, float]], tol_m: float = 1.5) -> list[tuple
     if len(nodes) < 3:
         return list(nodes)
     points = np.asarray(nodes)
+    # On small ordinary brackets the array setup costs more than projecting
+    # the interior points. Keep native NumPy for uncommon numeric inputs.
+    short_brackets = (type(tol_m) is float and tol_m >= 0
+                      and points.dtype == np.dtype("float64")
+                      and np.max(np.abs(points)) < 2.0**64
+                      and np.geterr()["under"] == "ignore")
     kept = [nodes[0]]
     pending = [(0, len(nodes) - 1)]
     while pending:
@@ -750,15 +756,26 @@ def simplify(nodes: list[tuple[float, float]], tol_m: float = 1.5) -> list[tuple
             x, z = points[first]
             dx, dz = points[last] - points[first]
             length = np.hypot(dx, dz)
-            xs = points[first:last + 1, 0] - x
-            zs = points[first:last + 1, 1] - z
-            if length < 1e-9:
-                distances = np.hypot(xs, zs)
+            if short_brackets and last - first <= 5 and length >= 1e-9:
+                # The two endpoints have distance zero. Strict comparison
+                # keeps the same first pivot on equal rounded distances.
+                split, distance = first, 0.0
+                x, z, dx, dz, length = map(float, (x, z, dx, dz, length))
+                for k in range(first + 1, last):
+                    px, pz = points[k]
+                    d = abs(dx * (float(pz) - z) - dz * (float(px) - x)) / length
+                    if d > distance:
+                        split, distance = k, d
             else:
-                distances = np.abs(dx * zs - dz * xs) / length
-            pivot = int(distances.argmax())
-            if not distances[pivot] <= tol_m:
-                split = first + pivot
+                xs = points[first:last + 1, 0] - x
+                zs = points[first:last + 1, 1] - z
+                if length < 1e-9:
+                    distances = np.hypot(xs, zs)
+                else:
+                    distances = np.abs(dx * zs - dz * xs) / length
+                pivot = int(distances.argmax())
+                split, distance = first + pivot, distances[pivot]
+            if not distance <= tol_m:
                 if not first < split < last:
                     raise ValueError("cannot split road with invalid coordinates or tolerance")
                 # Visit the left bracket first, preserving native tie/order.
