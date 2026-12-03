@@ -228,6 +228,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Ordered predecessor reads, compiler bytes and physical verdicts are unchanged.
 - Crossing approaches batch generated centreline heights without changing
   the original NumPy rounding, coverage errors or custom sampler behavior.
+- Crossing searches check longitudinal feasibility without constructing a
+  profile that would be rejected. Candidates that may pass still get the
+  full fit and unchanged writer checks.
 - Crossing geography rejects unsafe ground steps caused by small compiler
   writes, even when the writes are too small to change terrain ownership.
 - A measured voyage to another harbour cannot fulfill the named East Isle

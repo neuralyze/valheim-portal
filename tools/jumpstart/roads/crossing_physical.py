@@ -850,8 +850,7 @@ class PhysicalFields:
         # checks below must prove its join. Pinning it to native ground was an
         # extra, non-production constraint (and made low shores spuriously empty).
         design_grade = route.GRADE["trunk"]
-        residuals = route.fit_profile(
-            natural,arc,design_grade,lo=lo,hi=hi)["infeasible_spans"]
+        residuals = route.profile_residual_spans(arc,design_grade,lo=lo,hi=hi)
         # Ground residuals cannot pass the only allowed rung. A bridge-only
         # residual still goes through the full native adjacency solver.
         if any(not bridge[a:b+1].all() for a,b in residuals):

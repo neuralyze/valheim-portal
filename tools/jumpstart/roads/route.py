@@ -798,6 +798,53 @@ def resample(nodes: list[tuple[float, float]], spacing_m: float = 2.0
 # phase 2: longitudinal profile under BOTH constraints
 # ---------------------------------------------------------------------------
 
+def _tighten_profile_bounds(lo, hi, ds, grade_max, n):
+    # Forward/backward interval propagation, sharing scalar arithmetic and
+    # the stopping rule between feasibility checks and full fits.
+    for _ in range(6):
+        changed = False
+        for i in range(1, n):
+            d = grade_max * ds[i - 1]
+            nl, nh = max(lo[i], lo[i - 1] - d), min(hi[i], hi[i - 1] + d)
+            if nl != lo[i] or nh != hi[i]:
+                lo[i], hi[i] = nl, nh
+                changed = True
+        for i in range(n - 2, -1, -1):
+            d = grade_max * ds[i]
+            nl, nh = max(lo[i], lo[i + 1] - d), min(hi[i], hi[i + 1] + d)
+            if nl != lo[i] or nh != hi[i]:
+                lo[i], hi[i] = nl, nh
+                changed = True
+        if not changed:
+            break
+    return lo > hi + 1e-9
+
+
+def _profile_bad_spans(bad, n):
+    spans: list[tuple[int, int]] = []
+    i = 0
+    while i < n:
+        if bad[i]:
+            j = i
+            while j + 1 < n and bad[j + 1]:
+                j += 1
+            spans.append((i, j))
+            i = j + 1
+        else:
+            i += 1
+    return spans
+
+
+def profile_residual_spans(s: np.ndarray, grade_max: float, *,
+                           lo: np.ndarray, hi: np.ndarray) -> list[tuple[int, int]]:
+    """Judge explicit longitudinal bounds without constructing a fitted line."""
+    n = len(s)
+    bad = _tighten_profile_bounds(np.array(lo, dtype=np.float64),
+                                  np.array(hi, dtype=np.float64),
+                                  np.diff(s), grade_max, n)
+    return _profile_bad_spans(bad, n)
+
+
 def fit_profile(t: np.ndarray, s: np.ndarray, grade_max: float,
                 cut_fill_max: float = CUT_FILL_MAX,
                 free: np.ndarray | None = None,
@@ -843,37 +890,8 @@ def fit_profile(t: np.ndarray, s: np.ndarray, grade_max: float,
         lo = np.where(free, free_lo if free_lo is not None else WATER_LEVEL + DECK_CLEARANCE_M, lo)
         hi = np.where(free, big, hi)
 
-    # Forward then backward propagation, run to a fixed point (two sweeps each
-    # way is enough for a chain, but the loop makes that a fact, not a belief).
-    for _ in range(6):
-        changed = False
-        for i in range(1, n):
-            d = grade_max * ds[i - 1]
-            nl, nh = max(lo[i], lo[i - 1] - d), min(hi[i], hi[i - 1] + d)
-            if nl != lo[i] or nh != hi[i]:
-                lo[i], hi[i] = nl, nh
-                changed = True
-        for i in range(n - 2, -1, -1):
-            d = grade_max * ds[i]
-            nl, nh = max(lo[i], lo[i + 1] - d), min(hi[i], hi[i + 1] + d)
-            if nl != lo[i] or nh != hi[i]:
-                lo[i], hi[i] = nl, nh
-                changed = True
-        if not changed:
-            break
-
-    bad = lo > hi + 1e-9
-    spans: list[tuple[int, int]] = []
-    i = 0
-    while i < n:
-        if bad[i]:
-            j = i
-            while j + 1 < n and bad[j + 1]:
-                j += 1
-            spans.append((i, j))
-            i = j + 1
-        else:
-            i += 1
+    bad = _tighten_profile_bounds(lo, hi, ds, grade_max, n)
+    spans = _profile_bad_spans(bad, n)
 
     # Greedy walk inside the tightened bounds: follow terrain wherever the
     # bounds allow it.  On infeasible indices the bounds are crossed, so take
