@@ -238,6 +238,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   if its emitted ground exceeds the road class's grade limit.
 - Road planning and survey probes reject detected crossings whose banks
   have no common legal deck height, before requesting more terrain reads.
+- The terrain writer applies the same check to inherited plans before it
+  starts work or reports that a fully bridged road needs no ground write.
 - An overgrade route can retry on a longer alignment using finite costs
   around the first path, without changing terminal ownership or grade limits.
 - Scoped road planning uses the same current pad footprints and datums for

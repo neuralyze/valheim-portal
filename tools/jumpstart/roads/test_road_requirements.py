@@ -363,6 +363,27 @@ class RoadRequirementTests(unittest.TestCase):
                 self.assertEqual(bool(from_probe['cells']), verdict == 'SERVABLE')
                 self.assertEqual(from_probe['cells'], from_plan['cells'])
 
+    def test_writer_refuses_inherited_crossing_without_common_deck(self):
+        import json
+        from tempfile import TemporaryDirectory
+        from roads import ribbon
+
+        segment = road('inherited', 'west-bank', 'west', is_bridge=[True, True],
+                       bank_level=[dict(crossing_id='detected-bridge',
+                                        single_H_both_banks=False,
+                                        legal_interval=[51.8962, 43.0924])])
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'plan.json'
+            path.write_text(json.dumps({'segments': [segment]}))
+            argv = ['ribbon.py', 'build', '--segment', segment['id'],
+                    '--segments', str(path), '--actor', 'test', '--validate']
+            with patch.object(sys, 'argv', argv), \
+                 patch.object(ribbon, 'SEED', ribbon.SEED), \
+                 patch.object(ribbon, 'WORLD', ribbon.WORLD), \
+                 patch.object(ribbon.worldseed, 'apply', return_value=('fixture', 'Fixture')):
+                with self.assertRaisesRegex(SystemExit, 'detected-bridge has no common deck'):
+                    ribbon.main()
+
     def test_native_requirement_gate_delegates_to_all_plan_discriminators(self):
         from roads import network
         physical = [dict(seg, crossings=[], writer_water={'verdict': 'CLEAR'})

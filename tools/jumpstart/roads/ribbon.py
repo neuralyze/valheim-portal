@@ -79,7 +79,7 @@ import poi as poimod  # noqa: E402
 import precensus as censusmod  # noqa: E402
 import reemit as reemitmod  # noqa: E402
 import route as routemod  # noqa: E402
-from crossing_contract import deck_ground_mask  # noqa: E402
+from crossing_contract import deck_ground_mask, detected_deck_rejection  # noqa: E402
 import profile_refit as profilerefit  # noqa: E402
 import tcdata  # noqa: E402
 import worldseed  # noqa: E402
@@ -12267,6 +12267,8 @@ def main() -> int:
         raise SystemExit(f"no segment {args.segment} in {args.segments}; have "
                          f"{[s['id'] for s in doc['segments']]}")
     seg = segs[0]
+    if rejected := detected_deck_rejection(seg):
+        raise SystemExit(f"REFUSING BEFORE THE WRITE: {rejected['why']}. Replan this road.")
     if answers_without_writing(seg):
         print(f"{seg['id']}: FULLY BRIDGED -- {len(seg['is_bridge'])} of "
               f"{len(seg['is_bridge'])} stations stand on a deck, "

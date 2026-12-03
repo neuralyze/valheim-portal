@@ -13,6 +13,21 @@ SIMPLIFY_TOL_M = 1.0
 TANGENT_MIN_NORM_M = 1e-9
 
 
+def detected_deck_rejection(seg: dict) -> dict | None:
+    """An explicitly incompatible pair of banks cannot carry a level deck."""
+    for bank in seg.get("bank_level", ()):
+        if bank["single_H_both_banks"] is False:
+            low, high = bank["legal_interval"]
+            return {
+                "why": f"{bank['crossing_id']} has no common deck height: "
+                       f"the banks require at least {low:.4f} m and allow "
+                       f"at most {high:.4f} m",
+                "crossing_id": bank["crossing_id"],
+                "legal_deck_y_interval": bank["legal_interval"],
+            }
+    return None
+
+
 def deck_ground_mask(bank, opposite):
     """Ground inside the trunk deck strip, excluding both bank join planes."""
     (ax, az), (bx, bz) = sorted((tuple(map(float, bank)), tuple(map(float, opposite))))

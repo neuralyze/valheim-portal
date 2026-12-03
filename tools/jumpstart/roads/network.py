@@ -97,7 +97,8 @@ FIELD_BIN = "/tmp/roads/h1m.bin"
 # the deck is a pinch the operator sees at every bridge.
 from crossing_contract import (
     WIDTH_M, BANK_LEVEL_M, STATION_M, SIMPLIFY_TOL_M,
-    bank_level_mask, require_declared_bank, straighten, transverse_window)
+    bank_level_mask, detected_deck_rejection, require_declared_bank,
+    straighten, transverse_window)
 # Crossings' MEASURED absolute span ceiling: 72 m free span at a 3x safety
 # factor on an iron stringer under the deck, 96 m absolute, from its own
 # implementation of WearNTear::UpdateSupport.  Beyond this a "bridge" is not a
@@ -4421,21 +4422,6 @@ def native_profile_prerequisite(seg: dict) -> dict | None:
     return None
 
 
-def _detected_deck_rejection(seg: dict) -> dict | None:
-    """An explicitly incompatible pair of banks cannot carry a level deck."""
-    for bank in seg.get("bank_level", ()):
-        if bank["single_H_both_banks"] is False:
-            low, high = bank["legal_interval"]
-            return {
-                "why": f"{bank['crossing_id']} has no common deck height: "
-                       f"the banks require at least {low:.4f} m and allow "
-                       f"at most {high:.4f} m",
-                "crossing_id": bank["crossing_id"],
-                "legal_deck_y_interval": bank["legal_interval"],
-            }
-    return None
-
-
 def plan_refusal(seg: dict, gen_pois: list, seed: str, *, fld,
                  coverage: bool = True) -> str | None:
     """Which of `main`'s per-leg plan-time refusals this leg would earn, by
@@ -4453,7 +4439,7 @@ def plan_refusal(seg: dict, gen_pois: list, seed: str, *, fld,
     if max((c["span_m"] for c in seg["crossings"]), default=0.0) \
             > MAX_BRIDGE_SPAN_M:
         return "span"
-    if _detected_deck_rejection(seg) is not None:
+    if detected_deck_rejection(seg) is not None:
         return "detected_deck"
     if terminal_landing_rejection(seg, fld) is not None:
         return "terminal_landing"
@@ -5748,7 +5734,7 @@ def band_free_probe(corr: routemod.Corridor, free_forbid, build, *,
     if why is None and water_rejection(rec) is not None and not (
             _PROBE_PAD_MODE == "joint" and _pad_pending_joint(rec)):
         why = "writer_water"
-    if why == "detected_deck" and (deck := _detected_deck_rejection(rec)):
+    if why == "detected_deck" and (deck := detected_deck_rejection(rec)):
         return {"verdict": "REFUSED", "by": why, **deck, **out}
     if why is not None:
         return {"verdict": "REFUSED", "by": why, **out}
@@ -5825,7 +5811,7 @@ def census_wanted(segments: list[dict], refused: list[dict],
     terminal_refusals = {}
     deck_refusals = {}
     for sg in segments:
-        if deck := _detected_deck_rejection(sg):
+        if deck := detected_deck_rejection(sg):
             deck_refusals[sg["id"]] = deck
             continue
         grade = road_requirements.measure_ground_grade(sg)
@@ -11168,7 +11154,7 @@ def main(*, plan_state: dict | None = None) -> int:
             keep_for_census(seg["id"], patch, seg["nodes"], "span")
             print(f"{seg['id']:22s} p{seg['pri']} REJECTED: {seg['rejected']['why']}")
             return
-        if rej := _detected_deck_rejection(seg):
+        if rej := detected_deck_rejection(seg):
             rej["census_probe"] = probe(edge, key, patch)
             if adopt(rej["census_probe"], seg["id"], rej["why"]):
                 return
