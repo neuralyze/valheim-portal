@@ -3811,8 +3811,8 @@ def _foundation_reservations(pads, ids, scan):
     return reserved, future, pending_ids
 
 
-def emit_foundation(b, doc, units, site, loc, planned):
-    """Preflight, clear and write one connected foundation, before bodies."""
+def _foundation_preflight(b, doc, units, planned, read_patches):
+    """Compile on actual predecessor bytes before census or clearing."""
     from functools import cache
     from applied import generated_at
     from junction import SLIDE_PER_M
@@ -3855,7 +3855,7 @@ def emit_foundation(b, doc, units, site, loc, planned):
     read_zones = scan | {tcdata.zone_of(*p) for road in prior
                          for walk in pads.arrival_walks(road)
                          for p in ribbon.arrival_walk_vertices(walk)}
-    patches = FL.run_patchscan(sorted(read_zones), SEED, FL.SCRATCH / f"patch_{name}.bin")
+    patches = read_patches(sorted(read_zones), name)
     reserved, future_apron, future = _foundation_reservations(pads, ids, scan)
 
     @cache
@@ -3877,6 +3877,49 @@ def emit_foundation(b, doc, units, site, loc, planned):
     freeze = frozen_ground(sorted(comps), occupied, unread)
     if freeze["verdict"] != "clear":
         raise SystemExit(f"REFUSED {name}: settlement ground is frozen: {freeze}")
+    return SimpleNamespace(name=name, placements=placements, applied=applied, pads=pads,
+                           patches=patches, reserved=reserved, future_apron=future_apron,
+                           future=future, ground=ground, prior=prior, comps=comps,
+                           op_y=op_y, bills=bills, rim=rim, apron=apron, stamps=stamps,
+                           changed=changed, cells=cells, zones=zones)
+
+
+def _foundation_arrivals(b, ctx, comps):
+    import ribbon
+    from applied import generated_at
+
+    def after(x, z):
+        target = ctx.pads.finished_y(x, z, only=ctx.future)
+        return target if target is not None else ribbon.rim_height_after(
+            x, z, generated_at(ctx.patches, x, z), comps, lambda a,c: ctx.applied.sample(a,c)[0])
+
+    arrivals = ribbon.prior_arrival_judgement(
+        None, ctx.prior, ctx.pads, comps, ctx.ground, after, b.actor)
+    if arrivals["failures"]:
+        raise SystemExit(f"REFUSED {ctx.name}: prior road arrivals worsen: {arrivals['failures'][:3]}")
+    return arrivals
+
+
+def _foundation_members(name, units):
+    if len(units) == 1:
+        u = units[0]
+        return dict(name=name, site_id=u["id"], centre=[u["x"], u["z"]],
+                    pad_w=u["pad_w"], pad_d=u["pad_d"])
+    return dict(name=name, pad_members=[dict(site_id=u["id"], centre=[u["x"], u["z"]],
+                pad_w=u["pad_w"], pad_d=u["pad_d"]) for u in units])
+
+
+def emit_foundation(b, doc, units, site, loc, planned):
+    """Preflight, clear and write one connected foundation, before bodies."""
+    import precensus
+    import ribbon
+
+    ctx = _foundation_preflight(b, doc, units, planned,
+        lambda zones, name: FL.run_patchscan(zones, SEED, FL.SCRATCH / f"patch_{name}.bin"))
+    first, name = units[0], ctx.name
+    comps, op_y, bills, rim = ctx.comps, ctx.op_y, ctx.bills, ctx.rim
+    changed, cells, zones = ctx.changed, ctx.cells, ctx.zones
+    points = set(ctx.stamps) | ctx.apron.keys()
     # Native rim/clamp/ownership refusals need no irreversible clear. Keep
     # the live object census after the scoped natural clearing, as before.
     prepared = [(u, *prepare_unit_ground(b, doc, u, site, loc)) for u in units]
@@ -3890,7 +3933,7 @@ def emit_foundation(b, doc, units, site, loc, planned):
     if any(p["count"] != 1 for p in probes.values()):
         raise SystemExit(f"REFUSED {name}: unread generated-zone controllers")
 
-    census = precensus.survey(b.srv, [], cells=cells, ground_of=ground,
+    census = precensus.survey(b.srv, [], cells=cells, ground_of=ctx.ground,
                              world=WORLD, seed=SEED, name_prefix=name, progress=False)
     if census.failed_reads or any(not census.has_cell(p) for p in cells):
         raise SystemExit(f"REFUSED {name}: census has {len(census.failed_reads)} unread object reads")
@@ -3909,19 +3952,12 @@ def emit_foundation(b, doc, units, site, loc, planned):
                         for dx in (-reach,reach) for dz in (-reach,reach)))
 
         comps, op_y, bills, rim, apron, stamps = _foundation_compilers(
-            placements, patches, applied, reserved, unavailable, future=future_apron)
+            ctx.placements, ctx.patches, ctx.applied, ctx.reserved, unavailable, future=ctx.future_apron)
         points = set(stamps) | apron.keys()
         if not comps.keys() <= probes.keys():
             raise SystemExit(f"REFUSED {name}: alternate apron left the generated survey scope")
 
-    def after(x, z):
-        target = pads.finished_y(x, z, only=future)
-        return target if target is not None else ribbon.rim_height_after(
-            x, z, generated_at(patches, x, z), comps, lambda a,c: applied.sample(a,c)[0])
-
-    arrivals = ribbon.prior_arrival_judgement(None, prior, pads, comps, ground, after, b.actor)
-    if arrivals["failures"]:
-        raise SystemExit(f"REFUSED {name}: prior road arrivals worsen: {arrivals['failures'][:3]}")
+    arrivals = _foundation_arrivals(b, ctx, comps)
 
     samples = sorted(points)
     gate = delta_gate(loc, comps, samples)
@@ -3932,8 +3968,8 @@ def emit_foundation(b, doc, units, site, loc, planned):
     if verdict["verdict"] != "clear":
         raise SystemExit(f"REFUSED {name}: foundation location clearance: {verdict}")
 
-    merged = _union_pad_predecessors(applied, comps)
-    entries, wire, blobs = terrain_entries(b, {"id": name}, comps, op_y, patches, probes, merged)
+    merged = _union_pad_predecessors(ctx.applied, comps)
+    entries, wire, blobs = terrain_entries(b, {"id": name}, comps, op_y, ctx.patches, probes, merged)
     stats = dict(max_cut=min(s["max_cut"] for s in bills), max_fill=max(s["max_fill"] for s in bills),
                  over_clamp=0, checks=[check for s in bills for check in s["checks"]])
     rec = terrain_record(first, site, entries, wire, blobs, stats, verdict)
@@ -3943,13 +3979,78 @@ def emit_foundation(b, doc, units, site, loc, planned):
         params = rec["params"]
         for key in ("site_id", "centre", "pad_w", "pad_d"):
             del params[key]
-        params.update(name=name, pad_members=[dict(site_id=u["id"], centre=[u["x"],u["z"]],
-                            pad_w=u["pad_w"], pad_d=u["pad_d"]) for u in units])
+        params.update(_foundation_members(name, units))
         rec["meta"].pop("unit")
         rec["meta"]["why"] = "Compile overlapping same-datum pad cores and a safe transition together."
     result = b.emit("terrain_write", params=rec["params"], wire=rec["wire"],
                     requires=rec["requires"], expect=rec["expect"], meta=rec["meta"])
     return prepared, result["seq"], [e["zone"] for e in entries], rim
+
+
+class _FoundationPlanLedger:
+    """Read one ledger snapshot and overlay compiler bytes in memory only."""
+
+    def __init__(self, root):
+        import schema
+
+        rows = (root / "ledger.jsonl").read_text("utf-8").splitlines()
+        state = schema.scan(rows)
+        if state["undocumented_forks"]:
+            raise ValueError("terrain predecessor ledger has undocumented forks")
+        self._records = [json.loads(row) for row in rows if row.strip()]
+        first = self._records[0] if self._records else {}
+        scope = first.get("params", {})
+        if (first.get("op") != "world_manifest" or scope.get("world") != WORLD
+                or scope.get("seed_name") != SEED):
+            raise ValueError(f"terrain predecessor ledger is not bound to {WORLD!r}/{SEED!r}")
+        self.head = state["head"]
+        self.seq = state["last_seq"]
+        self.blobs = root / "blobs"
+        self.pending = {}
+
+    def records(self):
+        return self._records
+
+    def read_blob(self, digest):
+        if digest in self.pending:
+            return self.pending[digest]
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError(f"invalid terrain blob digest: {digest!r}")
+        raw = (self.blobs / digest).read_bytes()
+        if sha(raw) != digest:
+            raise ValueError(f"terrain predecessor blob {digest} has changed")
+        return raw
+
+    def add(self, ctx, group, actor):
+        _union_pad_predecessors(ctx.applied, ctx.comps)
+        entries = []
+        for zone, comp in sorted(ctx.comps.items()):
+            raw = comp.blob(ctx.op_y.get(zone, 0.0))
+            key = sha(raw)
+            self.pending[key] = raw
+            entries.append(dict(zone=list(zone), centre=list(comp.centre),
+                                blob_sha256=key))
+        self.seq += 1
+        self._records.append(dict(op="terrain_write", seq=self.seq, actor=actor,
+            params=dict(_foundation_members(ctx.name, group), role="site_pad",
+                        target_y=group[0]["target_y"], apron_m=APRON_M, entries=entries)))
+
+
+def _plan_foundations(b, doc, units, planned, read_patches):
+    """Preflight in emitter order; every later group reads earlier compiled bytes."""
+    import ribbon
+
+    for group, omitted in _foundation_groups(units, planned, ribbon):
+        name = group[0]["id"]
+        if omitted:
+            raise SystemExit(f"REFUSED {name}: connected foundation also needs {sorted(omitted)}")
+        try:
+            ctx = _foundation_preflight(b, doc, group, planned, read_patches)
+            _foundation_arrivals(b, ctx, ctx.comps)
+            b.led.add(ctx, group, b.actor)
+        except SystemExit as exc:
+            raise SystemExit(f"REFUSED planned foundation {name}: {exc}") from exc
+        yield [u["id"] for u in group], ctx.rim
 
 
 def generated_sha(patch) -> str:
@@ -6541,6 +6642,30 @@ def main() -> int:
     print(f"# {a.site}: {len(units)} of {len(all_units)} build unit(s), "
           f"role {role}, placements {doc_path}")
     if a.op == "plan":
+        import ribbon
+        import schema
+        import site_finder as SF
+        from writer import RUNS
+
+        try:
+            ledger = _FoundationPlanLedger(RUNS / WORLD)
+            surface = SF.EngineSurface(SEED, cache_dir=SCRATCH / "engine_zones",
+                                       fetch=True, halo=0)
+
+            def read_patches(zones, name):
+                if missing := surface.ensure(zones):
+                    raise SystemExit(f"{name}: unread Heightmap zones {missing}")
+                return {f"z_{x}_{z}": surface.patch((x, z)) for x, z in zones}
+
+            planned = ribbon.planned_pad_claims(WORLD, SEED, settlement_plan=plan)
+            print(f"# Foundation preflight from ledger {ledger.head}; "
+                  "terrain only, live census still required")
+            for group, rim in _plan_foundations(SimpleNamespace(led=ledger, actor=a.actor),
+                                                doc, units, planned, read_patches):
+                print(f"   foundation {', '.join(group)}: {rim['verdict']}")
+        except (SystemExit, OSError, ValueError, schema.LedgerError) as exc:
+            print(f"REFUSED settlement plan: {exc}")
+            return 1
         for u in units:
             half_diag = math.hypot(u["pad_w"], u["pad_d"]) / 2
             lc = location_check(loc, u["x"], u["z"], half_diag)
