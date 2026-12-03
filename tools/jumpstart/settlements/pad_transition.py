@@ -8,6 +8,8 @@ import numpy as np
 from scipy.optimize import linprog
 from scipy.sparse import coo_matrix
 
+from accept.instruments import GROUND_QUANTUM_M
+
 
 Vertex = tuple[int, int]
 Height = Callable[[Vertex], float | None]
@@ -124,6 +126,14 @@ def solve(
 
     pairs = {tuple(sorted(((x, z), (x+dx, z+dz))))
              for x, z in (*fixed, *variables) for dx, dz in DIRECTIONS}
+    strict_step = step_limit_m - _ENCODE_RESERVE_M
+    # Leave half of the existing reader resolution and the encoder reserve
+    # unused. The decoded rim gate, not this proposal, still decides.
+    measured_step = step_limit_m + GROUND_QUANTUM_M / 2
+    if exceeds_step_limit(measured_step, step_limit_m):
+        measured_step = step_limit_m
+    measured_step -= _ENCODE_RESERVE_M
+    precision_rows = []
     for a, b in sorted(pairs):
         previous_a, previous_b = before(a), before(b)
         if (previous_a is None or previous_b is None
@@ -142,7 +152,9 @@ def solve(
                     f"exceeds {limit:.4f} m allowed (previously {old_step:.4f} m)",
                     edge=(a, b))
             continue
-        ceiling = max(step_limit_m - _ENCODE_RESERVE_M, old_step)
+        ceiling = max(strict_step, old_step)
+        if measured_step > ceiling:
+            precision_rows.append((len(limits), measured_step - ceiling))
         terms = tuple((i, v) for i, v in ((ia, 1.), (ib, -1.)) if i is not None)
         row(terms, ceiling-ha+hb)
         row(((i, -v) for i, v in terms), ceiling+ha-hb)
@@ -159,6 +171,12 @@ def solve(
     while True:
         answer = linprog(objective, A_ub=matrix, b_ub=limits, bounds=bounds, method="highs")
         if answer.status == 2:
+            if precision_rows:
+                for i, extra in precision_rows:
+                    limits[i] += extra
+                    limits[i + 1] += extra
+                precision_rows.clear()
+                continue
             why = "infeasible apron intervals"
             if conflict is not None:
                 p, value, lo, hi = conflict
@@ -172,8 +190,7 @@ def solve(
         if not written or not future:
             return Transition(written)
         if future_intervals is None:
-            future_intervals = _future_intervals(variables, before, future,
-                                                 step_limit_m - _ENCODE_RESERVE_M)
+            future_intervals = _future_intervals(variables, before, future, strict_step)
         retry = False
         for i, (lo, hi) in future_intervals.items():
             p = variables[i]
