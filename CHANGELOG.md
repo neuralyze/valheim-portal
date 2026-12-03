@@ -232,6 +232,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes, even when the writes are too small to change terrain ownership.
 - A measured voyage to another harbour cannot fulfill the named East Isle
   ferry requirement. Both designated terminals must match the voyage.
+- A retained East Isle voyage is refused if its route, boat positions,
+  vessel or endpoint identities no longer match the measured passage.
 - Settlement re-solves read the survey's merged Census for their own world
   and seed, so recorded blockers can rule out unsafe foundation sites.
 - The last allowed road survey round still refuses if a reachable road

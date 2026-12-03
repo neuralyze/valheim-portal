@@ -302,9 +302,12 @@ class ResumeIntegrationTests(unittest.TestCase):
                                       structural={"ok": True},
                                       occupied_bounds=[x, x + 8., 0., 15.],
                                       road_preview=dict(arrival_level_y=datum, native_approach=road)))
+                route = [[0., 0.], [50., 0.]]
+                for site, (x, z) in zip(sites[-2:], route):
+                    site["boat"] = dict(prefab=S.VESSEL, x=x, z=z)
                 sites[-2]["pair_requirement"] = dict(S.FERRY_REQUIREMENT, status="measured",
-                                                      sea_route=[[0., 0.], [50., 0.]],
-                                                      measurement={"min_depth_m": 4.})
+                    sea_route=route, measurement=dict(S.FERRY_REQUIREMENT, vessel=S.VESSEL,
+                        waypoints=[route[0], *route, route[-1]]))
                 for site in sites[:-2]:
                     progress.complete_requirement(site["id"], site)
                 progress.complete_requirement("ferry-east-isle", sites[-2:])
