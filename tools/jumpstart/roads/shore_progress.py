@@ -20,8 +20,9 @@ Completed requirements always commit immediately. Progress telemetry alone is
 never resumed. An immutable writer may separately record consecutively exhausted
 roots, tied to its exact basis, accepted prefix, scope and ordered population.
 An immutable writer may also reuse a returned native contact result within
-the exact root, including a measured road preview. Entered contacts and
-exceptions are never resumed, and a road preview is not an accepted site.
+the exact root, including a measured road preview. A native adjacency retry
+may retain completed negative steps inside an interrupted contact. The
+in-flight attempt and exceptions are never resumed; a preview is not a site.
 
 The caller owns the complete semantic basis and site validation: include source,
 manifest, fields, code, geometry, nodes, requirements and preset hashes. This is a
@@ -29,6 +30,7 @@ crash-recovery checkpoint, not an authentication mechanism for untrusted files.
 """
 from __future__ import annotations
 
+from contextvars import ContextVar
 from copy import deepcopy
 import hashlib
 import json
@@ -43,6 +45,15 @@ from typing import Any
 _VERSION = 1
 _FINAL_PHASES = {"done", "failed", "final"}
 _POSITION_KEYS = ("requirement_id", "root_index", "length", "bearing")
+_adjacency_checkpoint = ContextVar("shore_adjacency_checkpoint", default=None)
+
+
+def take_adjacency_checkpoint():
+    """Claim this contact's first adjacency loop, not a nested water retry."""
+    checkpoint = _adjacency_checkpoint.get()
+    if checkpoint is not None:
+        _adjacency_checkpoint.set(None)
+    return checkpoint
 
 
 def _json(value: Any) -> str:
@@ -228,7 +239,23 @@ class ShoreProgress:
             previews = record["previews"] = {}
         if signature in previews and type(previews[signature]) is dict:
             return deepcopy(previews[signature])
-        result = preview(graph=graph, surf=surf, **query)
+        pending = record.setdefault("adjacency", {})
+        if type(pending) is not dict:
+            pending = record["adjacency"] = {}
+
+        def save_adjacency(state):
+            pending[signature] = state
+            self._contact_refusals[scope] = record
+            self._last_advancement = self._timestamp()
+            self._advanced_since_flush = True
+            self._persist(self._completed, time.monotonic())
+
+        token = _adjacency_checkpoint.set((pending.get(signature), save_adjacency))
+        try:
+            result = preview(graph=graph, surf=surf, **query)
+        finally:
+            _adjacency_checkpoint.reset(token)
+        pending.pop(signature, None)
         if result is None:
             refused.append(signature)
         else:

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import copy
+from hashlib import sha256
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 import numpy as np
@@ -122,6 +124,64 @@ class ProtectedFeedbackTests(unittest.TestCase):
         self.assertLessEqual(max(abs(y - 60.) for y in result['profile_y']), 8.)
         np.testing.assert_array_equal(corr.forbid, physical)
         self.assertIsNone(corr.guidance)
+
+    def test_interrupted_owned_retry_resumes_without_repricing_completed_paths(self):
+        from shore_progress import ShoreProgress
+
+        class ReviewDue(BaseException):
+            pass
+
+        corr, build, a, b = self._numeric_hairpin(outer_cost=10000.)
+        ii, jj = np.mgrid[:corr.m, :corr.m]
+        xx, zz = corr.x0 + jj * corr.cell_m, corr.z0 + ii * corr.cell_m
+        corr.forbid |= (xx == -72.) & (abs(zz) < 30.)
+        physical = corr.forbid.copy()
+        full, first, resumed, changed, adjacent = [], [], [], [], []
+
+        def run(trace, interrupt_at=None):
+            def search(guidance):
+                trace.append(sha256(guidance.tobytes()).hexdigest())
+                if len(trace) == interrupt_at:
+                    raise ReviewDue
+                return build(extra_guidance=guidance)
+            return net.adjacency_reroute(corr, search, initial=build())[0]
+
+        expected = run(full)
+        self.assertGreater(len(full), 4)
+        roots = (((0., 1.), True),)
+        basis = {"requirement_ids": ["dock"], "immutable_writer_patches_sha256": "a" * 64}
+
+        def observe(progress, trace, *, bearing=15, interrupt_at=None):
+            search = progress.search_roots(["owned-approach"], roots, {})
+            next(search)
+            try:
+                return progress.preview_contact(lambda **_: net.plain(run(trace, interrupt_at)),
+                                                graph=None, surf=None, bearing=bearing)
+            finally:
+                search.close()
+
+        with TemporaryDirectory() as tmp:
+            receipt = Path(tmp) / "shore.json"
+            progress = ShoreProgress(receipt, basis)
+            with self.assertRaises(ReviewDue):
+                observe(progress, first, interrupt_at=4)
+            other = ShoreProgress(receipt, basis)
+            with self.assertRaises(ReviewDue):
+                observe(other, adjacent, bearing=20, interrupt_at=1)
+            self.assertEqual(adjacent, full[:1])
+            again = ShoreProgress(receipt, basis)
+            actual = observe(again, resumed)
+            self.assertEqual(again.load_completed(), {})
+            self.assertEqual(first, full[:4])
+            self.assertEqual(resumed, full[3:])
+            self.assertEqual(actual, net.plain(expected))
+            other = ShoreProgress(receipt, {**basis, "immutable_writer_patches_sha256": "b" * 64})
+            with self.assertRaises(ReviewDue):
+                observe(other, changed, interrupt_at=1)
+            self.assertEqual(changed, full[:1])
+        self.assertEqual((tuple(actual['nodes'][0]), tuple(actual['nodes'][-1])), (a, b))
+        self.assertIsNone(net.self_adjacency_rejection(actual))
+        np.testing.assert_array_equal(corr.forbid, physical)
 
     def test_lattice_edge_order_does_not_reverse_the_later_branch_cost(self):
         corr, build, a, b = self._numeric_hairpin(outer_cost=100.)

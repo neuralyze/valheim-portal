@@ -439,7 +439,8 @@ class NativeShorePreview:
                 try:
                     record, joint = kernel.adjacency_reroute(
                         corridor, lambda guidance: build(extra_guidance=guidance),
-                        initial=(record, joint))
+                        initial=(record, joint),
+                        checkpoint_ready=lambda: field.coverage_failure is None)
                     if rejection(record) is not None:
                         return None
                     record, joint = kernel.water_route(

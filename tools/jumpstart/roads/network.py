@@ -81,6 +81,7 @@ import boardwalk  # noqa: E402
 import arrival_geometry  # noqa: E402
 import road_requirements  # noqa: E402
 import profile_contract  # noqa: E402
+from shore_progress import take_adjacency_checkpoint  # noqa: E402
 
 # Seed and world are RESOLVED, not literal: `--seed`/`--world` beat `$VH_SEED`/
 # `$VH_WORLD` beat the Ulfsland defaults.  `main()` rebinds both from the
@@ -4897,13 +4898,15 @@ def _refused_adjacency_candidate(error):
 
 
 def adjacency_reroute(corr: routemod.Corridor, one, *,
-                      initial: tuple[dict, dict] | None = None
+                      initial: tuple[dict, dict] | None = None,
+                      checkpoint_ready=None,
                       ) -> tuple[dict, dict]:
     """Re-search measured own-branch/level conflicts under unchanged hard masks.
 
     Each cost hint follows the latest actual failing geometry, rather than
     repeatedly pricing an unrelated earlier foot. No failed profile is accepted.
     """
+    checkpoint = take_adjacency_checkpoint()
     initial_error = None
     try:
         rec, joint = one(None) if initial is None else initial
@@ -4935,21 +4938,67 @@ def adjacency_reroute(corr: routemod.Corridor, one, *,
             "depends_on": list(ADJACENCY_REROUTE_DEPENDS_ON)}
         return original
 
-    while True:
+    def next_hint(last):
         hint = _owned_profile_hint(last)
         if hint is None:
             witness = last["self_adjacency"].get("worst_before") or {}
             worst, arcs = witness.get("xz"), witness.get("foot_arc_m")
             if not worst or len(worst) < 2 or not arcs or len(arcs) < 2:
-                return refused("missing_pair", "self-overlap has no measured foot/arc pair")
+                return None
             hint = {"xz": list(map(float, worst[0 if arcs[0] > arcs[1] else 1]))}
         hint.update(radius_m=radius, cost_per_m=price)
+        return hint
+
+    def apply_hint(hint):
         mask = adjacency_mask(corr, _adjacency_hint_discs(hint))
         if not np.any(mask):
-            return refused("outside_corridor", "measured conflict is outside the search grid")
+            return False
+        with np.errstate(over="raise", invalid="raise"):
+            guidance[mask] += hint["cost_per_m"]
+        return True
+
+    initial_sha = None
+    hint = None
+    completed = 0
+    if checkpoint is not None and (checkpoint_ready is None or checkpoint_ready()):
+        saved, persist = checkpoint
+        initial_sha = hashlib.sha256(json.dumps(
+            plain(rec), sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode()).hexdigest()
+        if type(saved) is dict and saved.get("initial_sha256") == initial_sha:
+            try:
+                old_hints, next_saved = saved["hints"], saved["next_hint"]
+                if type(old_hints) is not list or not old_hints:
+                    raise ValueError("empty retry prefix")
+                for old_hint in old_hints:
+                    if (old_hint["radius_m"] != radius
+                            or old_hint["cost_per_m"] != price
+                            or not apply_hint(old_hint)):
+                        raise ValueError("invalid retry guidance")
+                    price *= 2.0
+                if (type(next_saved) is not dict or next_saved["radius_m"] != radius
+                        or next_saved["cost_per_m"] != price
+                        or not math.isfinite(price)):
+                    raise ValueError("invalid next retry")
+                hints.extend(old_hints)
+                completed, hint = len(hints), next_saved
+            except (KeyError, TypeError, ValueError, ArithmeticError):
+                guidance.fill(0.0)
+                price = 1.0
+
+    while True:
+        if hint is None:
+            hint = next_hint(last)
+        if hint is None:
+            return refused("missing_pair", "self-overlap has no measured foot/arc pair")
+        if (initial_sha is not None and len(hints) > completed and math.isfinite(price)
+                and (checkpoint_ready is None or checkpoint_ready())):
+            persist({"initial_sha256": initial_sha, "hints": plain(hints),
+                     "next_hint": plain(hint)})
+            completed = len(hints)
         try:
-            with np.errstate(over="raise", invalid="raise"):
-                guidance[mask] += price
+            if not apply_hint(hint):
+                return refused("outside_corridor", "measured conflict is outside the search grid")
             hints.append(hint)
             cand, cj = one(guidance)
         except (OverflowError, FloatingPointError) as exc:
@@ -4959,6 +5008,7 @@ def adjacency_reroute(corr: routemod.Corridor, one, *,
             if candidate is None:
                 return refused("candidate_refused", str(exc))
             cand, cj = candidate
+        hint = None
         detached = _retry_terminal_rejection(
             {"a": rec["from"], "b": rec["to"], "width_m": rec["width_m"]},
             (rec["nodes"][0], rec["nodes"][-1]), cand["nodes"])
