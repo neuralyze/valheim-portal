@@ -226,6 +226,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   expanded cell. Paths, refusal decisions and tie order are unchanged.
 - Road rim closure reuses generated lattice heights within each stamp.
   Ordered predecessor reads, compiler bytes and physical verdicts are unchanged.
+- Crossing approaches batch generated centreline heights without changing
+  the original NumPy rounding, coverage errors or custom sampler behavior.
 - Settlement re-solves read the survey's merged Census for their own world
   and seed, so recorded blockers can rule out unsafe foundation sites.
 - The last allowed road survey round still refuses if a reachable road

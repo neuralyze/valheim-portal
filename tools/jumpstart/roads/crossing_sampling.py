@@ -146,13 +146,15 @@ def _verified_vertices(tiles, xs, zs, error_type, cache):
     return result
 
 
-def generated_many(fields, tiles, xs, zs, error_type, *, vertices=None):
+def generated_many(fields, tiles, xs, zs, error_type, *, vertices=None, numpy_sum=False):
     """Match PhysicalFields.generated on broadcast coordinates, in C order.
 
     ``fields`` must be its sorted tuple of exact native Field instances and
     ``tiles`` its immutable-frame index (including every overlapping source).
     Reuse is optional and restricted to bytes-backed native frames. The
     caller retains scalar dispatch for subclasses with custom ``at`` behavior.
+    ``numpy_sum`` matches the scalar sum of NumPy-coordinate terms used by
+    approach profiles instead of the compensated sum of Python floats.
     """
     xs, zs = np.broadcast_arrays(np.asarray(xs, dtype=np.float64),
                                  np.asarray(zs, dtype=np.float64))
@@ -179,7 +181,7 @@ def generated_many(fields, tiles, xs, zs, error_type, *, vertices=None):
         total = np.zeros(end, dtype=np.float64)
         # CPython 3.12+ sum(float...) compensates rounding error. Preserve it:
         # a one-ulp difference can change whether a footprint touches water.
-        if sys.version_info >= (3, 12):
+        if not numpy_sum and sys.version_info >= (3, 12):
             correction = np.zeros(end, dtype=np.float64)
             with np.errstate(over="ignore", invalid="ignore"):
                 for corner in range(4):

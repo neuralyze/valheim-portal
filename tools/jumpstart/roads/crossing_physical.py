@@ -115,14 +115,23 @@ class PhysicalFields:
             for dx, dz, w in ((0, 0, (1-tx)*(1-tz)), (1, 0, tx*(1-tz)),
                              (0, 1, (1-tx)*tz), (1, 1, tx*tz)) if w)
 
+    def _native_generated_samples(self):
+        return (all(type(f) is fieldmod.Field for f in self.fields)
+                and getattr(self.generated, "__func__", None) is PhysicalFields.generated
+                and getattr(self.vertex, "__func__", None) is PhysicalFields.vertex
+                and getattr(self._covering, "__func__", None) is PhysicalFields._covering)
+
+    def _approach_heights(self, points):
+        if self._native_generated_samples():
+            return generated_many(self.fields, self._tiles, points[:, 0], points[:, 1],
+                                  CoverageError, vertices=self._vertices, numpy_sum=True)
+        return np.asarray([self.generated(*p) for p in points])
+
     def sample_many(self, xs, zs):
         """Batch native float64 probes; preserve custom sampler dispatch."""
         xs, zs = np.broadcast_arrays(np.asarray(xs, dtype=np.float64),
                                      np.asarray(zs, dtype=np.float64))
-        native = (all(type(f) is fieldmod.Field for f in self.fields)
-                  and getattr(self.generated, "__func__", None) is PhysicalFields.generated
-                  and getattr(self.vertex, "__func__", None) is PhysicalFields.vertex
-                  and getattr(self._covering, "__func__", None) is PhysicalFields._covering
+        native = (self._native_generated_samples()
                   and getattr(self.contains, "__func__", None) is PhysicalFields.contains)
         if not native:
             values = np.array([self.generated(float(x), float(z))
@@ -828,7 +837,7 @@ class PhysicalFields:
         if np.any(low < fieldmod.WATER_LEVEL):
             return dict(ok=False,stage="approach_water",
                 why=["the actually routed footprint crosses seed water"])
-        natural = np.asarray([self.generated(*p) for p in points])
+        natural = self._approach_heights(points)
         lo,hi = np.r_[high-route.CUT_FILL_MAX,datum],np.r_[low+route.CUT_FILL_MAX,datum]
         bridge = np.zeros(len(points),dtype=bool)
         bridge[-1] = True
