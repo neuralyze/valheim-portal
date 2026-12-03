@@ -1739,7 +1739,7 @@ def _north_final_grade_regression(provisional):
     from unittest.mock import patch
     import network as net
 
-    for grade in (.08, .12):
+    for grade in (.11, .12):
         size = 129
         field = net.fieldmod.Field(
             "north-grade", 0., 0., size / 2, 1., size,
@@ -1757,11 +1757,11 @@ def _north_final_grade_regression(provisional):
                 {field.id: field}, net, state, provisional=provisional)
         if debt or road["writer_water"]["final_verdict"] != "CLEAR":
             return False
-        if grade == .08:
+        if grade == .11:
             if not kept or refused:
                 return False
         elif kept or [(r["id"], r["kind"], r["error"]) for r in refused] != [
-                (road["id"], "authored_grade", "emitted ground grade 12% > 8%")]:
+                (road["id"], "authored_grade", "emitted ground grade 12% > 11%")]:
             return False
     return True
 

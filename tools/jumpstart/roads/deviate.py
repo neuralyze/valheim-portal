@@ -103,8 +103,8 @@ def routing_pois() -> list:
 # of the existing alignment it may rewrite on each side.  A deviation has to
 # leave and rejoin the old line tangentially enough that the profile solver
 # can absorb the height difference: the permitted cut/fill is 7.0 m and the
-# trunk grade is 0.08, so a 60 m run is enough to absorb 4.8 m of datum
-# change, which is more than the worst pad-to-pad height difference in
+# original 8% trunk grade gave 4.8 m of datum change over 60 m, more than
+# the worst pad-to-pad height difference in
 # Stenvik's east district (3.25 m, MEASURED: target_y 46.20 at longhouse-2 to
 # 49.45 at stonehouse-1).
 BRACKET_M = 60.0

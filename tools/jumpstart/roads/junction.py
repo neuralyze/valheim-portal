@@ -70,8 +70,8 @@ THE TOLERANCE, AND WHERE EVERY DIGIT OF IT COMES FROM.
   8.927 m step N4 was refused for.
 
   Tier 2, `OVER_BUDGET`, is the segment's own promise: the plan declares
-  `grade_limit` (0.08 trunk, 0.12 spur, 0.18/0.25 mountain) and a sample-level
-  promise cannot exempt the one sample where two roads meet.
+  `grade_limit`, and a sample-level promise cannot exempt the one sample
+  where two roads meet.
 
       budget(gap) = min(grade_limit_A, grade_limit_B) * max(LATTICE_M, gap_m)
 

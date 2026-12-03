@@ -98,7 +98,7 @@ def _seed() -> str:
     return worldseed.seed()
 
 # --- grade policy (DESIGN, see module docstring) ---------------------------
-GRADE = {"trunk": 0.08, "spur": 0.12, "mountain": 0.18}
+GRADE = {"trunk": 0.11, "spur": 0.12, "mountain": 0.18}
 GRADE_CEILING = 0.25
 # Margin held back from the measured +/-8 m apply clamp.  1 m deliberately
 # generous: the routing field is sampled on a half-integer lattice and the

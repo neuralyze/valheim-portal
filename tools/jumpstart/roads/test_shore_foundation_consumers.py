@@ -246,7 +246,7 @@ class ShoreFoundationConsumerTests(unittest.TestCase):
                   patch.object(S.F, "require_seed"), patch.object(S, "semantic_nodes", return_value={}),
                   patch.object(S, "_PREPARED_SCOPE", None), patch.object(S, "_PREPARED_SITES", ())):
                 publication.write_text(yaml.safe_dump(doc))
-                with self.assertRaisesRegex(SystemExit, r"harbour-temple-south: emitted ground grade 25% > 8%"):
+                with self.assertRaisesRegex(SystemExit, r"harbour-temple-south: emitted ground grade 25% > 11%"):
                     S.load()
                 temple["cls"] = "trunk"
                 road["profile_y"] = [30.6, 30.7]

@@ -112,6 +112,15 @@ class RoadRequirementTests(unittest.TestCase):
         self.assertEqual(rows[0]['status'], 'PLANNED')
         self.assertEqual(rows[0]['parts'][0]['id'], 'local')
 
+    def test_trunk_accepts_eleven_percent_without_accepting_a_steeper_profile(self):
+        authored = [edge('local', 'town', 'near')]
+        for rise, expected in ((2.1, 'PLANNED'), (2.2, 'PLANNED'),
+                               (2.2002, 'REFUSED')):
+            with self.subTest(rise=rise):
+                part = road('local', 'town', 'near', profile_y=[32., 32.+rise])
+                rows, _ = resolve(authored, [part], [])
+                self.assertEqual(rows[0]['status'], expected)
+
     def test_unpadded_resnap_does_not_serve_the_named_destination(self):
         road_end = road('local', 'town', 'near', terminal_reach={
             'end': 'goal', 'node': 'near', 'snapped_xz': [66.52, 0.],
@@ -126,12 +135,12 @@ class RoadRequirementTests(unittest.TestCase):
                     self.assertIn('46.52 m', rows[0]['why'])
 
     def test_relaxed_trunk_profile_cannot_serve_trunk_but_can_serve_spur(self):
-        steep = road('local', 'town', 'near', profile_y=[32., 34.],
+        steep = road('local', 'town', 'near', profile_y=[32., 34.4],
                      grade_limit=0.25, grade_max_measured=0.05)
         rows, _ = resolve([edge('local', 'town', 'near'),
                            edge('local-spur', 'town', 'near', cls='spur')], [steep], [])
         self.assertEqual([r['status'] for r in rows], ['REFUSED', 'PLANNED'])
-        self.assertIn('10% > 8%', rows[0]['physical_refusals']['local'])
+        self.assertIn('12% > 11%', rows[0]['physical_refusals']['local'])
 
     def test_grade_refusal_preserves_viable_crossing_alternate(self):
         steep = dict(self.parts[0], id='existing-east', length_m=10., profile_y=[32., 37.])
@@ -144,10 +153,10 @@ class RoadRequirementTests(unittest.TestCase):
 
     def test_grade_uses_ground_edges_and_actual_run(self):
         profile = dict(nodes=[[0., 0.], [3., 4.], [7., 4.]],
-                       profile_y=[32., 32.4, 37.], is_bridge=[False, False, True])
+                       profile_y=[32., 32.55, 37.], is_bridge=[False, False, True])
         row = edge('local', 'town', 'near')
         for change, expected in (({}, 'PLANNED'),
-                                 ({'profile_y': [32., 32.4001, 37.]}, 'REFUSED'),
+                                 ({'profile_y': [32., 32.5501, 37.]}, 'REFUSED'),
                                  ({'is_bridge': [False, False]}, 'REFUSED')):
             with self.subTest(change=change):
                 part = road('local', 'town', 'near', **(profile | change))
@@ -296,7 +305,7 @@ class RoadRequirementTests(unittest.TestCase):
         census = net._cb_census({(3, 3)})
         refused = road('overgrade', 'west-bank', 'west', profile_y=[32., 34.4],
                        writer_water={'final_verdict': 'CLEAR'})
-        eligible = road('eligible', 'west', 'town', profile_y=[32., 33.6],
+        eligible = road('eligible', 'west', 'town', profile_y=[32., 34.1],
                         nodes=[[128., 0.], [148., 0.]],
                         writer_water={'final_verdict': 'CLEAR'})
         expected = net.band_deficit(eligible['nodes'], census)
