@@ -236,6 +236,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   route refusals, without rerunning the skipped survey or route.
 - A band-free probe cannot request survey cells or supply a replacement road
   if its emitted ground exceeds the road class's grade limit.
+- Scoped road planning uses the same current pad footprints and datums for
+  routing, arrival retries, and junction checks. A historical ledger cannot
+  shadow a relocated terminal.
 - Road water remedies must also meet the authored grade. A drier but steeper
   retry can no longer replace a grade-eligible profile.
 - North frontier selection refuses roads above their grade limit after
