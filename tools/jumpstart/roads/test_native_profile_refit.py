@@ -286,6 +286,24 @@ class NativeProfileRefitTests(unittest.TestCase):
             self.assertEqual(actual["profile_y"][::50], original["profile_y"][::50])
             self.assertEqual(actual["nodes"], original["nodes"])
 
+    def test_large_coupled_fit_honors_a_native_bound_that_was_initially_slack(self):
+        from scipy.sparse import csr_matrix
+
+        # The crossing needs station 0 at 42 m. Holding station 2 at 40 m
+        # makes moving station 1 the only way to preserve the native rim.
+        # Most readings remain slack; one becomes binding after the move.
+        coefficients = np.ones((4101, 3))
+        coefficients[:, 2] = -1.
+        coefficients[:, 1] = 0.
+        coefficients[-2] = [1., -1., 0.]
+        lower = np.r_[np.full(4100, -10.), 2.]
+        upper = np.r_[np.linspace(2., 5., 4099), 1., 2.]
+        fit = route._exact_reading_profile(
+            np.full(3, 40.), [38., 38., 40.], [42., 42., 40.],
+            [(0, 2, np.array([0., 3.])), (2, 3, np.zeros(1))],
+            csr_matrix(coefficients), lower, upper, coupled_readings=1)
+        np.testing.assert_allclose(fit, [42., 41., 40.], atol=1e-9, rtol=0.)
+
     def test_coupled_rim_uses_the_emission_that_owns_the_measured_ground(self):
         upper = native_segment(profile=np.full(51, 42.), segment_id='upper')
         lower = native_segment([[float(x), 4.] for x in range(0, 102, 2)],

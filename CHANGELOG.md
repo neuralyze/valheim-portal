@@ -258,6 +258,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Native road profile tooling can propose a coupled refit against measured
   height differences while holding selected roads, their geometry, and the
   original native limits fixed. The terrain writer still decides acceptance.
+- Large coupled road-profile fits solve the relevant constraints first and
+  check every original bound before accepting the minimum-movement proposal.
 - If nominal road batter feedback cannot move the profile, the writer can
   retry using measured one-metre compiler edges. The retry still has to pass
   the original native constraints and ordered terrain checks.
