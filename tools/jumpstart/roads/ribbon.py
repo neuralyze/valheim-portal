@@ -9137,6 +9137,29 @@ def rim_claims(seg: dict, rows: list[dict], labels: list[str],
     return out
 
 
+def _compiled_rim_claims(seg: dict, rows: list[dict]) -> list[dict]:
+    """Trial constraints on the measured one-metre edges, not a rim verdict."""
+    nodes, prof, br = seg["nodes"], seg["profile_y"], seg["is_bridge"]
+    arcs = node_arcs(nodes, br)
+    claims = []
+    for row in rows:
+        x, z = row["taken_xz"]
+        rx, rz = row["rim_xz"]
+        if abs(x - rx) + abs(z - rz) != 1:
+            # The diagonal judge uses the better of two routes through
+            # intermediate vertices. Its endpoints alone do not encode it.
+            continue
+        foot = foot_station(nodes, prof, br, arcs, x, z,
+                            terminal_caps=seg.get("terminal_caps"))
+        if foot is None:
+            continue
+        _, height, station = foot
+        offset = row["taken_height_after_m"] - height
+        claims.append({"s": station, "h": row["rim_height_m"] - offset,
+                       "slack": row["limit_m"] * PROFILE_FEEDBACK_MARGIN})
+    return claims
+
+
 # ARRIVAL_STEP_DEPENDS_ON: A RISER AT A PAD'S EDGE IS A CLAIM ON THE END
 # STATION TOO, NOT ONLY A BERM.  `arrival_claims` turned `terminus_berm`
 # findings into profile claims and let `terminus_step` ones through as
@@ -9452,12 +9475,25 @@ def profile_feedback(seg: dict, comps: dict, st: dict, walk: dict,
     for rnd in range(max(int(rounds), 0)):
         seg["profile_y"] = list(cur["prof"])
         restore(cur["metadata"])
-        claims = (rim_claims(seg, cur["judged"]["rim"]["caused_rows"],
-                             cur["judged"]["labels"], limit_m, edge_m)
-                  + arrival_claims(seg, cur["judged"].get("arrivals") or [])
-                  + (cur["judged"].get("prior_arrival_claims") or []))
+        rows = cur["judged"]["rim"]["caused_rows"]
+        arrival = (arrival_claims(seg, cur["judged"].get("arrivals") or [])
+                   + (cur["judged"].get("prior_arrival_claims") or []))
+        claims = rim_claims(seg, rows, cur["judged"]["labels"], limit_m, edge_m) + arrival
         step = profilerefit.refit_native_profile(seg, claims)
-        row = {"round": rnd + 1, "claims": len(claims),
+        basis = "nominal_batter"
+        if (step.get("refusal_kind") == "NATIVE_PROFILE_CLAIMS_INFEASIBLE"
+                or (step["feasible"] and not step["nodes_regraded"])):
+            measured = _compiled_rim_claims(seg, rows)
+            if measured:
+                # Actual batter vertices can be off the nominal plane in
+                # either direction. Retry within the same native model; a
+                # successful fit still owes every cardinal and diagonal row.
+                measured.extend(arrival)
+                trial = profilerefit.refit_native_profile(seg, measured)
+                if trial["feasible"] and trial["nodes_regraded"]:
+                    step, claims = trial, measured
+                    basis = "compiled_cardinal_edges"
+        row = {"round": rnd + 1, "claims": len(claims), "claim_basis": basis,
                "claims_active": step["claims_active"],
                "feasible": step["feasible"], "why": step["why"],
                "refusal_kind": step.get("refusal_kind"),

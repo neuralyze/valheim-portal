@@ -17,7 +17,8 @@ import route
 
 
 def native_segment(points=None, *, profile=None, held=(), bridge=(), bounds=None,
-                   published_readings=(), segment_id='native-numeric'):
+                   published_readings=(), segment_id='native-numeric',
+                   width_m=2., grade=.25):
     """A complete constructed native problem, solved by the shipping solver."""
     points = np.asarray(points if points is not None else
                         [[float(x), 0.] for x in range(0, 102, 2)])
@@ -35,10 +36,10 @@ def native_segment(points=None, *, profile=None, held=(), bridge=(), bounds=None
     free = np.zeros(len(points), dtype=bool)
     free[list(bridge)] = True
     cand = route.self_adjacency_lattice(
-        points, free, 2., grade=R.BATTER_GRADE, batter_m=R.BATTER_MAX_M,
-        lattice_m=1., dy_cap=.25, terminal_caps=(True, True))
-    seg = dict(id=segment_id, cls='spur', width_m=2.,
-               grade_limit=.25, nodes=points.tolist(), is_bridge=free.tolist(),
+        points, free, width_m, grade=R.BATTER_GRADE, batter_m=R.BATTER_MAX_M,
+        lattice_m=1., dy_cap=grade, terminal_caps=(True, True))
+    seg = dict(id=segment_id, cls='spur', width_m=width_m,
+               grade_limit=grade, nodes=points.tolist(), is_bridge=free.tolist(),
                terminal_caps=[True, True], terminal_owners=[None, None],
                profile_y=y0.tolist())
     bridge_stations = np.flatnonzero(free)
@@ -47,7 +48,7 @@ def native_segment(points=None, *, profile=None, held=(), bridge=(), bounds=None
                      last_free=int(bridge_stations[-1]))]
                if len(bridge_stations) else [])
     joint = dict(s=arcs, t=ground, lo=lo, hi=hi, tw_lo=ground, tw_hi=ground,
-                 free=free, held=held_mask, ladder=[.25], design_rung=.25,
+                 free=free, held=held_mask, ladder=[grade], design_rung=grade,
                  cand=cand, terminal_owners=[None, None], arrival_readings=[], spans=[],
                  native_basis=dict(geometry_arcs=arcs.tolist(), water_level=30.,
                      producer='constructed exact native problem',
@@ -68,8 +69,8 @@ def native_segment(points=None, *, profile=None, held=(), bridge=(), bounds=None
     seg['native_profile_model'] = provisional
     model = contract.read_native_profile_model(seg)
     matrix, lower, upper = contract.native_profile_readings(model)
-    solved = route._exact_reading_profile(y0, lo, hi, [(0, len(arcs), .25 * arcs)],
-                                           matrix, lower, upper)
+    solved = route._exact_reading_profile(y0, lo, hi, [(0, len(arcs), grade * arcs)],
+                                          matrix, lower, upper)
     if solved is None:
         raise AssertionError('constructed native baseline must be feasible')
     seg['profile_y'] = solved.tolist()
@@ -276,6 +277,41 @@ class NativeProfileRefitTests(unittest.TestCase):
         self.assertEqual(seg['nodes'], original_nodes)
         self.assertEqual(seg['profile_y'][0], R._PF_Y)
         self.assertEqual(seg['profile_y'][-1], R._PF_Y)
+        self.assertEqual(stats['over_clamp'], 0)
+        profile_refit.require_native_profile(seg)
+
+    def test_measured_batter_can_clear_a_rim_inside_tighter_native_bounds(self):
+        # This frozen cell sees actual cut/fill heights, not the foot's design
+        # plane. The allowable 0.2 m of profile movement clears the writer's
+        # edge; the nominal cone instead asks for more than the model allows.
+        points = R._pf_nodes(40.)
+        n = len(points)
+        seg = native_segment(points, profile=np.full(n, 44.), held=(0, n - 1),
+                             bounds=(np.full(n, 43.8), np.full(n, 44.)),
+                             width_m=6., grade=.08)
+        ground = lambda x, z: 40.
+
+        def rasterise(sg):
+            stats = R._rasterise(sg['nodes'], 0., ground,
+                                 profile_y=sg['profile_y'], placed=[(0., 10.)])
+            return stats['_comps'], stats, {'verdict': 'WALKABLE'}
+
+        def judge(comps, stats):
+            result = R._rim_gate_over(stats, ground)
+            labels = [R.rim_step_owner(row, R.refused_at_of(stats))
+                      for row in result['rows']]
+            return {'rim': {**result, 'caused_rows': result['rows']},
+                    'labels': labels}
+
+        comps, stats, walk = rasterise(seg)
+        self.assertGreater(judge(comps, stats)['rim']['caused'], 0)
+        comps, stats, _, report = R.profile_feedback(
+            seg, comps, stats, walk, rasterise, judge,
+            limit_m=R.BATTER_GRADE, edge_m=4.)
+        self.assertEqual(judge(comps, stats)['rim']['caused'], 0, report)
+        np.testing.assert_array_equal(seg['nodes'], points)
+        self.assertEqual(seg['profile_y'][::n - 1], [44., 44.])
+        self.assertGreaterEqual(min(seg['profile_y']), 43.8 - 1e-9)
         self.assertEqual(stats['over_clamp'], 0)
         profile_refit.require_native_profile(seg)
 
