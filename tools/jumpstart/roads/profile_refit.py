@@ -164,3 +164,77 @@ def refit_native_profile(seg: dict, claims: list[dict]) -> dict:
             "max_move_m": float(moves.max(initial=0.0)),
             "claims_active": base["claims_active"],
             "why": "total profile satisfies complete native constraints and measured claims"}
+
+
+def refit_native_profiles(
+    segments: list[dict],
+    readings: list[tuple[tuple[str, float], tuple[str, float], float, float]],
+    *,
+    held: frozenset[str] | set[str] = frozenset(),
+) -> dict[str, dict] | None:
+    """Propose profiles with extra bounds on the difference between two feet.
+
+    Each row is (positive foot, negative foot, lower, upper), with each foot
+    identified by segment ID and arc length. Compiler-derived rows are trial
+    constraints only: rerasterize and judge against the ordered predecessor
+    before admitting any proposal.
+    """
+    from scipy.sparse import block_diag, vstack
+
+    models = {}
+    offsets, arcs = {}, {}
+    profiles, lows, highs, chains, base = [], [], [], [], []
+    size = 0
+    for seg in segments:
+        sid = seg["id"]
+        if sid in models:
+            raise ValueError(f"duplicate segment in coupled refit: {sid}")
+        model = models[sid] = require_native_profile(seg)
+        inputs = model["inputs"]
+        arc = arcs[sid] = inputs["s"]
+        offsets[sid] = size
+        profile = seg["profile_y"]
+        profiles.append(profile)
+        lows.append(profile if sid in held else inputs["lo"])
+        highs.append(profile if sid in held else inputs["hi"])
+        chains.append((size, size + len(arc), float(inputs["rung"]) * arc))
+        base.append(contract.native_profile_readings(model))
+        size += len(arc)
+    if not models or held - models.keys():
+        raise ValueError("coupled refit requires a model for every held road")
+
+    columns, weights, lower, upper = [], [], [], []
+    for pos, neg, lo, hi in readings:
+        if not math.isfinite(lo) or not math.isfinite(hi) or lo > hi:
+            raise ValueError("invalid bounds for coupled profile reading")
+        cs, ws = [], []
+        for sign, (sid, s) in ((1., pos), (-1., neg)):
+            if sid not in arcs or not arcs[sid][0] <= s <= arcs[sid][-1]:
+                raise ValueError(f"coupled profile foot outside segment {sid}: {s}")
+            a, b, t = route._feet(arcs[sid], np.asarray([s]))
+            cs.extend((offsets[sid] + a[0], offsets[sid] + b[0]))
+            ws.extend((sign * (1. - t[0]), sign * t[0]))
+        columns.append(cs)
+        weights.append(ws)
+        lower.append(lo)
+        upper.append(hi)
+
+    matrix = block_diag([part[0] for part in base], format="csr")
+    if columns:
+        matrix = vstack((matrix, route._reading_matrix(
+            np.asarray(columns), np.asarray(weights), size)), format="csr")
+    fit = route._exact_reading_profile(
+        np.concatenate(profiles), np.concatenate(lows), np.concatenate(highs),
+        chains, matrix, np.concatenate([*(part[1] for part in base), lower]),
+        np.concatenate([*(part[2] for part in base), upper]))
+    if fit is None:
+        return None
+    proposals = {}
+    for seg, (a, b, _) in zip(segments, chains, strict=True):
+        sid = seg["id"]
+        candidate = {**seg, "profile_y": fit[a:b].tolist()}
+        contract.bind_native_profile_model(candidate, models[sid])
+        require_native_profile(candidate)
+        proposals[sid] = {"feasible": True, "profile": candidate["profile_y"],
+                          "native_profile_model": candidate["native_profile_model"]}
+    return proposals

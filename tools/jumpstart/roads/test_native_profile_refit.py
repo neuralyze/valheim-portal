@@ -17,7 +17,7 @@ import route
 
 
 def native_segment(points=None, *, profile=None, held=(), bridge=(), bounds=None,
-                   published_readings=()):
+                   published_readings=(), segment_id='native-numeric'):
     """A complete constructed native problem, solved by the shipping solver."""
     points = np.asarray(points if points is not None else
                         [[float(x), 0.] for x in range(0, 102, 2)])
@@ -37,7 +37,7 @@ def native_segment(points=None, *, profile=None, held=(), bridge=(), bounds=None
     cand = route.self_adjacency_lattice(
         points, free, 2., grade=R.BATTER_GRADE, batter_m=R.BATTER_MAX_M,
         lattice_m=1., dy_cap=.25, terminal_caps=(True, True))
-    seg = dict(id='native-numeric', cls='spur', width_m=2.,
+    seg = dict(id=segment_id, cls='spur', width_m=2.,
                grade_limit=.25, nodes=points.tolist(), is_bridge=free.tolist(),
                terminal_caps=[True, True], terminal_owners=[None, None],
                profile_y=y0.tolist())
@@ -229,6 +229,38 @@ class NativeProfileRefitTests(unittest.TestCase):
                                   / np.diff(model['inputs']['s']))), .25 + 1e-9)
         self.assertFalse(route.self_adjacency_violations(
                              candidate['profile_y'], model['self_lattice']))
+
+    def test_coupled_fit_can_clear_a_gap_that_neither_road_can_close_alone(self):
+        def road(name, datum):
+            return native_segment(profile=np.full(51, datum), held=(0, 50),
+                                  bounds=(np.full(51, datum - .8),
+                                          np.full(51, datum + .8)),
+                                  segment_id=name)
+
+        a, b = road("lower", 40.), road("upper", 42.)
+        before = copy.deepcopy((a, b))
+        readings = [(("upper", 49.5), ("lower", 50.5), -.5, .5)]
+        self.assertFalse(profile_refit.refit_native_profile(
+            b, [claim(49.5, 40., .5)])["feasible"])
+        self.assertFalse(profile_refit.refit_native_profile(
+            a, [claim(50.5, 42., .5)])["feasible"])
+        self.assertIsNone(profile_refit.refit_native_profiles(
+            [a, b], readings, held={"lower"}))
+        self.assertIsNone(profile_refit.refit_native_profiles(
+            [a, b], readings, held={"upper"}))
+        profiles = profile_refit.refit_native_profiles([a, b], readings)
+        self.assertEqual((a, b), before)
+        self.assertIsNotNone(profiles)
+        for seg in (a, b):
+            profile_refit.accept_native_profile(seg, profiles[seg["id"]])
+        model_a = profile_refit.require_native_profile(a)
+        model_b = profile_refit.require_native_profile(b)
+        delta = (np.interp(49.5, model_b["inputs"]["s"], b["profile_y"])
+                 - np.interp(50.5, model_a["inputs"]["s"], a["profile_y"]))
+        self.assertLessEqual(abs(delta), .5 + 1e-9)
+        for actual, original in zip((a, b), before, strict=True):
+            self.assertEqual(actual["profile_y"][::50], original["profile_y"][::50])
+            self.assertEqual(actual["nodes"], original["nodes"])
 
     def test_actual_compiler_feedback_repairs_frozen_rim_inside_native_model(self):
         seg, rasterise, judge = R._pf_fixture(100.)
