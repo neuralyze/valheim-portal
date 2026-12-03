@@ -913,6 +913,7 @@ class PhysicalFields:
     def _judge_written(self,comps,patches,segments,road_clips=()):
         import ribbon
         before, after, taken = {}, {}, {}
+        minor = {}
         tolerance = ribbon.appliedmod.AUTHOR_TOLERANCE_M
         for x, z, delta in ribbon.encoded_height_vertices(comps):
             point = x, z
@@ -921,9 +922,10 @@ class PhysicalFields:
             before[point], after[point] = ground, height
             if abs(height - ground) > tolerance:
                 taken[point] = height
+            elif height != ground:
+                minor[point] = height
 
-        # A nudge can move the rim without making that vertex an authored
-        # interior sample. Judge both sides at the height the compiler emits.
+        # Small writes do not take ownership but can still create a rim step.
         def finished(x, z):
             try:
                 return after[x, z]
@@ -931,7 +933,7 @@ class PhysicalFields:
                 return self.vertex(x, z)
 
         rim = route._junction().rim_transfer(taken, self.vertex, None,
-                                              height_after=finished)
+                                             height_after=finished, minor_after=minor)
         water = ribbon.water_sign(before,after)
         walks = [ribbon.walkability(seg,comps,patches,ribbon.PadKeepOut([],[]),
                     road_clips=list(road_clips))["verdict"] for seg in segments]

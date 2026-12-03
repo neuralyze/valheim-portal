@@ -99,6 +99,28 @@ class BankLevelRunTests(unittest.TestCase):
         comp.set_height(*neighbor, 0.009)
         self.assertTrue(physical._judge_written({(0, 0): comp}, patches, ())["ok"])
 
+    def test_subcentimetre_bank_write_cannot_create_an_unsafe_step(self):
+        from ribbon import tcdata as tc
+
+        heights = np.full((65, 65), 40.0)
+        heights[32, 33] = 39.22
+        field = F.Field("minor-bank-rim", 0., 0., 32.5, 1., 65,
+                        heights, np.zeros(heights.shape, dtype=np.uint8))
+        physical = P.PhysicalFields({field.id: field}, {}, keepout_discs=[])
+        comp = tc.Compiler(0, 0)
+        patches = physical.patches([(0, 0)])
+        bank = tc.vertex_mask_index(*comp.centre, 0., 0.)
+
+        comp.set_height(*bank, .001)
+        self.assertTrue(physical._judge_written({(0, 0): comp}, patches, ())["ok"])
+
+        comp.set_height(*bank, .004)
+        refusal = physical._judge_written({(0, 0): comp}, patches, ())
+        self.assertFalse(refusal["ok"], refusal)
+        self.assertGreater(refusal["rim_caused"], 0)
+        self.assertAlmostEqual(refusal["rim_worst_m"], .784)
+        self.assertEqual(refusal["water_sign"], "CLEAR")
+
     def test_seating_surface_matches_serialized_road_union_at_zone_edge(self):
         from ribbon import tcdata as tc
 
