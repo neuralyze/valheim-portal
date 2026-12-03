@@ -9445,6 +9445,27 @@ def prior_arrival_judgement(seg: dict | None, prior: list[dict],
     return {"failures": failures, "claims": claims, "checked": checked}
 
 
+def judge_ordered_rim(seg: dict, comps: dict, st: dict, patches: dict,
+                      live, pad_keepouts: "PadKeepOut", plans_by_write: dict,
+                      prior_roads: list[dict], actor: str) -> dict:
+    """Judge one candidate against its actual predecessor and affected walks."""
+    judged = judge_rim(seg, comps, st, patches, live, pad_keepouts,
+                       plans_by_write)
+    after = judged["height_after"]
+
+    def before(x, z):
+        gen = appliedmod.generated_at(patches, float(x), float(z))
+        return None if gen is None else gen + live.delta_at(float(x), float(z))
+
+    prior = prior_arrival_judgement(
+        seg, prior_roads, pad_keepouts, comps, before, after, actor)
+    judged.update(arrivals=pad_keepouts.arrivals(seg, after),
+                  prior_arrivals=prior["failures"],
+                  prior_arrival_claims=prior["claims"],
+                  prior_arrivals_checked=prior["checked"])
+    return judged
+
+
 def profile_feedback(seg: dict, comps: dict, st: dict, walk: dict,
                      rasterise, judge, *, limit_m: float, edge_m: float,
                      rounds: int = PROFILE_FEEDBACK_ROUNDS
@@ -12954,19 +12975,8 @@ def main() -> int:
     # ground those rows stand at and keep it only if the same gate charges
     # fewer.  A write that is clean here never enters the loop.
     def _judge_rim(cmps, stt):
-        j = judge_rim(seg, cmps, stt, patches, live, pad_keepouts,
-                      plans_by_write)
-        j["arrivals"] = pad_keepouts.arrivals(seg, j["height_after"])
-        def height_before(x, z):
-            g = appliedmod.generated_at(patches, float(x), float(z))
-            return None if g is None else g + live.delta_at(float(x), float(z))
-        prior_j = prior_arrival_judgement(
-            seg, prior_arrival_roads, pad_keepouts, cmps,
-            height_before, j["height_after"], args.actor)
-        j["prior_arrivals"] = prior_j["failures"]
-        j["prior_arrival_claims"] = prior_j["claims"]
-        j["prior_arrivals_checked"] = prior_j["checked"]
-        return j
+        return judge_ordered_rim(seg, cmps, stt, patches, live, pad_keepouts,
+                                 plans_by_write, prior_arrival_roads, args.actor)
     _walk0 = walkability(seg, comps, patches, pad_keepouts, prot["pieces"],
                          prot["discs"], road_clips=st["road_clip_at"])
     comps, st, _walk, feedback = profile_feedback(
