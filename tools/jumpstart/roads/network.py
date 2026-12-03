@@ -693,6 +693,10 @@ def pad_claims() -> list[dict]:
     written pads -- a fresh world has none -- and the planned half then
     carries every pad the build is about to lay.
     """
+    if _PLAN_PAD_KEEPOUTS is not None:
+        # The scoped writer preview owns both the rectangles and the datum.
+        # A checked-in ledger for the same world can describe an earlier build.
+        return _PLAN_PAD_KEEPOUTS().routing_claims
     global _PAD_CLAIMS
     if _PAD_CLAIMS is not None:
         return _PAD_CLAIMS
@@ -1235,6 +1239,9 @@ _ARRIVAL_STARTS: dict[str, dict] = {}
 def pad_datums() -> dict[str, float]:
     """site id -> the datum a road arriving on that pad is held to: the
     joint solve's own participants (`pad_participants`)."""
+    if _PLAN_PAD_KEEPOUTS is not None:
+        return {str(q["site_id"]): float(q["datum_y"])
+                for q in pad_claims() if q.get("datum_y") is not None}
     global _PAD_DATUMS
     if _PAD_DATUMS is None:
         _PAD_DATUMS = {str(p["id"]): float(p["datum_y"])
@@ -6413,19 +6420,13 @@ def pad_participants() -> tuple[list[dict], list[str]]:
     ON): written pads carry the datum the ledger wrote, planned ones the datum
     their producer solved.  A pad with no datum cannot be held, and is NAMED
     rather than silently dropped."""
-    # `pad_claims` FIRST: it is what puts ledger/ on the path and imports
-    # the writer `junction.pads_from_ledger` borrows, and a plan that routed
-    # no corridor has not called it yet.
-    claims = pad_claims()
-    written: dict[str, float] = {}
-    run = JUMPSTART / "ledger" / "runs" / str(WORLD) / "ledger.jsonl"
-    if run.exists():
-        for p in routemod._junction().pads_from_ledger(run):
-            written[str(p["id"])] = float(p["datum_y"])
+    scoped = _PLAN_PAD_KEEPOUTS is not None
+    written_source = ("scoped predecessor" if scoped else str(
+        JUMPSTART / "ledger" / "runs" / str(WORLD) / "ledger.jsonl"))
     out, missing = [], []
-    for q in claims:
+    for q in pad_claims():
         sid = str(q["site_id"])
-        y = q.get("datum_y") if q.get("planned") else written.get(sid)
+        y = q.get("datum_y")
         if y is None:
             missing.append(sid)
             continue
@@ -6434,7 +6435,7 @@ def pad_participants() -> tuple[list[dict], list[str]]:
                     "x": float(q["x"]), "z": float(q["z"]),
                     "hw": float(q["hw"]), "hd": float(q["hd"]),
                     "datum_y": float(y),
-                    "source": "planned" if q.get("planned") else str(run)})
+                    "source": "planned" if q.get("planned") else written_source})
     return out, missing
 
 

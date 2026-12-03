@@ -94,7 +94,13 @@ class PadArrivalProfileTests(unittest.TestCase):
         binding = caught.exception.refusal['binding']
         self.assertIn('terrace', binding['segments'])
 
-    def test_search_retries_same_pad_with_full_native_profile(self):
+    def test_search_retries_current_pad_even_if_old_snapshot_has_the_same_id(self):
+        # A same-id foundation in another build must not replace the current
+        # destination's rectangle or datum when the route tries another entry.
+        historic = dict(self.pad, planned=False, seq=387, x=-94.5,
+                        z=85.5, datum_y=40.45)
+        self.enterContext(patch.object(N, '_PAD_CLAIMS', [historic]))
+        self.enterContext(patch.object(N, '_PAD_DATUMS', {'terrace': 40.45}))
         old_mask = self.corr.forbid.copy()
         old_anchors = dict(self.anchors)
         joint = {}
@@ -121,9 +127,9 @@ class PadArrivalProfileTests(unittest.TestCase):
         # Ask the native pad-pair gate again on the emitted, rounded profile.
         gate = N.routemod._junction()
         ribs = gate.ribbons_from_segments({'segments': [result]}, 'test')
-        pad = dict(kind='pad', id='terrace', label='terrace', role='site_pad',
-                   x=14.5, z=.5, hw=10., hd=10., datum_y=50.)
-        rows = gate.find_conflicts(ribs, [pad], ('pad_datums',))['pairs']
+        pads, missing = N.pad_participants()
+        self.assertFalse(missing)
+        rows = gate.find_conflicts(ribs, pads, ('pad_datums',))['pairs']
         self.assertTrue(rows)
         self.assertTrue(all(row['spread_m'] <= row['slide_allow_m'] + 1e-6
                             for row in rows))
