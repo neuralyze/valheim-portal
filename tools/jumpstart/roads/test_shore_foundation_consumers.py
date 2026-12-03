@@ -64,6 +64,26 @@ class ShoreFoundationConsumerTests(unittest.TestCase):
         with self.assertRaisesRegex(NT.PassageRefusal, "blocked swept hull by ferry-terminal"):
             SB.plan([source, far], fields, surface)
 
+    def test_measured_voyage_to_wrong_harbour_does_not_admit_named_ferry(self):
+        source, _, fields, surface = site_on_coast("jetty")
+        source.update(id="ferry-terminal-east", node="ferry-east")
+        far = dict(source, id="ferry-terminal-eastisle", node="ferry-terminal-eastisle",
+                   root=[36., 0.], boat=dict(source["boat"], x=source["boat"]["x"]+36.))
+        wrong = dict(far, id="harbour-vestvik", node="harbour-vestvik")
+        sites = [source, far, wrong]
+        plans = {site["id"]: SB.plan_site(site, surface) for site in sites}
+        for destination in (far, wrong):
+            pair = dict(id="ferry-east-isle", a=source["id"], b=destination["id"],
+                        sea_route=[[site["boat"]["x"], site["boat"]["z"]]
+                                   for site in (source, destination)])
+            proof = NT.measure_passage(pair, plans, fields, surface=surface)
+            source["pair_requirement"] = dict(pair, status="measured", measurement=proof)
+            if destination is far:
+                S.require_pairs(sites)
+            else:
+                with self.assertRaisesRegex(SystemExit, "paired dock\\+boat transport"):
+                    S.require_pairs(sites)
+
     def test_shallow_choice_preserves_original_timber_commands(self):
         spec = geometry()
         bed = S.A.Bed.applied(lambda x, z: 28., "ordinary shallow applied bed")

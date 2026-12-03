@@ -1064,9 +1064,13 @@ def road_nodes(sites):
 
 def require_pairs(sites):
     by_id = {s.get("id"): s for s in sites}
-    pair = (by_id.get("ferry-terminal-east") or {}).get("pair_requirement") or {}
-    if (pair.get("status") != "measured" or pair.get("a") not in by_id
-            or pair.get("b") not in by_id or pair.get("a") == pair.get("b")
+    requirement = FERRY_REQUIREMENT
+    source = by_id.get(requirement["a"], {})
+    destination = by_id.get(requirement["b"], {})
+    pair = source.get("pair_requirement") or {}
+    if (source.get("node") != "ferry-east" or destination.get("node") != requirement["b"]
+            or any(pair.get(key) != requirement[key] for key in ("id", "a", "b"))
+            or pair.get("status") != "measured"
             or not pair.get("sea_route") or not pair.get("measurement")):
         raise SystemExit(f"REFUSING waterfront construction: required paired dock+boat transport remains unmet: {pair or FERRY_REQUIREMENT}; no portal-only substitution or one-ended ferry is authorized")
 
