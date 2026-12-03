@@ -302,6 +302,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Crossing footprint sampling reuses validation across tiles backed by the
   same immutable terrain fields, without changing sampled heights or which
   missing or conflicting observation is reported first.
+- Crossing approaches retain ten exact wet-mask search trees per bank
+  instead of eight, avoiding repeated expansion when contact retries cycle
+  through the same masks. Routes and refusal rules are unchanged.
 - Within one shore contact, road retries reuse a measured writer result only
   when the footprint, integer terrain and protection inputs still match.
 - Settlement pad writes refuse new unsafe exterior steps or unread rim
