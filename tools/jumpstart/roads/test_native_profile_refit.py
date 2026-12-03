@@ -263,6 +263,26 @@ class NativeProfileRefitTests(unittest.TestCase):
             self.assertEqual(actual["profile_y"][::50], original["profile_y"][::50])
             self.assertEqual(actual["nodes"], original["nodes"])
 
+    def test_coupled_rim_uses_the_emission_that_owns_the_measured_ground(self):
+        upper = native_segment(profile=np.full(51, 42.), segment_id='upper')
+        lower = native_segment([[float(x), 4.] for x in range(0, 102, 2)],
+                               profile=np.full(51, 40.), segment_id='lower')
+        earlier = R.emitted_road_model(lower, R.BATTER_MAX_M)
+        # The measurements include a half-metre offset between each emitted
+        # batter and its profile. A same-name but different write is not
+        # evidence for moving the earlier road.
+        row = dict(taken_xz=[50, 1], rim_xz=[50, 2], taken_height_after_m=42.5,
+                   rim_height_m=39.5, limit_m=.5, rim_authored_by='road_lower#3')
+        self.assertEqual(R.coupled_rim_readings(upper, [row], {'road_lower#4': earlier}), [])
+        readings = R.coupled_rim_readings(upper, [row], {'road_lower#3': earlier})
+        proposal = profile_refit.refit_native_profiles([upper, lower], readings)
+        self.assertIsNotNone(proposal)
+        # Ask the fitted feet for the step they would leave with the measured
+        # offsets, not the nominal separation of the two profile planes.
+        taken = proposal['upper']['profile'][25] + .5
+        rim = proposal['lower']['profile'][25] - .5
+        self.assertLessEqual(abs(taken - rim), .5)
+
     def test_actual_compiler_feedback_repairs_frozen_rim_inside_native_model(self):
         seg, rasterise, judge = R._pf_fixture(100.)
         original_nodes = copy.deepcopy(seg['nodes'])

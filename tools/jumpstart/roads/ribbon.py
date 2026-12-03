@@ -9183,6 +9183,45 @@ def _compiled_rim_claims(seg: dict, rows: list[dict]) -> list[dict]:
     return claims
 
 
+def coupled_rim_readings(seg: dict, rows: list[dict], earlier: dict) -> list[
+        tuple[tuple[str, float], tuple[str, float], float, float]]:
+    """Propose coupled inequalities from exact earlier road emissions.
+
+    ``earlier`` is the relevant subset of ``road_models_from_records``. A
+    projected endpoint pair is only a trial hint, particularly for diagonals:
+    only re-stamping both roads in order can clear their actual rim.
+    """
+    def geometry(road):
+        nodes, bridges = road["nodes"], road["is_bridge"]
+        return (nodes, road["profile_y"], bridges, node_arcs(nodes, bridges))
+
+    current = geometry(seg)
+    predecessors = {}
+    readings = []
+    for row in rows:
+        ident = row.get("rim_authored_by")
+        if ident not in earlier:
+            continue
+        owner = earlier[ident]
+        owner_id = owner["segment_id"]
+        if owner_id == seg["id"]:
+            continue
+        if ident not in predecessors:
+            predecessors[ident] = geometry(owner)
+        mine = foot_station(*current, *row["taken_xz"],
+                            terminal_caps=seg.get("terminal_caps"))
+        theirs = foot_station(*predecessors[ident], *row["rim_xz"],
+                              terminal_caps=owner["terminal_caps"])
+        if mine is None or theirs is None:
+            continue
+        shift = ((row["taken_height_after_m"] - mine[1])
+                 - (row["rim_height_m"] - theirs[1]))
+        slack = row["limit_m"] * PROFILE_FEEDBACK_MARGIN
+        readings.append(((seg["id"], mine[2]), (owner_id, theirs[2]),
+                         -slack - shift, slack - shift))
+    return readings
+
+
 # ARRIVAL_STEP_DEPENDS_ON: A RISER AT A PAD'S EDGE IS A CLAIM ON THE END
 # STATION TOO, NOT ONLY A BERM.  `arrival_claims` turned `terminus_berm`
 # findings into profile claims and let `terminus_step` ones through as
