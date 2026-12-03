@@ -327,6 +327,42 @@ class RoadRequirementTests(unittest.TestCase):
         self.assertEqual(wanted['cells'], [])
         self.assertIn('46.52 m', wanted['terminal_refusals']['detached'])
 
+    def test_crossing_without_common_deck_cannot_request_survey_cells(self):
+        from roads import network as net
+
+        census = net._cb_census({(3, 3)})
+        corr, free = net._cb_corridor(net._cb_field(), census)
+        for low, high, verdict in ((51.8962, 43.0924, 'REFUSED'),
+                                   (34., 34., 'SERVABLE')):
+            with self.subTest(deck_interval=(low, high)):
+                segment = road('trunk-crossing', 'west-bank', 'west',
+                               crossings=[{'span_m': 8.}],
+                               bank_level=[dict(crossing_id='detected-bridge',
+                                                single_H_both_banks=low <= high,
+                                                level_at_y=low if low <= high else None,
+                                                legal_interval=[low, high])],
+                               census={'stations_uncensused': 2})
+                self.assertTrue(net.band_deficit(segment['nodes'], census))
+                with patch.multiple(net,
+                        terminal_landing_rejection=lambda *args: None,
+                        bridge_approach_rejection=lambda *args: None,
+                        write_gate=lambda *args: {'firm_violations': []},
+                        native_profile_prerequisite=lambda *args: None):
+                    probe = net.band_free_probe(
+                        corr, free, lambda **_: (segment, {}),
+                        free_arrival_forbid=free,
+                        water=lambda rec, joint, _build: (rec, joint),
+                        refusal=lambda rec: net.plan_refusal(
+                            rec, [], 'fixture', fld=corr.fld, coverage=False))
+                self.assertEqual(probe['verdict'], verdict)
+                if verdict == 'REFUSED':
+                    self.assertEqual(probe['by'], 'detected_deck')
+                from_probe = net.census_wanted(
+                    [], [{'id': segment['id'], 'census_probe': probe}], census)
+                from_plan = net.census_wanted([segment], [], census)
+                self.assertEqual(bool(from_probe['cells']), verdict == 'SERVABLE')
+                self.assertEqual(from_probe['cells'], from_plan['cells'])
+
     def test_native_requirement_gate_delegates_to_all_plan_discriminators(self):
         from roads import network
         physical = [dict(seg, crossings=[], writer_water={'verdict': 'CLEAR'})

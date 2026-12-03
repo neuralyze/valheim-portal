@@ -4421,6 +4421,21 @@ def native_profile_prerequisite(seg: dict) -> dict | None:
     return None
 
 
+def _detected_deck_rejection(seg: dict) -> dict | None:
+    """An explicitly incompatible pair of banks cannot carry a level deck."""
+    for bank in seg.get("bank_level", ()):
+        if bank["single_H_both_banks"] is False:
+            low, high = bank["legal_interval"]
+            return {
+                "why": f"{bank['crossing_id']} has no common deck height: "
+                       f"the banks require at least {low:.4f} m and allow "
+                       f"at most {high:.4f} m",
+                "crossing_id": bank["crossing_id"],
+                "legal_deck_y_interval": bank["legal_interval"],
+            }
+    return None
+
+
 def plan_refusal(seg: dict, gen_pois: list, seed: str, *, fld,
                  coverage: bool = True) -> str | None:
     """Which of `main`'s per-leg plan-time refusals this leg would earn, by
@@ -4438,6 +4453,8 @@ def plan_refusal(seg: dict, gen_pois: list, seed: str, *, fld,
     if max((c["span_m"] for c in seg["crossings"]), default=0.0) \
             > MAX_BRIDGE_SPAN_M:
         return "span"
+    if _detected_deck_rejection(seg) is not None:
+        return "detected_deck"
     if terminal_landing_rejection(seg, fld) is not None:
         return "terminal_landing"
     if bridge_approach_rejection(seg) is not None:
@@ -5731,6 +5748,8 @@ def band_free_probe(corr: routemod.Corridor, free_forbid, build, *,
     if why is None and water_rejection(rec) is not None and not (
             _PROBE_PAD_MODE == "joint" and _pad_pending_joint(rec)):
         why = "writer_water"
+    if why == "detected_deck" and (deck := _detected_deck_rejection(rec)):
+        return {"verdict": "REFUSED", "by": why, **deck, **out}
     if why is not None:
         return {"verdict": "REFUSED", "by": why, **out}
     if detached := road_requirements.unpadded_resnap_refusal(rec):
@@ -5799,12 +5818,16 @@ def census_wanted(segments: list[dict], refused: list[dict],
                   census: censusmod.Census) -> dict:
     """Unread cells for physically eligible final lines and band-free probes.
 
-    Survey cannot fix a fallback grade or reconnect a detached terminal.
+    Survey cannot fix a fallback grade, a detached terminal or incompatible banks.
     """
     legs = []
     grade_refusals = {}
     terminal_refusals = {}
+    deck_refusals = {}
     for sg in segments:
+        if deck := _detected_deck_rejection(sg):
+            deck_refusals[sg["id"]] = deck
+            continue
         grade = road_requirements.measure_ground_grade(sg)
         reason = road_requirements.ground_grade_refusal(grade, sg["cls"])
         if reason is not None:
@@ -5852,9 +5875,10 @@ def census_wanted(segments: list[dict], refused: list[dict],
         "legs": legs,
         "grade_refusals": grade_refusals,
         "terminal_refusals": terminal_refusals,
+        "deck_refusals": deck_refusals,
         "servable_unrouted": unserved,
         "method": "cells_for_band at the census's own band half about each "
-                  "grade- and terminal-eligible planned line and each "
+                  "deck-, grade- and terminal-eligible planned line and each "
                   "SERVABLE band-free probe line, less every cell the census read",
         "remedy": ("" if not cells else
                    "precensus.py survey --plan <the provisional plan> "
@@ -11143,6 +11167,15 @@ def main(*, plan_state: dict | None = None) -> int:
             rejected.append({"id": seg["id"], **seg["rejected"]})
             keep_for_census(seg["id"], patch, seg["nodes"], "span")
             print(f"{seg['id']:22s} p{seg['pri']} REJECTED: {seg['rejected']['why']}")
+            return
+        if rej := _detected_deck_rejection(seg):
+            rej["census_probe"] = probe(edge, key, patch)
+            if adopt(rej["census_probe"], seg["id"], rej["why"]):
+                return
+            seg["rejected"] = rej
+            rejected.append({"id": seg["id"], **rej})
+            print(f"{seg['id']:22s} p{seg['pri']} REJECTED: {rej['why']}"
+                  + probe_note(rej["census_probe"]))
             return
         # A TERMINAL CROSSING NO LANDING CAN MEET IS A REJECTED SEGMENT, with
         # its number -- see `terminal_landing_rejection`.

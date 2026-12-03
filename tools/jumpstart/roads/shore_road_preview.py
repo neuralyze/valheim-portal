@@ -408,8 +408,7 @@ class NativeShorePreview:
             if why is not None:
                 return why
             if (record["residual_infeasible"] or record["poi_hard_violations"]
-                    or any(not bank["within_clamp"] for bank in record["abutments"])
-                    or any(not bank["single_H_both_banks"] for bank in record["bank_level"])):
+                    or any(not bank["within_clamp"] for bank in record["abutments"])):
                 return "physical_profile"
             points = np.asarray(record["nodes"], dtype=float)
             # Output xz is rounded to centimetres, not a new attachment.
