@@ -1,8 +1,10 @@
 """Additive routing guidance changes prices, never physical traversability."""
 from pathlib import Path
+import json
 import copy
 import math
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -408,6 +410,29 @@ class RouteGuidanceTests(unittest.TestCase):
         list(physical._route_paths(owned, bank, stats))
         self.assertGreater(stats.get("route_queries", 0), 0)
         self.assertEqual(stats.get("route_catalog_reuses", 0), 0)
+
+    def test_crossing_routes_reuse_the_owned_graph_with_generator_keepouts(self):
+        import geography
+        import worldseed
+
+        physical, fixture, bank = _native()
+        with TemporaryDirectory() as tmp:
+            loc = Path(tmp) / "locations.json"
+            loc.write_text(json.dumps({"seed": worldseed.seed(), "locations": [
+                {"name": "GeneratorSite", "x": 8., "z": 12., "exteriorRadius": 1.},
+            ]}))
+            graph = geography.RoadGraph(fixture.corr.fld, loc=loc)
+        self.assertIsNotNone(graph._fixed_shore_masks)
+        self.assertLess(np.count_nonzero(graph.ok), np.count_nonzero(fixture.ok))
+        original = list(physical._route_paths_uncached(graph, bank, {}))
+        self.assertTrue(original)
+        owned = routing_snapshot(graph)
+        with patch("crossing_search.empty_bank_key", side_effect=AssertionError(
+                "a native location-derived crossing graph must not hash every handoff")):
+            routed = list(physical._route_paths(owned, bank, {}))
+        self.assertTrue(_same_routes(routed, original))
+        np.testing.assert_array_equal(owned.ok, graph.ok)
+        self.assertIs(graph._fixed_shore_masks[0], graph.ok)
 
     def test_guidance_assignment_rejects_costs_beyond_finite_path_range(self):
         for height in (40.0, 20.0):
