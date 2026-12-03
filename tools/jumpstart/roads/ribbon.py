@@ -424,9 +424,22 @@ def _projection_eligible(nodes, br, k: int, x, z, tt, *,
     return ok
 
 
+def _projection_blocks(nodes):
+    """Bound fixed runs in station order, including rounded projected ends."""
+    projected = nodes[:-1] + (nodes[1:] - nodes[:-1])
+    blocks = []
+    for first in range(0, len(projected), 16):
+        last = min(first + 16, len(projected))
+        lo = np.minimum(nodes[first:last + 1].min(axis=0), projected[first:last].min(axis=0))
+        hi = np.maximum(nodes[first:last + 1].max(axis=0), projected[first:last].max(axis=0))
+        blocks.append((range(first, last), *map(float, lo), *map(float, hi)))
+    return blocks
+
+
 def lateral_and_y(nodes: np.ndarray, prof: np.ndarray, br: np.ndarray,
                   x: float, z: float, *,
-                  terminal_caps: tuple[bool, bool] = (True, True)
+                  terminal_caps: tuple[bool, bool] = (True, True),
+                  _blocks=None,
                   ) -> tuple[float, float] | None:
     """Perpendicular distance from the centreline and the profile height there.
 
@@ -457,7 +470,15 @@ def lateral_and_y(nodes: np.ndarray, prof: np.ndarray, br: np.ndarray,
     """
     best = None
     has_ground_run = False
-    for k in range(len(nodes) - 1):
+    def nearby_runs():
+        for runs, lo_x, lo_z, hi_x, hi_z in _blocks:
+            # Either axis alone bounds the distance to every clamped foot.
+            # Keep ties and station order; wedge eligibility still runs below.
+            if best is not None and max(lo_x - x, x - hi_x, lo_z - z, z - hi_z) > best[0]:
+                continue
+            yield from runs
+
+    for k in range(len(nodes) - 1) if _blocks is None else nearby_runs():
         if br[k] or br[k + 1]:
             continue
         ax, az = nodes[k]
@@ -3625,16 +3646,18 @@ def foreign_road_band(road_claim_at, models_by_emission: dict, generated_at):
                     f"emission {who}: {error}. Re-emit that owner with a "
                     f"lossless road model; filtered profile.nodes and the "
                     f"current design are not authority for its ground.")
-            arr = (np.array(model["nodes"], dtype=np.float64),
-                   np.array(model["profile_y"], dtype=np.float64),
-                   np.array(model["is_bridge"], dtype=bool))
+            nodes = np.array(model["nodes"], dtype=np.float64)
+            arr = (nodes, np.array(model["profile_y"], dtype=np.float64),
+                   np.array(model["is_bridge"], dtype=bool),
+                   _projection_blocks(nodes) if len(nodes) > 17 else None)
             arrays[who] = arr
         gen = generated_at(sx, sz)
         if gen is None:
             return {"who": who, "paved": True, "surface": None,
                     "lo": None, "hi": None}
-        ly = lateral_and_y(*arr, float(sx), float(sz),
-                           terminal_caps=model.get("terminal_caps"))
+        nodes, prof, bridges, blocks = arr
+        ly = lateral_and_y(nodes, prof, bridges, float(sx), float(sz),
+                           terminal_caps=model.get("terminal_caps"), _blocks=blocks)
         edge_t = model["width_m"] / 2.0 + model["shoulder_m"]
         if ly is None or ly[0] <= edge_t + EDGE_EPS_M:
             return {"who": who, "paved": True, "surface": gen + d,
