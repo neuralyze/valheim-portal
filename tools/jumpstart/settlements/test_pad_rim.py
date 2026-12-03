@@ -1,6 +1,7 @@
 """Exercise the real pad stamp and its pre-write exterior-step decision."""
 import contextlib
 import io
+import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -139,7 +140,10 @@ class SettlementPadRimTests(unittest.TestCase):
                 SB._foundation_compilers([({"id": "foundation"}, place, [(0, 0)])],
                                          patches, ground, {}, lambda _x, _z: False)
 
-    def test_apply_does_not_clear_ground_for_a_refused_foundation(self):
+    def test_plan_and_apply_refuse_exact_predecessor_rim_before_work(self):
+        import schema
+        import writer
+        import site_finder
         import live
         import ribbon
 
@@ -156,7 +160,8 @@ class SettlementPadRimTests(unittest.TestCase):
                                     "blob_sha256": key}]}},
         ], {key: blob})
         placed = SB.FL._fx_place("town-hall", 0., 0., 6., 6., 42.)
-        unit = dict(id="town-hall", x=0., z=0., target_y=42.)
+        unit = dict(id="town-hall", x=0., z=0., target_y=42.,
+                    pad_w=6., pad_d=6., body="hall", yaw=0.)
         plan_claim = dict(site_id=unit["id"], name=unit["id"], x=0., z=0.,
                           hw=3., hd=3., datum_y=42.)
         fixture = Mock(led=ledger, actor="Fixture")
@@ -167,36 +172,65 @@ class SettlementPadRimTests(unittest.TestCase):
                 f"z_{x}_{z}", *tc.zone_centre(x, z), 32.5, 1., tc.PITCH,
                 [40.] * tc.SAMPLES, [1] * tc.SAMPLES) for x, z in zones}
 
+        measured = {}
+
+        def ensure(zones):
+            measured.update(measure(zones))
+            return []
+
+        surface = SimpleNamespace(ensure=ensure, patch=lambda z: measured[f"z_{z[0]}_{z[1]}"])
+
         def clear_ground(builder, *_):
             builder.emit("objects_clear")
             return {"seqs": {}}, None
 
-        with TemporaryDirectory() as tmp, ExitStack() as stack:
-            plan = Path(tmp) / "plan.json"
-            plan.write_text('{"towns":{"town":{}}}')
-            argv = ["build.py", "apply", "--site", "town", "--plan-json",
-                    str(plan), "--no-portals"]
-            output = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-            for owner, name, changes in (
-                (sys, "argv", {"new": argv}),
-                (SB, "PLACEMENTS", {"new": Path(tmp)}),
-                (live, "LiveBuilder", {"new": lambda **_: contextlib.nullcontext(fixture)}),
-                (SB.worldseed, "apply", {"return_value": (SB.SEED, SB.WORLD)}),
-                (SB, "SCRATCH", {"new": Path(tmp)}),
-                (SB, "require_plan_scope", {"return_value": {"seed": "fixture", "world": "fixture"}}),
-                (SB, "placements_doc", {"return_value": {"placements": [placed]}}),
-                (SB, "unit_records", {"return_value": [unit]}),
-                (SB, "locations_dump", {"return_value": str(plan)}),
-                (SB.clearance, "load", {"return_value": None}),
-                (ribbon, "planned_pad_claims", {"return_value": [plan_claim]}),
-                (SB.FL, "placed_body_cover", {"return_value": {"verdict": "covered"}}),
-                (SB.FL, "run_patchscan", {"side_effect": measure}),
-                (SB, "prepare_unit_ground", {"side_effect": clear_ground}),
-            ):
-                stack.enter_context(patch.object(owner, name, **changes))
-            self.assertNotEqual(SB.main(), 0)
-        self.assertRegex(output.getvalue(), r"immutable rim edge .*1\.9000 m.*0\.7813 m")
-        fixture.emit.assert_not_called()
+        for mode in ("plan", "apply"):
+            with self.subTest(mode=mode), TemporaryDirectory() as tmp, ExitStack() as stack:
+                root = Path(tmp)
+                plan = root / "plan.json"
+                plan.write_text('{"towns":{"town":{}}}')
+                run = root / "ledger" / "fixture"
+                (run / "blobs").mkdir(parents=True)
+                (run / "blobs" / key).write_bytes(blob)
+                manifest = dict(op="world_manifest", seq=0, prev=schema.GENESIS_PREV,
+                                params=dict(world="fixture", seed_name="fixture"))
+                records = [manifest, dict(ledger.records()[0], prev=schema.digest(manifest))]
+                chain = "".join(json.dumps(row) + "\n" for row in records)
+                (run / "ledger.jsonl").write_text(chain)
+                argv = ["build.py", mode, "--site", "town", "--plan-json",
+                        str(plan), "--no-portals"]
+                output = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                spawn = Mock(return_value=(root / "hall.plan", {"command_count": 1, "prefabs": ["hall"]}))
+                dry_verdict = dict(verdict="clear", nearest=dict(name="none", dist_m=100),
+                                   standoff_m=10, samples_tested=24)
+                for owner, name, changes in (
+                    (sys, "argv", {"new": argv}),
+                    (writer, "RUNS", {"new": root / "ledger"}),
+                    (SB, "PLACEMENTS", {"new": root}),
+                    (live, "LiveBuilder", {"new": lambda **_: contextlib.nullcontext(fixture)}),
+                    (SB.worldseed, "apply", {"return_value": ("fixture", "fixture")}),
+                    (SB, "SCRATCH_ROOT", {"new": root}),
+                    (SB, "require_plan_scope", {"return_value": {"seed": "fixture", "world": "fixture"}}),
+                    (SB, "placements_doc", {"return_value": {"placements": [placed]}}),
+                    (SB, "unit_records", {"return_value": [unit]}),
+                    (SB, "locations_dump", {"return_value": str(plan)}),
+                    (SB.clearance, "load", {"return_value": None}),
+                    (ribbon, "planned_pad_claims", {"return_value": [plan_claim]}),
+                    (SB.FL, "placed_body_cover", {"return_value": {"verdict": "covered"}}),
+                    (SB.FL, "run_patchscan", {"side_effect": measure}),
+                    (site_finder, "EngineSurface", {"return_value": surface}),
+                    (SB, "prepare_unit_ground", {"side_effect": clear_ground}),
+                    (SB, "clearing_ops", {"return_value": []}),
+                    (SB, "location_check", {"return_value": dry_verdict}),
+                    (SB, "sample_verdict", {"return_value": dry_verdict}),
+                    (SB, "spawn_plan_file", {"new": spawn}),
+                ):
+                    stack.enter_context(patch.object(owner, name, **changes))
+                self.assertNotEqual(SB.main(), 0)
+                self.assertRegex(output.getvalue(), r"immutable rim edge .*1\.9000 m.*0\.7813 m")
+                spawn.assert_not_called()
+                self.assertEqual((run / "ledger.jsonl").read_text(), chain)
+            fixture.emit.assert_not_called()
 
     def test_earlier_apron_preserves_two_edge_connection_to_later_pad(self):
         from junction import SLIDE_PER_M, step_over_limit
