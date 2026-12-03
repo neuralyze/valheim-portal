@@ -81,6 +81,7 @@ import reemit as reemitmod  # noqa: E402
 import route as routemod  # noqa: E402
 from crossing_contract import deck_ground_mask, detected_deck_rejection  # noqa: E402
 import profile_refit as profilerefit  # noqa: E402
+import road_requirements as roadreq  # noqa: E402
 import tcdata  # noqa: E402
 import worldseed  # noqa: E402
 
@@ -12073,6 +12074,14 @@ def answers_without_writing(seg: dict) -> bool:
     return _FULLY_BRIDGED_MODE == "answer" and fully_bridged(seg)
 
 
+def _require_authored_ground_grade(seg: dict) -> float:
+    measured = roadreq.measure_ground_grade(seg)
+    if refusal := roadreq.ground_grade_refusal(measured, seg.get("cls")):
+        raise SystemExit(f"REFUSING BEFORE THE WRITE: {seg['id']}: {refusal}. Replan this road.")
+    assert measured is not None
+    return measured
+
+
 def selftest_fully_bridged(verbose: bool = True) -> dict:
     global _FULLY_BRIDGED_MODE
     bridged = {"id": "S", "is_bridge": [True] * 10}
@@ -12276,6 +12285,7 @@ def main() -> int:
               f"nothing for the ground writer to write; the deck step "
               f"(boardwalk.py) builds this unit (FULLY_BRIDGED_DEPENDS_ON)")
         return 0
+    _require_authored_ground_grade(seg)
     try:
         profilerefit.require_native_profile(seg)
     except (ValueError, KeyError, TypeError) as exc:
@@ -13838,6 +13848,9 @@ def main() -> int:
               f"write -- writing the road at a datum the walker cannot reach "
               f"from inside the gap ships a notch and calls it a road.")
         return 6
+
+    # Approach and rim feedback may change the accepted longitudinal profile.
+    seg["grade_max_measured"] = round(_require_authored_ground_grade(seg), 4)
 
     entries = []
     for (zx, zz), comp in sorted(comps.items()):

@@ -83,6 +83,29 @@ def claim(s, h, slack=0.):
 
 
 class NativeProfileRefitTests(unittest.TestCase):
+    def test_writer_measures_inherited_grade_before_preflight(self):
+        import json
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        segment = native_segment(points=[[0., 0.], [20., 0.]],
+                                 profile=[40., 42.412], held=(0, 1),
+                                 grade=.18, segment_id='inherited')
+        segment['grade_max_measured'] = .12
+        with TemporaryDirectory() as directory:
+            plan = Path(directory) / 'plan.json'
+            preflight = Path(directory) / 'preflight.json'
+            plan.write_text(json.dumps({'segments': [segment]}))
+            argv = ['ribbon.py', 'build', '--segment', segment['id'],
+                    '--segments', str(plan), '--actor', 'test', '--validate',
+                    '--preflight-out', str(preflight)]
+            with patch.object(sys, 'argv', argv), \
+                 patch.object(R, 'SEED', R.SEED), patch.object(R, 'WORLD', R.WORLD), \
+                 patch.object(R.worldseed, 'apply', return_value=('fixture', 'Fixture')):
+                with self.assertRaisesRegex(SystemExit, r'emitted ground grade 12\.06% > 12%'):
+                    R.main()
+            self.assertFalse(preflight.exists())
+
     def test_total_grade_not_shift_grade_keeps_30_6_held_datum(self):
         arcs = np.arange(0., 102., 2.)
         y = 30.6 + .25 * np.maximum(arcs - 6., 0.)
