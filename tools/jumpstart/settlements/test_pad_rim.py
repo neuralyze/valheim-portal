@@ -258,3 +258,36 @@ class SettlementPadRimTests(unittest.TestCase):
         self.assertIsNone(final.refusal)
         self.assertFalse(final.heights.keys() & earlier.heights.keys())
         self.assertTrue(final.heights)
+
+    def test_apron_round_trips_within_the_existing_step_resolution(self):
+        from junction import SLIDE_PER_M, step_over_limit
+        from pad_transition import solve
+
+        core = (0, 0)
+        apron = {(1, 0), (2, 0)}
+        for extra, should_clear in ((3e-5, True), (1e-3, False)):
+            with self.subTest(extra=extra):
+                high = 40.0 + 3 * SLIDE_PER_M + extra
+
+                def ground(point):
+                    return (40.2, 40.85, 41.6, high)[min(max(point[0], 0), 3)]
+
+                fitted = solve({core: 40.0}, radius_m=2, current=ground,
+                               generated=ground, frozen=lambda p: p not in apron | {core},
+                               reserved={}, step_limit_m=SLIDE_PER_M,
+                               exceeds_step_limit=step_over_limit,
+                               clamp_m=8.0, dry_floor_m=30.001)
+                if not should_clear:
+                    self.assertEqual(fitted.refusal, "infeasible apron intervals")
+                    continue
+                self.assertIsNone(fitted.refusal)
+                self.assertEqual(fitted.heights.keys(), apron)
+                comp = SB.tcdata.Compiler(0, 0)
+                for (x, z), height in {core: 40.0, **fitted.heights}.items():
+                    comp.set_height(32 + x, 32 + z, height - ground((x, z)))
+                decoded = SB.tcdata.parse(comp.blob())["heights"]
+                profile = [ground((x, 0)) + sum(decoded.get(
+                    32 * SB.tcdata.PITCH + 32 + x, (0.0, 0.0))) for x in range(4)]
+                self.assertAlmostEqual(profile[0], 40.0, places=6)
+                for a, b in zip(profile, profile[1:]):
+                    self.assertFalse(step_over_limit(abs(b - a), SLIDE_PER_M))

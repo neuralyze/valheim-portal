@@ -263,6 +263,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   vegetation. The live object census still checks the ground after clearing.
 - Road writers skip distant projection blocks when reading another road's
   emitted terrain band, without changing footprint, height, or tie decisions.
+- Foundation apron fitting can retry inside the existing terrain measurement
+  precision when the stricter fit is infeasible. Decoded rim checks are unchanged.
 - Settlement build plans check each foundation against the ordered terrain
   compilers before producing a spawn plan, without writing to the world.
 - Settlement planning reads native terrain through the shared array decoder,
