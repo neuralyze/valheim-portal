@@ -236,6 +236,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   route refusals, without rerunning the skipped survey or route.
 - A band-free probe cannot request survey cells or supply a replacement road
   if its emitted ground exceeds the road class's grade limit.
+- An overgrade route can retry on a longer alignment using finite costs
+  around the first path, without changing terminal ownership or grade limits.
 - Scoped road planning uses the same current pad footprints and datums for
   routing, arrival retries, and junction checks. A historical ledger cannot
   shadow a relocated terminal.

@@ -125,6 +125,41 @@ class ProtectedFeedbackTests(unittest.TestCase):
         np.testing.assert_array_equal(corr.forbid, physical)
         self.assertIsNone(corr.guidance)
 
+    def test_overgrade_alignment_can_find_a_longer_route_with_same_contacts(self):
+        corr = _corridor()
+        ii, jj = np.mgrid[:corr.m, :corr.m]
+        x, z = corr.x0 + jj*corr.cell_m, corr.z0 + ii*corr.cell_m
+        corr.forbid = ~(((z == 0.) & (abs(x) <= 94.)) |
+                        ((z == 38.) & (abs(x) <= 52.)) |
+                        ((abs(x) == 52.) & (0. <= z) & (z <= 38.)))
+        original_mask = corr.forbid.copy()
+        a, b = (-94., 0.), (94., 0.)
+
+        def build(costs):
+            local = copy.copy(corr)
+            local.guidance = costs
+            points = local.search(a, b)
+            run = np.r_[0., np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
+            road = dict(cls='trunk', width_m=6., nodes=list(points),
+                        length_m=float(run[-1]),
+                        crossings=[], is_bridge=[False]*len(points),
+                        profile_y=(52. + 16.*run/run[-1]).tolist(),
+                        search_contacts=dict(a=points[0], b=points[-1]))
+            return road, {}
+
+        initial = build(None)
+        measure = net.road_requirements.measure_ground_grade
+        self.assertGreater(measure(initial[0]), .08)
+        result, _ = net._retry_authored_grade(corr, initial, build, lambda _: None)
+        self.assertLessEqual(measure(result), .08)
+        self.assertEqual(result['search_contacts'], initial[0]['search_contacts'])
+        self.assertEqual(result['profile_y'][::len(result['nodes'])-1], [52., 68.])
+        self.assertTrue(all(not original_mask[corr.cell_of(*point)] for point in result['nodes']))
+        np.testing.assert_array_equal(corr.forbid, original_mask)
+        # The longer route is not a remedy if another hard gate refuses it.
+        held, _ = net._retry_authored_grade(corr, initial, build, lambda _: 'protected ground')
+        self.assertGreater(measure(held), .08)
+
     def test_interrupted_owned_retry_resumes_without_repricing_completed_paths(self):
         from shore_progress import ShoreProgress
 

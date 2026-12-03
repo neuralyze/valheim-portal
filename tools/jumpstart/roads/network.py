@@ -4628,6 +4628,42 @@ def adjacency_mask(corr: routemod.Corridor, discs) -> np.ndarray:
     return out
 
 
+def _retry_authored_grade(corr, initial, build, refusal):
+    """Try a longer alignment without relaxing the grade or changing contacts."""
+    road, _ = initial
+    contacts = road.get("search_contacts")
+    grade = road_requirements.measure_ground_grade(road)
+    if (not contacts or grade is None
+            or road_requirements.ground_grade_refusal(grade, road["cls"]) is None):
+        return initial
+    _, reach, _ = writer_batter()
+    radius = (routemod.footprint_half_m(float(road["width_m"])) + reach
+              + math.sqrt(2.0) * corr.cell_m / 2.0)
+    terminals = tuple(contacts.values())
+    mask = adjacency_mask(corr, ((x, z, radius)
+        for (x, z), bridge in zip(road["nodes"], road["is_bridge"], strict=True)
+        if not bridge and all(math.dist((x, z), end) > 3.0 * radius
+                              for end in terminals)))
+    if not np.any(mask):
+        return initial
+    # A finite price preserves the original search domain and leaves the
+    # actual grade, water and terrain judgments to the ordinary gates.
+    try:
+        candidate = build(np.where(mask, 2.0, 0.0))
+    except ValueError:
+        return initial
+    rec, _ = candidate
+    if (rec.get("search_contacts") != contacts
+            or rec.get("terminal_owners") != road.get("terminal_owners")
+            or road_requirements.ground_grade_refusal(
+                road_requirements.measure_ground_grade(rec), road["cls"]) is not None
+            or refusal(rec) is not None):
+        return initial
+    rec["authored_grade_reroute"] = {"as_routed_grade": grade,
+                                    "as_routed_length_m": road["length_m"]}
+    return candidate
+
+
 def span_retry_guidance(corr: routemod.Corridor, rec: dict) -> np.ndarray | None:
     """Price the searched path of an over-ceiling span, never forbid cells."""
     out = np.zeros((corr.m, corr.m), dtype=bool)
@@ -10586,6 +10622,10 @@ def main(*, plan_state: dict | None = None) -> int:
                                       census=census, joint=jo,
                                       extra_forbid=ef, extra_guidance=guide, **kw), jo)
             rec, j = adjacency_reroute(corr, one)
+            if kw.get("fixed_pts") is None:
+                rec, j = _retry_authored_grade(corr, (rec, j), one,
+                    lambda cand: plan_refusal(cand, pois, SEED, fld=fld_p,
+                                               coverage=False))
             if span_worst(rec) > MAX_BRIDGE_SPAN_M:
                 first_worst = span_worst(rec)
                 j = {}
@@ -10923,14 +10963,19 @@ def main(*, plan_state: dict | None = None) -> int:
         try:
             fld_p = _measurement_field(flds, dict(edge, patch=patch))
             def first(*, trim=None, _fld=fld_p, _k=key, _e=edge):
-                def one(extra_guidance=None):
+                def one(extra_guidance=None, *, line=searched):
                     jo: dict = {}
                     return (build_segment(_fld, _e,
                                           corridors[_k], pois + census_pois,
                                           census=census, joint=jo, trim=trim,
-                                          line_out=searched,
+                                          line_out=line,
                                           extra_guidance=extra_guidance), jo)
-                return adjacency_reroute(corridors[_k], one)
+                corr = corridors[_k]
+                return _retry_authored_grade(
+                    corr, adjacency_reroute(corr, one),
+                    lambda guide: one(guide, line=None),
+                    lambda cand: plan_refusal(cand, pois, SEED, fld=_fld,
+                                               coverage=False))
             # A drowned footprint at a terminus is the terminal trim's to
             # serve, not a refusal ahead of it (DROWNED_TRIM_DEPENDS_ON).
             seg, joint, base_trim = build_past_drowned(first)
