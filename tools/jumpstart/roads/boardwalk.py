@@ -3785,7 +3785,8 @@ def walking_floor_view(span: dict, pieces: list, existing: tuple = (),
     return view
 
 
-def _walking_intervals(span: dict, walking: list, lateral_m: float = 0.0) -> list:
+def _walking_intervals(span: dict, walking: list, lateral_m: float = 0.0,
+                       *, exact_edges: bool = False) -> list:
     """Intervals on one walked lane, inside actual AND scoped measured boxes."""
     ax, az = span["bank_a"]["xz"]
     bx, bz = span["bank_b"]["xz"]
@@ -3793,6 +3794,7 @@ def _walking_intervals(span: dict, walking: list, lateral_m: float = 0.0) -> lis
     ux, uz = (bx - ax) / length, (bz - az) / length
     ax, az = ax + uz * lateral_m, az - ux * lateral_m
     floor_top = asm.facts()["wood_floor"].hi[1]
+    seam = 0.0 if exact_edges else TILE_SEAM_M
     intervals = []
     for floor, scope in walking:
         lo, hi = -math.inf, math.inf
@@ -3804,12 +3806,12 @@ def _walking_intervals(span: dict, walking: list, lateral_m: float = 0.0) -> lis
             for origin, slope, (lower, upper) in zip(
                     at, slopes, _tile_frame_bounds(tile)):
                 if slope == 0.0:
-                    if not lower - TILE_SEAM_M <= origin <= upper + TILE_SEAM_M:
+                    if not lower - seam <= origin <= upper + seam:
                         lo, hi = math.inf, -math.inf
                         break
                 else:
-                    ends = ((lower - TILE_SEAM_M - origin) / slope,
-                            (upper + TILE_SEAM_M - origin) / slope)
+                    ends = ((lower - seam - origin) / slope,
+                            (upper + seam - origin) / slope)
                     lo, hi = max(lo, min(ends)), min(hi, max(ends))
         if hi > lo:
             intervals.append((lo, hi, floor.y + floor_top))
@@ -3957,8 +3959,12 @@ def deck_landfall(span: dict, pieces: list, *, walking: list | None = None
     bx, bz = span["bank_b"]["xz"]
     L = math.hypot(bx - ax, bz - az)
     ux, uz = ((bx - ax) / L, (bz - az) / L) if L > 0 else (0.0, 0.0)
+    # A landfall is a physical edge, not the outer edge of the comparison
+    # tolerance. Feeding the latter back into coverage spends the whole
+    # tolerance before the rotated world-to-tile projection rounds it.
     intervals = _walking_intervals(
-        span, walking_floor_view(span, pieces) if walking is None else walking)
+        span, walking_floor_view(span, pieces) if walking is None else walking,
+        exact_edges=True)
     out: dict[str, dict] = {}
     for end, anchor, sign in (("bank_a", 0.0, -1.0), ("bank_b", L, +1.0)):
         if not intervals:
@@ -5135,6 +5141,29 @@ def terminal_landing_arms() -> list[dict]:
                         why=f"guards {sorted(k for k, v in guards.items() if v)}"
                             f", ramped={bool(ramps)} (wanted {want_ramp}), "
                             f"bounded={bounded}, landing covered={covered}"))
+    # The two outer edges of this rotated, translated floor run are covered.
+    # Removing a full floor row must still leave a measured gap.
+    yaw = 17.0
+    ux, uz = math.sin(math.radians(yaw)), math.cos(math.radians(yaw))
+
+    def point(t):
+        return [1000.0 + ux * t, -900.0 + uz * t]
+
+    span = dict(crossing_id="FIX-diagonal-landfall", deck_y_REQUIRED=33.0,
+                bank_a={"xz": point(0)}, bank_b={"xz": point(12)})
+    floors = [asm.Placed("wood_floor", x, 33.0, z, yaw, "fixture/deck")
+              for x, z in (point(t) for t in range(-8, 21, 2))]
+    for gap in (False, True):
+        pieces = floors[:1] + floors[2:-2] + floors[-1:] if gap else floors
+        walking = walking_floor_view(span, pieces)
+        landfalls = deck_landfall(span, pieces, walking=walking)
+        covered = []
+        for end in ("bank_a", "bank_b"):
+            reach = dict(span, bank_a=span[end],
+                         bank_b={"xz": landfalls[end]["xz"]})
+            covered.append(not span_coverage_guard(reach, pieces, walking=walking))
+        out.append(dict(name=f"diagonal_landfall_{'with_gaps' if gap else 'has_coverage'}",
+                        ok=covered == [not gap, not gap], covered=covered))
     return out + shared_terminal_landing_arms()
 
 
