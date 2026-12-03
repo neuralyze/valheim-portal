@@ -243,6 +243,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   retry can no longer replace a grade-eligible profile.
 - North frontier selection refuses roads above their grade limit after
   the joint solve, even when the writer's water check passes.
+- Road dispatch refuses a merged plan missing the north itinerary's trunk
+  or any northern leg, rather than silently omitting it from construction.
 - Resumed shore plans recheck the emitted road grade at every cached berth,
   including both ferry ends, before using that berth in later searches.
 - Reloaded shore plans also refuse missing or mismatched native road models,

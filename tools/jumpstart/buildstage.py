@@ -210,10 +210,19 @@ def _placement_units(s: Scope) -> list[str]:
 def _segment_units(s: Scope) -> list[str]:
     import yaml                                             # noqa: PLC0415
     path = worldseed.segments_path(s.seed)
-    if not path.exists():
-        return []
-    doc = yaml.safe_load(path.read_text()) or {}
-    return [x["id"] for x in (doc.get("segments") or []) if x.get("id")]
+    doc = (yaml.safe_load(path.read_text()) or {}) if path.is_file() else {}
+    units = [row["id"] for row in (doc.get("segments") or []) if row.get("id")]
+    if doc.get("north_itinerary") or worldseed.north_path(s.seed).is_file():
+        itinerary = _north_itinerary(s)
+        required = {edge["id"] for edge in itinerary["road_edges"]}
+        parent = (itinerary.get("attachment") or {}).get("segment_id")
+        if not parent:
+            raise SystemExit("north road ground has no generated trunk attachment")
+        required.add(parent)
+        if missing := required.difference(units):
+            raise SystemExit(f"{path}: north itinerary roads missing from merged plan: "
+                             f"{sorted(missing)}")
+    return units
 
 
 def road_requirement_status(s: Scope) -> dict:
@@ -3071,8 +3080,8 @@ def _collar_retry_run(resume_after: bool = False) -> dict:
                         if "--no-connection-collar" in e["cmd"]]}
 
 
-def _north_ground_order_case(trunk_refuses=True) -> bool:
-    """A failed trunk must not let attached ground or lamps stand by name."""
+def _north_ground_order_case(trunk_refuses=True, omitted=None) -> bool:
+    """Exercise the road dispatcher against an intact or truncated publication."""
     import contextlib
     import io
     import tempfile
@@ -3084,8 +3093,8 @@ def _north_ground_order_case(trunk_refuses=True) -> bool:
         return [[PY, "-S", "-c", f"raise SystemExit({code})"]]
 
     units = ["base", "near", "near-next", "far", "sibling"]
-    terrain = dc_replace(_step("road_ground"), units=lambda s: units, argv=av)
-    lights = dc_replace(_step("roadside"), units=lambda s: units, argv=av)
+    terrain = dc_replace(_step("road_ground"), argv=av)
+    lights = dc_replace(_step("roadside"), argv=av)
     with tempfile.TemporaryDirectory(prefix="buildstage-north-ground-") as tmp:
         root = Path(tmp)
         name = "SelftestNorth"
@@ -3110,10 +3119,23 @@ def _north_ground_order_case(trunk_refuses=True) -> bool:
             transport=[dict(id="voyage", a="north-dock-near", b="north-dock-far",
                             sea_route=[[2, 10], [100, 10]])],
             final_departure="north-dock-end")))
+        segments = root / "segments.yaml"
+        segments.write_text(yaml.safe_dump(dict(
+            seed=name, world=name, north_itinerary=str(path),
+            segments=[{"id": sid} for sid in units if sid != omitted])))
         with (patch.object(worldseed, "north_path", return_value=path),
+              patch.object(worldseed, "segments_path", return_value=segments),
               patch(f"{__name__}.road_requirement_status", return_value={"pass": True}),
               contextlib.redirect_stderr(io.StringIO())):
-            status = run(Runtime(scope, "Selftest"), steps=(terrain, lights))
+            try:
+                status = run(Runtime(scope, "Selftest"), steps=(terrain, lights))
+            except SystemExit as exc:
+                journal_path = root / "build" / "buildstage.json"
+                rows = json.loads(journal_path.read_text())
+                return (omitted is not None and omitted in str(exc)
+                        and not any("cmd" in row for row in rows))
+            if omitted is not None:
+                return False
         journal = json.loads((root / "build" / "buildstage.json").read_text())
     ran = {(r["name"], r["unit"]) for r in journal if r.get("rc") == 0}
     blocked = {(r["name"], r["unit"]) for r in journal if r.get("blocked_by")}
@@ -4173,6 +4195,10 @@ def selftest() -> int:
                                and _north_ground_order_case(trunk_refuses=False),
                                "refused trunk blocks attached road ground and lamps, "
                                "not the far ferry bank or independent roads")),
+        R.Case("north_itinerary_road_cannot_disappear_from_stage_four", False,
+               lambda: finding(_north_ground_order_case(False, omitted="near-next"),
+                               "a missing required northern leg stops dispatch "
+                               "before any road ground or lamps run")),
         R.Case("a_lamp_on_a_segment_whose_grade_was_refused_is_refused", True,
                lambda: finding(not _lamp_on_ungraded_segment_refused(),
                                "roadside consumes road_ground and draws the "
