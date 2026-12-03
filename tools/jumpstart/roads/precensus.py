@@ -1094,6 +1094,36 @@ def census_forbid(census: "Census", x0: float, z0: float, cell_m: float,
 # ---------------------------------------------------------------------------
 # SOURCES.  Two, and they are labelled differently on purpose.
 # ---------------------------------------------------------------------------
+def _generate_census_zone(builder, zone: tuple[int, int]) -> None:
+    from live import PostconditionFailed
+
+    cx, cz = (coordinate * ZONE_M for coordinate in zone)
+    pos = f"pos={cx:g},{cz:g}"
+    params = {"pos": [cx, cz], "zones": [list(zone)], "role": "road_census"}
+    expect = {"zone_ctrl": 1}
+    try:
+        builder.emit(
+            "zones_generate", params={**params, "max_m": ZONE_M / 2.0},
+            wire=[f"zones_generate {pos} max={ZONE_M / 2.0:g}"], expect=expect,
+            meta={"why": "Generate before census so it sees newly spawned world content."})
+    except PostconditionFailed as exc:
+        failed = [check for check in exc.checks if not check["ok"]]
+        if len(failed) != 1:
+            raise
+        check = failed[0]
+        if (check.get("check") != "zone_ctrl" or check.get("want") != 1
+                or check.get("got") != 0 or check.get("ungenerated") != params["zones"]):
+            raise
+        # The native generator can run out of time waiting for terrain or
+        # assets. Give only this zone another ordinary generation bracket.
+        # Unlike settlement recovery, a census must never forfeit content.
+        builder.emit(
+            "zones_generate", params={**params, "max_m": 1.0},
+            wire=[f"zones_generate {pos} max=1"], expect=expect,
+            meta={"why": "Re-issue once for the exact zone whose controller was absent.",
+                  "census_retry": check})
+
+
 def survey(srv, nodes, *, band_half_m: float = BAND_HALF_M,
            ground_of=None, builder=None, name_prefix: str = "census",
            world: str = "", seed: str = "", progress: bool = True,
@@ -1133,21 +1163,7 @@ def survey(srv, nodes, *, band_half_m: float = BAND_HALF_M,
     for n, z in enumerate(zones, 1):
         # ---- GENERATE ----
         if builder is not None:
-            cx, cz = z[0] * ZONE_M, z[1] * ZONE_M
-            builder.emit(
-                "zones_generate",
-                params={"pos": [cx, cz], "max_m": ZONE_M / 2.0,
-                        "zones": [[z[0], z[1]]], "role": "road_census"},
-                wire=[f"zones_generate pos={cx:g},{cz:g} max={ZONE_M / 2.0:g}"],
-                expect={"zone_ctrl": 1},
-                meta={"why": "GENERATE BEFORE CENSUS. Generating a zone is the "
-                             "moment a mod location is CREATED, so a census "
-                             "taken before it is a census of an empty world "
-                             "and a route planned on that census drives "
-                             "through the building. ribbon.py's own STEP 0 "
-                             "generated these zones AFTER the route was "
-                             "planned, which is the ordering defect this "
-                             "op exists to invert."})
+            _generate_census_zone(builder, z)
         gen_utc[f"{z[0]},{z[1]}"] = time.strftime("%Y-%m-%dT%H:%M:%SZ",
                                                   time.gmtime())
         # ---- THEN CENSUS ----
