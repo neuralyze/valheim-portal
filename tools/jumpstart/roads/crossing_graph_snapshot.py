@@ -113,6 +113,8 @@ def routing_snapshot(graph):
     recursively. Fields are deliberately NOT cloned: sampler/frame invalidation
     remains the caller's native binding responsibility. Unknown objects, custom
     classes and instance method overrides are not adapted. No cache is created.
+    Shore resnapping metadata stays on the source graph. At this boundary the
+    crossing search already has the effective generator mask in graph.ok.
     """
     try:
         if (not _native_graph(graph)
@@ -150,7 +152,7 @@ def routing_snapshot(graph):
                             value.tobytes(), dtype=value.dtype).reshape(value.shape)
                     result[name] = array = owned[id(value)]
                     arrays[(corridor, name)] = (weakref.ref(array), _layout(array))
-                elif not corridor and name == "corr":
+                elif not corridor and name in ("corr", "_fixed_shore_masks"):
                     continue
                 else:
                     result[name] = _plain(value, clone=True)
