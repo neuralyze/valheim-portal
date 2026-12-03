@@ -232,6 +232,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pads. It still checks real arrival foundations and live pad ownership.
 - Crossing approaches batch generated centreline heights without changing
   the original NumPy rounding, coverage errors or custom sampler behavior.
+- Crossing terrain probes group vertex requests by tile once, preserving
+  sample order and the first coverage or overlap error.
 - Crossing searches check longitudinal feasibility without constructing a
   profile that would be rejected. Candidates that may pass still get the
   full fit and unchanged writer checks.

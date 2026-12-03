@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from itertools import chain
 import math
 import sys
 
@@ -108,11 +109,15 @@ def _verified_vertices(tiles, xs, zs, error_type, cache):
         return _vertices(tiles, xs, zs, error_type)
     # Signed x in the upper bits; biased z below it, preserving tile order.
     keys = (tx.astype(np.int64) << 32) | (tz.astype(np.int64) + 2**31)
-    tile_keys, inverse = np.unique(keys, return_inverse=True)
+    # Group once instead of rescanning all query indices for each tile.
+    order = keys.argsort(kind="stable")
+    sorted_keys = keys[order]
+    cuts = np.flatnonzero(sorted_keys[1:] != sorted_keys[:-1]) + 1
     bindings = {}
     result = np.empty(xs.size, dtype=np.float64)
-    for group, tile in enumerate(tile_keys):
-        packed = int(tile)
+    start = 0
+    for end in chain(cuts, (order.size,)):
+        packed = int(sorted_keys[start])
         key = packed >> 32, (packed & 0xffffffff) - 2**31
         x0, z0 = key[0] * _TILE_SIZE, key[1] * _TILE_SIZE
         # Recheck mutable frame references each query, but bind a shared
@@ -139,7 +144,8 @@ def _verified_vertices(tiles, xs, zs, error_type, cache):
                 cache.popitem(last=False)
         if values is None:
             return _vertices(tiles, xs, zs, error_type)
-        positions = np.flatnonzero(inverse == group)
+        positions = order[start:end]
+        start = end
         cols = (xs[positions] - x0).astype(np.intp)
         rows = (zs[positions] - z0).astype(np.intp)
         result[positions] = values[rows * _TILE_SIZE + cols]
