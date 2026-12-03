@@ -238,6 +238,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   if its emitted ground exceeds the road class's grade limit.
 - An overgrade route can retry on a longer alignment using finite costs
   around the first path, without changing terminal ownership or grade limits.
+- When consecutive decks share an emitted bank, the crossing premise checks
+  each deck's own terrain span, including the shared station for both.
+  Automatic reclassification leaves the shared bank intact.
 - Scoped road planning uses the same current pad footprints and datums for
   routing, arrival retries, and junction checks. A historical ledger cannot
   shadow a relocated terminal.

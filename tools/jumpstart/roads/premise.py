@@ -195,20 +195,29 @@ def assign_runs(seg: dict) -> dict[str, tuple[int, int] | None]:
     a confident wrong answer, which is the exact shape of the defect this
     module exists to stop.
 
-    So the population is READ FROM THE RIBBON'S OWN FLAGS: each crossing is
-    matched to the `is_bridge` run whose ENDS are nearest its own banks, one
-    run per crossing, and a crossing with no run left over gets `None` and
-    is reported UNJUDGED rather than guessed at.
+    The ribbon's flags define the skipped population. Exact emitted bank
+    stations can split one contiguous run between decks when they cover
+    it end to end and share only their boundary stations. Otherwise retain
+    the nearest-bank run matching; a crossing without a run is UNJUDGED.
     """
     runs = bridge_runs(seg)
     nodes = seg.get("nodes") or []
     crossings = [c for c in (seg.get("crossings") or ())
                  if (c.get("status") or "detected") != "reclassified"]
     pairs = []
+    exact: dict[int, list[tuple[int, int, str]]] = {}
     for c in crossings:
-        ax, az = (c.get("bank_a") or {}).get("xz") or (None, None)
-        bx, bz = (c.get("bank_b") or {}).get("xz") or (None, None)
+        bank_a, bank_b = c.get("bank_a") or {}, c.get("bank_b") or {}
+        ax, az = bank_a.get("xz") or (None, None)
+        bx, bz = bank_b.get("xz") or (None, None)
+        ai, bi = bank_a.get("station"), bank_b.get("station")
+        cid = c.get("crossing_id")
+        bound = (isinstance(cid, str) and type(ai) is int and type(bi) is int
+                 and 0 <= ai < len(nodes) and 0 <= bi < len(nodes) and ai != bi
+                 and tuple(nodes[ai]) == (ax, az) and tuple(nodes[bi]) == (bx, bz))
         for r, (i, j) in enumerate(runs):
+            if bound and i <= min(ai, bi) and max(ai, bi) <= j:
+                exact.setdefault(r, []).append((min(ai, bi), max(ai, bi), cid))
             (px, pz), (qx, qz) = nodes[i], nodes[j]
             if ax is None or bx is None:
                 d = float("inf")
@@ -223,6 +232,15 @@ def assign_runs(seg: dict) -> dict[str, tuple[int, int] | None]:
     out: dict[str, tuple[int, int] | None] = {
         c.get("crossing_id"): None for c in crossings}
     used_run: set[int] = set()
+    for r, spans in exact.items():
+        spans.sort()
+        if (len(spans) < 2 or (spans[0][0], spans[-1][1]) != runs[r]
+                or any(left[1] != right[0] for left, right in zip(spans, spans[1:]))
+                or len({cid for _, _, cid in spans}) != len(spans)):
+            continue
+        used_run.add(r)
+        for a, b, cid in spans:
+            out[cid] = (a, b)
     for d, cid, r in pairs:
         if out.get(cid) is not None or r in used_run or d == float("inf"):
             continue
@@ -758,12 +776,18 @@ def reclaim(seg: dict, verdict: dict, bed_at, *,
     import route as routemod                              # noqa: PLC0415
 
     cid = verdict["crossing_id"]
-    stations = crossing_stations(
-        seg, next(c for c in seg["crossings"]
-                  if c.get("crossing_id") == cid))
-    if not stations:
+    assigned = assign_runs(seg)
+    span = assigned.get(cid)
+    if span is None:
         raise SystemExit(f"{cid} claims no stations, so there is nothing to "
                          f"hand back to the ribbon")
+    if any(other != cid and window is not None
+           and max(span[0], window[0]) <= min(span[1], window[1])
+           for other, window in assigned.items()):
+        return dict(applied=False, crossing_id=cid,
+                    why="This crossing shares a skipped bank with another deck; "
+                        "replan the joined crossings before returning terrain to the ribbon.")
+    stations = list(range(span[0], span[1] + 1))
     g = float(grade_max if grade_max is not None else seg["grade_limit"])
     cf = float(cut_fill_max if cut_fill_max is not None
                else routemod.CUT_FILL_MAX)
@@ -1277,6 +1301,28 @@ def selftest() -> int:
     assert m["stations_recorded_agree"] is False, m
     assert m["judged"] and m["pass"], m
     assert m["bed_above_deck_samples"] == 0 and m["wet_samples"] == 7, m
+    ok += 1
+
+    # T5's two emitted decks share a bank inside one contiguous skip run.
+    # Detector windows are stale; both exact bank ranges must still be read.
+    shared = _seg_fixture([29.0] * 7, 33.8)
+    first = shared["crossings"][0]
+    first.update(stations=[12, 13], bank_a={"station": 0, "xz": shared["nodes"][0]},
+                 bank_b={"station": 3, "xz": shared["nodes"][3]})
+    second = dict(first, crossing_id="FIX-a-b-x02", stations=[14, 16],
+                  bank_a=first["bank_b"], bank_b={"station": 6, "xz": shared["nodes"][6]})
+    shared["crossings"].append(second)
+    pair = gate(shared, _bed_from([29.0] * 7))
+    assert pair["judged"] == 2 and not pair["unjudged"], pair
+    assert [v["stations"] for v in pair["verdicts"]] == [[0, 3], [3, 6]], pair
+    second_high = gate(shared, _bed_from([29.0] * 6 + [35.0]))
+    assert [v["pass"] for v in second_high["verdicts"]] == [True, False], second_high
+    seam_high = gate(shared, _bed_from([29.0] * 3 + [35.0] + [29.0] * 3))
+    assert seam_high["failed"] == 2, seam_high
+    repair = reclaim(shared, second_high["verdicts"][1], _bed_from([29.0] * 6 + [35.0]))
+    assert not repair["applied"] and all(shared["is_bridge"]), repair
+    second["bank_a"] = {"station": 2, "xz": shared["nodes"][2]}
+    assert gate(shared, _bed_from([29.0] * 7))["unjudged"] == 1
     ok += 1
 
     # 11. NEUTER: BELIEVE `stations[]` AND CLAMP IT, which is what the first
