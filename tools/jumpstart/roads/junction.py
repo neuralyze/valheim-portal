@@ -144,8 +144,11 @@ JUMPSTART = HERE.parent
 for _p in (str(HERE), str(JUMPSTART / "ledger"), str(JUMPSTART / "terraform")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+if str(JUMPSTART) not in sys.path:
+    sys.path.append(str(JUMPSTART))
 
 import yaml  # noqa: E402
+from accept import instruments as accept_instruments  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # THE CONSTANTS.  Every one MEASURED, with the thing it was measured from.
@@ -2240,10 +2243,7 @@ def step_over_limit(step_m: float, limit_m: float) -> bool:
     rule, the acceptance gate's own.  See RIM_STEP_RULE_DEPENDS_ON."""
     if _RIM_STEP_RULE_MODE == "rim_eps":
         return step_m > limit_m + RIM_EPS_M
-    if str(JUMPSTART) not in sys.path:
-        sys.path.append(str(JUMPSTART))
-    from accept import instruments as _AI                  # noqa: PLC0415
-    return _AI.exceeds_step_limit(step_m, limit_m)
+    return accept_instruments.exceeds_step_limit(step_m, limit_m)
 
 # WHAT THE STEP AT A RIM PAIR ACTUALLY DEPENDS ON.  It used to depend on the
 # rim's height BEFORE the write, on the premise that a sample outside the
