@@ -2,7 +2,9 @@
 from contextlib import ExitStack, redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
+import struct
 import sys
 import tempfile
 import unittest
@@ -120,6 +122,44 @@ class ObservedGroundTests(unittest.TestCase):
         self.assertEqual(guarded["verdict"], "REFUSED")
         self.assertGreater(guarded["steps"], 0)
         self.assertEqual(guarded["drained"], 0)
+
+
+class CensusFieldBoundaryTests(unittest.TestCase):
+    def run_saved_census(self, *alternate_heights):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            plan, source, field = (root / name for name in ("plan.json", "zdos.tsv", "field.bin"))
+            plan.write_text(json.dumps({"segments": [
+                {"id": "road", "patch": "preferred", "nodes": [[24, 8], [25, 8]]},
+            ]}))
+            source.write_text("1\t_ZoneCtrl\t0\t0\t0\n2\tstone_wall_2x1\t24\t53\t8\n")
+            windows = [("preferred", 0., 48.)] + [
+                (f"overlap-{i}", 32., h) for i, h in enumerate(alternate_heights)
+            ]
+            data = bytearray(b"VHPATCH1" + struct.pack("<ii3si", 0, 3, b"FIX", len(windows)))
+            for name, cx, height in windows:
+                encoded = name.encode()
+                data += struct.pack("<i", len(encoded)) + encoded
+                data += struct.pack("<ffffi", cx, 0., 16., 1., 32)
+                data += struct.pack("<f", height) * 1024 + bytes(1024)
+            field.write_bytes(data)
+            argv = ["precensus", "from_save", "--plan", str(plan), "--zdos", str(source),
+                    "--field", str(field), "--out", str(root), "--band", "0"]
+            with (patch.object(sys, "argv", argv),
+                  patch.dict(os.environ, {"VH_WORLD": "FIX", "VH_SEED": "FIX"}),
+                  redirect_stdout(io.StringIO())):
+                C.main()
+            return C.Census.load(root / "FIX-road-save.json")
+
+    def test_outside_preferred_window_uses_measured_ground_under_the_body(self):
+        census = self.run_saved_census(52.5, 52.5)
+        body, = census.bodies
+        self.assertEqual(body.blocking, 1)
+
+    def test_outside_preferred_window_refuses_unread_or_conflicting_ground(self):
+        for heights, reason in (((), "unread"), ((52.5, 53.), "disagree")):
+            with self.subTest(heights=heights), self.assertRaisesRegex(ValueError, reason):
+                self.run_saved_census(*heights)
 
 
 class SurveyBandTests(unittest.TestCase):
