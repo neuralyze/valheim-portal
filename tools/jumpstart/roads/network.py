@@ -1965,10 +1965,19 @@ def _measure_writer_water(seg, patches, zones, pads, discs, placed):
     seeds: dict[tuple[int, int], float] = {}
     feet: dict[tuple[int, int], int] = {}
     drops: dict[int, float] = {}
+    frozen_faces: dict[tuple[int, int], tuple[float, float]] = {}
+    frozen_steps = 0
     for r in rows:
         xz = (int(r["rim_xz"][0]), int(r["rim_xz"][1]))
         k, t, _lat = _foot(nodes, *xz)
         y_foot = float(prof[k] * (1.0 - t) + prof[k + 1] * t)
+        if "placed" in row_causes.get(xz, ()):
+            frozen_steps += 1
+            # The refused lattice vertex is the measured obstruction; do not
+            # infer a POI disc or lower a cut farther into the frozen ground.
+            frozen_faces[xz] = (y_foot, float(r["rim_height_before_m"]))
+            if "water_fill" not in row_causes[xz]:
+                continue
         seeds[xz] = max(seeds.get(xz, -math.inf), y_foot)
         feet[xz] = k if t < 0.5 else k + 1
         drop = (plane_at[xz] - WATER_LEVEL + WATER_CEILING_MARGIN_M
@@ -2023,7 +2032,7 @@ def _measure_writer_water(seg, patches, zones, pads, discs, placed):
         "drained": int(sign["drained_samples"]),
         "drained_at": [list(k) for k in sign["drained"][:4]],
         "water_fill_clips": int(st.get("batter_clipped_water_fill", 0)),
-        "keepout_steps": len(keep_rows),
+        "keepout_steps": len(keep_rows) + frozen_steps,
         "pad_steps": len(pad_rows),
         "arrival_failures": arrivals,
         "keepout_discs": len(discs),
@@ -2036,7 +2045,8 @@ def _measure_writer_water(seg, patches, zones, pads, discs, placed):
         "_judged": judged,
         "_drops": drops,
         "_feet": feet,
-        "_keepout": keepout_standoff_seeds(keepout_faces, discs),
+        "_keepout": keepout_standoff_seeds(keepout_faces, discs) + [
+            (x, z, 0., *pair) for (x, z), pair in sorted(frozen_faces.items())],
     }
 
 
@@ -2211,8 +2221,9 @@ def water_owner(seg: dict, ww: dict, near_end_m: float) -> dict[str, int]:
                    "the alignment may move in")
         out[who] = out.get(who, 0) + 1
     for cx, cz, r, _y, _g in ww.get("_keepout") or ():
-        who = (f"POI keep-out disc at ({cx:.1f}, {cz:.1f}) r {r:.1f} m: "
-               f"the alignment and profile beside it")
+        who = ((f"POI keep-out disc at ({cx:.1f}, {cz:.1f}) r {r:.1f} m" if r else
+                f"placed-object frozen ground at ({cx:.1f}, {cz:.1f})")
+               + ": the alignment and profile beside it")
         out[who] = out.get(who, 0) + 1
     return out
 
@@ -2242,9 +2253,9 @@ def keepout_standoff_seeds(faces, discs) -> list[tuple]:
 def keepout_standoff_forbid(corr: routemod.Corridor, keepout, *,
                             half_m: float, grade: float,
                             reach_m: float) -> np.ndarray:
-    """Corridor cells a road may not take, from the POI discs whose face
-    the writer refused (`keepout`: `(cx, cz, r, road_y, rim_ground)`): the
-    disc grown by the footprint half-width and the run the batter needs to
+    """Corridor cells a road may not take, from protected discs or frozen
+    vertices (radius zero): `(cx, cz, r, road_y, rim_ground)`. Grow each by
+    the footprint half-width and the run the batter needs to
     meet the protected ground, whether the road is cut below or filled above
     it. The keep-out form of `route.water_standoff_forbid`."""
     out = np.zeros((corr.m, corr.m), dtype=bool)

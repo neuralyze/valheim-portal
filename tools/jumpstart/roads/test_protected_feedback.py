@@ -31,6 +31,31 @@ def _corridor():
 
 
 class ProtectedFeedbackTests(unittest.TestCase):
+    def test_frozen_vertex_sends_a_dry_cut_to_protected_ground_recovery(self):
+        import ribbon
+
+        stations = range(-78, 79, 2)
+        road = dict(id="dry-cut", nodes=[[0., float(z)] for z in stations],
+                    profile_y=[min(40., 37.2 + max(0, abs(z) - 10) * .08) for z in stations],
+                    is_bridge=[False] * len(stations), width_m=6., connection_collar=False)
+        zones = sorted(ribbon.segment_zones(road["nodes"], road["is_bridge"], road["width_m"]))
+        patches = {f"z_{x}_{z}": ribbon._flat_patch(x, z, lambda _x, _z: 40.)
+                   for x, z in zones}
+        pads = ribbon.PadKeepOut([], [])
+        control = net._measure_writer_water(road, patches, zones, pads, [], [])
+        self.assertEqual(net.final_verdict(control), "CLEAR")
+
+        blocked = net._measure_writer_water(road, patches, zones, pads, [], [(6., 0.)])
+        self.assertEqual(net.final_verdict(blocked), "REFUSED")
+        corr = _corridor()
+        mask = net.keepout_standoff_forbid(
+            corr, blocked["_keepout"], half_m=4.5, grade=ribbon.BATTER_GRADE,
+            reach_m=ribbon.BATTER_MAX_M)
+        self.assertTrue(mask[corr.cell_of(0., 0.)])
+        self.assertFalse(mask[corr.cell_of(0., 20.)])
+        self.assertEqual(blocked["keepout_steps"], blocked["steps"])
+        self.assertEqual(blocked["_seeds"], [])
+
     def test_cut_and_fill_faces_require_the_same_batter_clearance(self):
         corr = _corridor()
         physical = {k: getattr(corr, k).copy() for k in
