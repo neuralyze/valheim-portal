@@ -5335,6 +5335,15 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
     sys.path.insert(0, str(HERE))
     import junction as _junction                          # noqa: PLC0415
     if feather_toe_on:
+        def protected_surface_y(sx: int, sz: int) -> float | None:
+            # The reservation prohibits a write; it does not lay the pad.
+            # Only arrival shaping may use a prospective foundation datum.
+            if pad_keepouts.contains(sx, sz) is None:
+                return None
+            x, z = float(sx), float(sz)
+            g = appliedmod.generated_at(patches, x, z)
+            return g if g is None or live_delta_at is None else g + live_delta_at(x, z)
+
         _before = None
         if foreign_batter_is_ground and live_delta_at is not None:
             def _before(sx: int, sz: int):
@@ -5344,7 +5353,7 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
         def _feather():
             feather_toe(comps, patches, batter_at, road_cells, st,
                         _junction.SLIDE_PER_M, before_at=_before,
-                        fixed_at=foundation_y,
+                        fixed_at=protected_surface_y,
                         resolves_toward_ground=feather_toward_ground,
                         pins_hold=feather_pins_hold,
                         binds_on_preexisting=feather_binds_on_preexisting)
@@ -5382,7 +5391,7 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
                       foreign=_foreign_for_closure, edge_m=edge,
                       grade=batter_grade,
                       refeather=_refeather,
-                      fixed_at=foundation_y,
+                      fixed_at=protected_surface_y,
                       record=(_record if _CLOSURE_REFUSALS_MODE == "recorded"
                               else None))
             # THE CELLS THE CLOSURE WROTE ARE WRITTEN BATTER, for every
