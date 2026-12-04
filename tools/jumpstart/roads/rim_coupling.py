@@ -13,11 +13,12 @@ def neighbours(cell):
     return ((x - 1, z), (x, z - 1), (x, z + 1), (x + 1, z))
 
 
-def continue_component(seed, *, height, band, binds, limit_m, validate,
+def continue_component(seed, *, height, band, edge_limit, validate,
                        max_cells=256):
     """Return a validated local assignment, or leave the caller untouched.
 
     ``band(c)`` is None for a real pin, otherwise the exact allowed interval.
+    ``edge_limit(c, n)`` returns the maximum step, or None for no constraint.
     A boundary is initially fixed at its current height. Only a mutable
     boundary responsible for a contradictory bound is admitted next. Every
     constraint is an actual binding cardinal edge incident to the component.
@@ -37,7 +38,7 @@ def continue_component(seed, *, height, band, binds, limit_m, validate,
     while len(component) <= max_cells:
         domain = set(component)
         for c in sorted(component):
-            domain.update(n for n in neighbours(c) if binds(c, n))
+            domain.update(n for n in neighbours(c) if edge_limit(c, n) is not None)
         lower, upper, lower_from, upper_from = {}, {}, {}, {}
         for c in sorted(domain):
             interval = bounds(c) if c in component else None
@@ -49,9 +50,10 @@ def continue_component(seed, *, height, band, binds, limit_m, validate,
                 interval = (h, h)
             lower[c], upper[c] = interval
             lower_from[c] = upper_from[c] = c
-        adjacency = {c: tuple(n for n in neighbours(c) if n in domain
+        adjacency = {c: tuple((n, limit) for n in neighbours(c) if n in domain
                              and (c in component or n in component)
-                             and binds(c, n)) for c in sorted(domain)}
+                             and (limit := edge_limit(c, n)) is not None)
+                     for c in sorted(domain)}
 
         def propagate(starts):
             queue = deque(sorted(starts))
@@ -61,7 +63,7 @@ def continue_component(seed, *, height, band, binds, limit_m, validate,
                 queued.discard(c)
                 if lower[c] > upper[c] + 1e-10:
                     return c
-                for n in adjacency[c]:
+                for n, limit_m in adjacency[c]:
                     changed = False
                     if lower[c] - limit_m > lower[n] + 1e-10:
                         lower[n] = lower[c] - limit_m

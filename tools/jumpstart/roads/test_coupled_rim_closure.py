@@ -30,6 +30,21 @@ W7 = [((-2, 0), 41.43546676635742, 38.78742042564188, (4.956288934273308, 37.259
 
 
 class CoupledRimTests(unittest.TestCase):
+    def test_existing_w7_step_is_refused_only_when_the_write_worsens_it(self):
+        # This measured W7 cardinal pair was reported pre-existing even
+        # though the decoded compiler raised the taken edge by 0.828 m.
+        rim, taken = (-1136, 1212), (-1136, 1211)
+        before = {rim: 29.7064, taken: 30.7495}
+        for height, verdict in ((31.5775, "REFUSED"), (30.7495, "CLEAR"), (30.70, "CLEAR")):
+            with self.subTest(height=height):
+                after = {**before, taken: height}
+                measured = J.rim_transfer({taken: height}, lambda x,z: before.get((x,z)),
+                                          height_after=lambda x,z: after.get((x,z)))
+                self.assertEqual(measured["verdict"], verdict)
+                rows = measured["caused_rows"] if verdict == "REFUSED" else measured["pre_existing_rows"]
+                self.assertEqual([(r["rim_xz"], r["taken_xz"]) for r in rows],
+                                 [(list(rim), list(taken))])
+
     def setup_surface(self, ground, written, claims, *, road=(), before=None,
                       fixed=None, refuse=None, foreign=None, max_rounds=None):
         comp = R.tcdata.Compiler(0, 0)
@@ -88,8 +103,8 @@ class CoupledRimTests(unittest.TestCase):
         self.assertGreater(lo, hi)  # Actual numerical sequential contradiction.
         close()
         self.assertEqual(judge()['caused'], 0)
-        self.assertLess(after(0, 0), 39.)
-        self.assertLess(after(0, 1), 39.746336916400416)
+        for z in (-1, 1):
+            self.assertLessEqual(abs(after(0, z) - after(0, 0)), J.SLIDE_PER_M + 1e-8)
         # Include codec precision, rather than only the in-memory assignment.
         for zone, comp in list(comps.items()):
             parsed = R.tcdata.parse(comp.blob())
@@ -174,7 +189,7 @@ class CoupledRimTests(unittest.TestCase):
         close()
         self.assertEqual(after(0, 0), original)
 
-    def test_existing_pre_step_resolution_is_unchanged(self):
+    def test_rim_resolution_preserves_unworsened_cliffs_and_real_pins(self):
         results = R.selftest_rim_before_resolution(verbose=False)
         self.assertEqual(results['current_closure']['verdict'], 'CLEAR')
         self.assertEqual(results['genuinely_preexisting']['verdict'], 'CLEAR')
@@ -185,8 +200,8 @@ class CoupledRimTests(unittest.TestCase):
         def height(c):
             return heights.get(c, 40.)
         band = lambda c: (30., 50.) if c in heights else None
-        options = dict(height=height, band=band, binds=lambda a, b: a[1] == b[1],
-                       limit_m=J.SLIDE_PER_M, validate=lambda assignment: True)
+        options = dict(height=height, band=band, validate=lambda assignment: True,
+                       edge_limit=lambda a,b: J.SLIDE_PER_M if a[1] == b[1] else None)
         first = continue_component((0, 0), max_cells=1, **options)
         self.assertEqual(first['assignment'], {})
         self.assertEqual(first['status'], 'bounded')

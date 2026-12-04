@@ -2304,9 +2304,9 @@ def rim_transfer(taken_after: dict, height_now, author_now=None, *,
 
     JUDGED AS A DELTA, NEVER AS A STATE, which is `reemit.py`'s rule pointed
     at geometry instead of at time.  A rim pair already over the limit before
-    this write is PRE-EXISTING and is reported, not charged: the writer did
-    not author either side of it.  A pair that was inside the limit and is
-    outside it afterwards is CAUSED, and that is the refusal.
+    this write is reported as PRE-EXISTING only if it did not worsen. A
+    newly or more unsafe step is CAUSED and refuses the write. This does
+    not require a writer to repair unrelated natural terrain.
 
     A DIAGONAL IS TWO 1 m MESH EDGES THROUGH THE EASIER OF ITS TWO SHARED
     CORNERS, the same rule `accept/sections/roads.py` walks a near-miss line
@@ -2397,8 +2397,9 @@ def rim_transfer(taken_after: dict, height_now, author_now=None, *,
                                               else round(tn, 4)),
                     "rim_authored_by": (author_now(r[0], r[1])
                                         if author_now else None)}
-                if step_before is not None and step_over_limit(step_before,
-                                                               limit_m):
+                if (step_before is not None
+                        and step_over_limit(step_before, limit_m)
+                        and not step_over_limit(step_after, step_before)):
                     pre_existing.append(row)
                 else:
                     caused.append(row)
@@ -2425,7 +2426,7 @@ def rim_transfer(taken_after: dict, height_now, author_now=None, *,
                   "edge; a diagonal is TWO 1 m edges through the easier of its "
                   "two shared corners, a corner taking its AFTER height where "
                   "this write authors it. Judged as a DELTA: a pair already "
-                  "over the limit is PRE-EXISTING and reported, never charged.",
+                  "over the limit is PRE-EXISTING only if the write did not worsen it.",
         "tool": "roads/junction.py::rim_transfer",
     }
 

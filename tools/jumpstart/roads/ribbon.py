@@ -1588,29 +1588,26 @@ TOE_FEATHER_DEPENDS_ON = ("the_graded_plane",
 # AS THE GROUND THAT CANNOT FOLLOW LETS IT: `feather_envelopes` bounds every
 # sample by every chain to a cell this write leaves alone or cannot move.
 #
-# AND AN EDGE THE GROUND ALREADY HAD OVER THE LIMIT DOES NOT BIND, because
-# `junction.rim_transfer` calls that pair PRE-EXISTING whatever this write
-# leaves there.  Binding on it manufactures conflicts the gate does not
-# judge: a toe beside a 4 m knoll was pinned high by the knoll and left a
-# CAUSED face on its other side.
+# An already unsafe edge binds at its measured predecessor step, not the
+# walking limit. This prevents a new cut or fill from deepening the cliff
+# without requiring the writer to repair unrelated natural ground.
 FEATHER_CONFLICT_DEPENDS_ON = (
     "this_sample's_own_earthwork_direction",
     "how_far_the_ground_that_cannot_follow_lets_it_move",
     "whether_the_edge_was_already_over_before_this_write")
 
 
-def feather_envelopes(movable: dict, pinned_at, binds,
-                      limit_m: float) -> tuple[dict, dict]:
+def feather_envelopes(movable: dict, pinned_at, edge_limit) -> tuple[dict, dict]:
     """`(ceiling, floor)` per movable sample: how far toward its ground a
     sample may move and still leave a chain every other sample can follow.
 
     `movable` maps a sample to its natural ground; every movable sample can
     end anywhere between its plane and that ground, so its ground is the
     CONSERVATIVE bound it offers a neighbour in both directions.  A sample
-    this write leaves alone is a PIN at its own height.  The ceiling is
-    `min(bound_x + L * d)` and the floor `max(bound_x - L * d)` over every
-    sample `x` reachable through movable samples along binding edges -- a
-    multi-source shortest path, so both are exact rather than iterated.
+    this write leaves alone is a pin at its own height. The ceiling/floor
+    is the tightest bound from every reachable sample,
+    plus/minus the sum of the intervening edge limits. The multi-source
+    shortest path keeps both exact rather than iterated.
     """
     ceil: dict[tuple[int, int], float] = {}
     floor: dict[tuple[int, int], float] = {}
@@ -1618,13 +1615,13 @@ def feather_envelopes(movable: dict, pinned_at, binds,
         u, d = g, g
         for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
             n = (c[0] + dx, c[1] + dz)
-            if n in movable or not binds(c, n):
+            if n in movable or (limit := edge_limit(c,n)) is None:
                 continue
             v = pinned_at(n)
             if v is None:
                 continue
-            u = min(u, v + limit_m)
-            d = max(d, v - limit_m)
+            u = min(u, v + limit)
+            d = max(d, v - limit)
         ceil[c], floor[c] = u, d
     for env, better in ((ceil, 1.0), (floor, -1.0)):
         heap = [(better * v, c) for c, v in env.items()]
@@ -1636,9 +1633,9 @@ def feather_envelopes(movable: dict, pinned_at, binds,
                 continue
             for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                 n = (c[0] + dx, c[1] + dz)
-                if n not in movable or not binds(c, n):
+                if n not in movable or (limit := edge_limit(c,n)) is None:
                     continue
-                cand = v + better * limit_m
+                cand = v + better * limit
                 if better * cand < better * env[n]:
                     env[n] = cand
                     heapq.heappush(heap, (better * cand, n))
@@ -1648,10 +1645,18 @@ def feather_envelopes(movable: dict, pinned_at, binds,
 # Whether an OLD edge was already impassable is the rim gate's numerical
 # question, not the coordinate-inclusion question EDGE_EPS_M answers.  A
 # serialized face can be a few micrometres above tan(38) and still be inside
-# the canonical instrument's reading quantum.  Dropping that edge from the
-# feather/closure graph lets a later move deepen it by a fully resolved
-# amount, which the unchanged rim gate then correctly refuses.
+# the canonical instrument's reading quantum. It must still bind at the
+# normal step limit rather than at the old measured difference.
 _RIM_BEFORE_STEP_MODE = "gate"   # gate | edge_eps (the old graph)
+
+
+def _rim_edge_limit(before_a, before_b, limit_m, over_limit):
+    if before_a is None or before_b is None:
+        return limit_m
+    step = abs(before_a - before_b)
+    if _RIM_BEFORE_STEP_MODE == "edge_eps":
+        return limit_m if step <= limit_m + EDGE_EPS_M else None
+    return step if over_limit(step, limit_m) else limit_m
 
 
 def feather_toe(comps: dict, patches: dict, batter_at: dict,
@@ -1757,24 +1762,17 @@ def feather_toe(comps: dict, patches: dict, batter_at: dict,
             ground[c] = before_at(c[0], c[1])
         return ground[c]
 
-    def binds(c, n) -> bool:
-        """Does the edge c-n constrain the feather?  Not when the ground
-        already had it over the limit: see FEATHER_CONFLICT_DEPENDS_ON."""
+    def edge_limit(c, n):
         if binds_on_preexisting:
-            return True
+            return limit_m
         if fixed_at is not None and (fixed_at(*c) is not None
                                      or fixed_at(*n) is not None):
-            return True
-        gc, gn = ground_of(c), ground_of(n)
-        if gc is None or gn is None:
-            return True
-        if _RIM_BEFORE_STEP_MODE == "edge_eps":
-            return abs(gc - gn) <= limit_m + EDGE_EPS_M
-        return not _junction.step_over_limit(abs(gc - gn), limit_m)
+            return limit_m
+        return _rim_edge_limit(ground_of(c), ground_of(n), limit_m, _junction.step_over_limit)
 
     ceil_at, floor_at_ = ({}, {})
     if resolves_toward_ground and pins_hold:
-        ceil_at, floor_at_ = feather_envelopes(natural, at, binds, limit_m)
+        ceil_at, floor_at_ = feather_envelopes(natural, at, edge_limit)
     out["conflicts"] = 0
     out["conflicts_held_by_ground_that_cannot_follow"] = 0
     work = list(height)
@@ -1789,10 +1787,10 @@ def feather_toe(comps: dict, patches: dict, batter_at: dict,
         for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
             n = (c[0] + dx, c[1] + dz)
             hn = at(n)
-            if hn is None or not binds(c, n):
+            if hn is None or (limit := edge_limit(c,n)) is None:
                 continue
-            lo = max(lo, hn - limit_m)
-            hi = min(hi, hn + limit_m)
+            lo = max(lo, hn - limit)
+            hi = min(hi, hn + limit)
         if lo <= hi or not resolves_toward_ground:
             new = min(max(h, lo), hi)
         else:
@@ -2064,16 +2062,11 @@ def close_rim(comps: dict, patches: dict, batter_at: dict, road_cells: set,
         cl = claim_of.get(c)
         return math.inf if cl is None else cl[0]
 
-    def binds(c, n) -> bool:
+    def edge_limit(c, n):
         if fixed_at is not None and (fixed_at(*c) is not None
                                      or fixed_at(*n) is not None):
-            return True
-        bc, bn = before_at(c[0], c[1]), before_at(n[0], n[1])
-        if bc is None or bn is None:
-            return True
-        if _RIM_BEFORE_STEP_MODE == "edge_eps":
-            return abs(bc - bn) <= limit_m + EDGE_EPS_M
-        return not _junction.step_over_limit(abs(bc - bn), limit_m)
+            return limit_m
+        return _rim_edge_limit(before_at(*c), before_at(*n), limit_m, _junction.step_over_limit)
 
     def movable(c) -> bool:
         cl = claim_of.get(c)
@@ -2081,17 +2074,17 @@ def close_rim(comps: dict, patches: dict, batter_at: dict, road_cells: set,
                 and c not in road_cells)
 
     def violated(c) -> bool:
-        """Does `c` stand in a pair the rim gate CHARGES: a binding edge over
-        the limit with at least one side this write's own sample?"""
+        """Does `c` have an unsafe new or worsened edge touching this write?"""
         hc = height(c)
         if hc is None:
             return False
         mine = c in batter_at or c in road_cells
         for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
             n = (c[0] + dx, c[1] + dz)
-            if (mine or n in batter_at or n in road_cells) and binds(c, n):
+            if ((mine or n in batter_at or n in road_cells)
+                    and (limit := edge_limit(c,n)) is not None):
                 hn = height(n)
-                if hn is not None and abs(hc - hn) > limit_m + EDGE_EPS_M:
+                if hn is not None and abs(hc - hn) > limit + EDGE_EPS_M:
                     return True
         return False
 
@@ -2127,13 +2120,13 @@ def close_rim(comps: dict, patches: dict, batter_at: dict, road_cells: set,
             lo, hi = -math.inf, math.inf
             for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                 n = (c[0] + dx, c[1] + dz)
-                if not binds(c, n):
+                if (limit := edge_limit(c,n)) is None:
                     continue
                 if movable(n) and lat_of(n) > lc and n not in unclosable:
                     continue          # further out: it answers to this cell
                 hn = height(n)
                 if hn is not None:
-                    lo, hi = max(lo, hn - limit_m), min(hi, hn + limit_m)
+                    lo, hi = max(lo, hn - limit), min(hi, hn + limit)
             if lo - EDGE_EPS_M <= cur <= hi + EDGE_EPS_M:
                 continue
             lat, y = claim_of[c]
@@ -2203,9 +2196,9 @@ def close_rim(comps: dict, patches: dict, batter_at: dict, road_cells: set,
             for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                 n = (c[0] + dx, c[1] + dz)
                 if (n not in queued and n not in unclosable and movable(n)
-                        and lat_of(n) > lc and binds(c, n)):
+                        and lat_of(n) > lc and (limit := edge_limit(c,n)) is not None):
                     hn = height(n)
-                    if hn is not None and abs(hn - new) > limit_m + EDGE_EPS_M:
+                    if hn is not None and abs(hn - new) > limit + EDGE_EPS_M:
                         heapq.heappush(heap, (lat_of(n), n))
                         queued.add(n)
         out["rounds"] = rnd + 1
@@ -2285,10 +2278,10 @@ def close_rim(comps: dict, patches: dict, batter_at: dict, road_cells: set,
         for c, target in encoded.items():
             for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                 n = (c[0] + dx, c[1] + dz)
-                if binds(c, n):
+                if (limit := edge_limit(c,n)) is not None:
                     hn = proposed(n)
-                    if (hn is None or abs(target - hn) > limit_m + EDGE_EPS_M
-                            or _junction.step_over_limit(abs(target - hn), limit_m)):
+                    if (hn is None or abs(target - hn) > limit + EDGE_EPS_M
+                            or _junction.step_over_limit(abs(target - hn), limit)):
                         return False
         for c in encoded:
             for dx in (-1, 0, 1):
@@ -2333,7 +2326,7 @@ def close_rim(comps: dict, patches: dict, batter_at: dict, road_cells: set,
             coupled["outcomes"]["bounded"] = coupled["outcomes"].get("bounded", 0) + 1
             break
         result = continue_component(
-            c, height=height, band=coupled_band, binds=binds, limit_m=limit_m,
+            c, height=height, band=coupled_band, edge_limit=edge_limit,
             validate=coupled_valid, max_cells=min(RIM_COUPLED_MAX_CELLS, remaining))
         coupled["attempts"] += 1
         coupled["visited"] += len(result["cells"])
@@ -10887,9 +10880,10 @@ def selftest_rim_before_resolution(verbose: bool = True) -> dict:
                 ("foreign_band_short", "closure", was, "band"),
                 ("genuinely_preexisting", "closure", was, "preexisting")):
             _RIM_BEFORE_STEP_MODE = mode
-            move = 0.5 if solver == "feather" else 0.0173
+            move = (0.5 if solver == "feather" else
+                    -0.0173 if protection == "preexisting" else 0.0173)
             seam = (2, 0) if solver == "feather" else (1, 0)
-            over = 2.0 * quantum if protection == "preexisting" else excess
+            over = 0.1 if protection == "preexisting" else excess
 
             def ground(x, z):
                 return 40.0 + lim + over if (x, z) == seam else 40.0
