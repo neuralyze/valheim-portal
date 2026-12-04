@@ -263,6 +263,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An overgrade road with both a measured terrain pinch and incompatible
   bridge banks can try a detour without changing the grade limit or terminal
   handoffs. The detour must pass the ordinary terrain and writer checks.
+- Live and saved-world road censuses use measured ground outside the named
+  terrain window. They refuse missing or conflicting measurements instead
+  of clamping to the window edge and misclassifying obstacles.
 - North frontier selection refuses roads above their grade limit after
   the joint solve, even when the writer's water check passes.
 - Road dispatch refuses a merged plan missing the north itinerary's trunk

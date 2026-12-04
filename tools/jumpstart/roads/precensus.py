@@ -1804,6 +1804,35 @@ def require_field(args) -> str:
     return str(path)
 
 
+def _measured_ground(fields, patch):
+    """Use the named field within its sample lattice, never its clamped edge."""
+    preferred = worldseed.resolve(fields, patch)
+    alternates = sorted((f for f in fields.values()
+                         if f is not preferred and f.step == preferred.step),
+                        key=lambda f: f.id)
+
+    def covers(f, x, z):
+        x0, z0 = f.x0, f.z0
+        extent = (f.n - 1) * f.step
+        return x0 <= x <= x0 + extent and z0 <= z <= z0 + extent
+
+    def ground(x, z):
+        if covers(preferred, x, z):
+            y = preferred.bilinear(x, z)
+            if math.isfinite(y):
+                return y
+            raise ValueError(f"unread census ground at ({x:g}, {z:g}) in {preferred.id}")
+        values = [(f.id, f.bilinear(x, z)) for f in alternates if covers(f, x, z)]
+        if not values or not all(math.isfinite(y) for _, y in values):
+            raise ValueError(f"unread census ground at ({x:g}, {z:g}) outside {preferred.id}")
+        heights = [y for _, y in values]
+        if max(heights) - min(heights) > 1e-4:
+            raise ValueError(f"census ground windows disagree at ({x:g}, {z:g}): {values}")
+        return heights[0]
+
+    return ground
+
+
 NETWORK_CENSUS_SUFFIX = "-census.json"
 
 
@@ -2188,10 +2217,10 @@ def main() -> int:
         print(f"{len(rows)} ZDO rows from {zdos}")
         parts: list[Census] = []
         for s in segs:
-            f = worldseed.resolve(fld, s.get("patch"))
             cen = census_from_save(
                 Path(args.zdos), s["nodes"], band_half_m=args.band,
-                ground_of=f.bilinear, name_prefix=f"save-{s['id']}",
+                ground_of=_measured_ground(fld, s.get("patch")),
+                name_prefix=f"save-{s['id']}",
                 world=world, seed=seed, fingerprint=args.fingerprint,
                 rows=rows)
             out = Path(args.out or CENSUS_DIR) / f"{world}-{s['id']}-save.json"
@@ -2268,6 +2297,15 @@ def main() -> int:
         from live import LiveBuilder  # noqa: PLC0415
         import field as fieldmod  # noqa: PLC0415
         fld = fieldmod.load(require_field(args))
+        ground_by_patch = {}
+        # Refuse an unread scan centre before opening a live writer.
+        for _label, patch, cells in todo:
+            if cells:
+                if patch not in ground_by_patch:
+                    ground_by_patch[patch] = _measured_ground(fld, patch)
+                ground = ground_by_patch[patch]
+                for cell in cells:
+                    ground(*cell_centre(*cell))
         parts: list[Census] = []
         with LiveBuilder(actor=args.actor, dry=args.dry) as b:
             for label, patch, cells in todo:
@@ -2275,19 +2313,13 @@ def main() -> int:
                     print(f"{label}: every band cell already read -- "
                           f"nothing to read")
                     continue
-                # `worldseed.resolve` is the established accessor for a patch
-                # window, and it is used rather than indexing the dict because
-                # a patch name that is not a window key (an alias, or a leg
-                # planned on the trunk field) resolves there and would be a
-                # silent fallback to "whatever came first" here.
-                f = worldseed.resolve(fld, patch)
                 # A READING ADDED TO A REUSED ONE IS NAMED APART FROM IT:
                 # `Census.merge` keeps the first body of a name, so a new
                 # reading under an old name would be dropped as a duplicate.
                 name = (label.replace(":", "-") if base is None
                         else f"{label.replace(':', '-')}+{stamp}")
                 cen = survey(b.srv, None, cells=cells, band_half_m=args.band,
-                             ground_of=f.bilinear, builder=b,
+                             ground_of=ground_by_patch[patch], builder=b,
                              name_prefix=f"census-{name}",
                              world=world, seed=seed)
                 out = out_dir / f"{world}-{name}.json"
