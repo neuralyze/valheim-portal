@@ -243,6 +243,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not on a future foundation plane. Planned pads still inform arrival checks.
 - Singleton foundation keep-outs use the centre stored in the terrain write,
   even when no clearing record exists or an earlier reservation disagrees.
+- Road approaches limit cuts and fills against the measured edge of a laid
+  foundation, without moving the pad or weakening the terrain checks.
 - Road terrain keep-outs and clearance use the same location snapshot that
   passed seed validation, without reopening the dump during either check.
 - Crossing previews and the road writer keep both bank join planes outside

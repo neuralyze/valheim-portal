@@ -5067,6 +5067,22 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
                 continue
             t = min(1.0, max(0.0, ((sx - ax) * dx + (sz - az) * dz) / length2))
             target = y0 + t * (y1 - y0)
+            if live_delta_at is not None and pad_keepouts.levelled:
+                # The walk's datum does not describe the side of a laid apron.
+                # Back off the cut or fill toward the current surface where
+                # it would open a step against an immutable pad vertex.
+                before_y = g + live_delta_at(float(sx), float(sz))
+                for nx, nz in ((sx - 1, sz), (sx + 1, sz),
+                               (sx, sz - 1), (sx, sz + 1)):
+                    if (nx, nz) not in pad_keepouts.levelled:
+                        continue
+                    base = appliedmod.generated_at(patches, float(nx), float(nz))
+                    if base is None:
+                        continue  # The unchanged rim gate refuses unread edges.
+                    fixed_y = base + live_delta_at(float(nx), float(nz))
+                    allowance = max(abs(before_y - fixed_y),
+                                    BATTER_GRADE * PROFILE_FEEDBACK_MARGIN)
+                    target = min(max(target, fixed_y - allowance), fixed_y + allowance)
             fr = foreign_road(float(sx), float(sz))
             if fr is not None and (fr["paved"] or
                                     foreign_out_of_band(fr, target) > EDGE_EPS_M):

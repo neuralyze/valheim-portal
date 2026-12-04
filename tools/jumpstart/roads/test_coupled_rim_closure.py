@@ -268,6 +268,32 @@ class EmittedRimTests(unittest.TestCase):
         judged = R.judge_ordered_rim(road, comps, stats, patches, live, pads, {}, [], "factory")
         self.assertEqual(judged["rim"]["verdict"], "CLEAR")
 
+    def test_approach_cut_preserves_walkable_side_edge_to_laid_apron(self):
+        laid = {(x, z): "site" for x in range(8, 17) for z in range(-4, 5)}
+        pads = R.PadKeepOut([("site", 12., 0., 4., 4.)], [],
+                            {"site": {"levelled": True, "pad_y": 40.}}, laid)
+        road = dict(id="trunk", nodes=[[-12., 0.], [4., 0.]], profile_y=[40., 40.],
+                    is_bridge=[False, False], width_m=2., connection_collar=False)
+        zones = R.segment_zones(road["nodes"], road["is_bridge"], road["width_m"])
+        ground = lambda x, z: 40.3 if x >= 7 else 40.
+        patches = {f"z_{x}_{z}": R._flat_patch(x, z, ground) for x, z in zones}
+
+        def pad_delta(x, z):
+            if (x, z) == (8, 1):
+                return .52
+            return -.3 if (x, z) in laid else 0.
+
+        comps, stats = R.stamp(road, patches, zones, pads, live_delta_at=pad_delta)
+        judged = R.judge_ordered_rim(
+            road, comps, stats, patches, self.Predecessor(pad_delta), pads, {}, [], "factory")
+        self.assertEqual(judged["arrivals"], [])
+        writes = {(x, z): d for x, z, d in R.encoded_height_vertices(comps)}
+        self.assertNotIn((8, 1), writes)
+        self.assertLess(writes[7, 1], 0.)
+        step = abs(ground(8, 1) + pad_delta(8, 1) - (ground(7, 1) + writes[7, 1]))
+        self.assertFalse(J.step_over_limit(step, J.SLIDE_PER_M), step)
+        self.assertEqual(judged["rim"]["verdict"], "CLEAR")
+
     def test_rim_does_not_charge_a_nonowning_boundary_sample(self):
         west, east = R.tcdata.Compiler(0, 0), R.tcdata.Compiler(1, 0)
         west.set_height(R.tcdata.PITCH - 1, R.tcdata.PITCH // 2, 1.0)
