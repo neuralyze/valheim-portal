@@ -5612,16 +5612,13 @@ def refused_at_of(st: dict) -> dict[tuple[int, int], set]:
 
 
 def judge_rim(seg: dict, comps: dict, st: dict, patches: dict, live,
-              pad_keepouts: "PadKeepOut", plans_by_write: dict) -> dict:
-    """THE RIM GATE OVER ONE RASTERISATION, as `main` judges it and as the
-    profile feedback judges every candidate (PROFILE_FEEDBACK_DEPENDS_ON):
-    `junction.rim_transfer` over the samples `comps` moves, the rows a planned
-    pad is owed set aside, and every remaining caused row labelled with its
-    owner by `rim_step_owner`.  PURE over its arguments; prints nothing.
-    Returns `rim` (as `rim_transfer`, minus the owed rows), `labels` (one per
-    `rim["caused_rows"]`), `rim_owed`, the taken maps, the count of moved
-    samples with no generated height and `height_after`, the surface this
-    write leaves."""
+              pad_keepouts: "PadKeepOut | None", plans_by_write: dict) -> dict:
+    """Judge the raster's emitted rim against the actual predecessor.
+
+    Pass pad keep-outs only for prospective planning against future pad
+    surfaces, never to authorize this write. In that mode, owed steps are
+    reported separately. Each remaining caused row is labelled by owner.
+    """
     sys.path.insert(0, str(HERE))
     import junction as junctionmod                        # noqa: PLC0415
     taken_after: dict[tuple[int, int], float] = {}
@@ -5665,9 +5662,10 @@ def judge_rim(seg: dict, comps: dict, st: dict, patches: dict, live,
         union is applied AFTER this gate, so `comps` is this write alone
         -- see RIM_AFTER_SURFACE_DEPENDS_ON for the T8 phantom that read.
         """
-        future = pad_keepouts.finished_y(sx, sz)
-        if future is not None:
-            return future
+        if pad_keepouts is not None:
+            future = pad_keepouts.finished_y(sx, sz)
+            if future is not None:
+                return future
         return rim_height_after(sx, sz, _gen_at(sx, sz), comps,
                                 live.delta_at)
 
@@ -5682,11 +5680,9 @@ def judge_rim(seg: dict, comps: dict, st: dict, patches: dict, live,
                                    # is an owner nobody read.
                                    top=max(40, 8 * (len(taken_after) + len(minor_after))),
                                    minor_after=minor_after)
-    # A CAUSED STEP WHOSE RIM IS A PAD THE BUILD LAYS NEXT is judged against
-    # that pad's datum -- see PLANNED_PAD_RIM_DEPENDS_ON.  The rows owed are
-    # recorded on the write (`rim.owed_to_planned_pads`), not dropped.
-    _rim_kept, rim_owed = planned_pad_owed(rim["caused_rows"], pad_keepouts,
+    _rim_kept, rim_owed = (planned_pad_owed(rim["caused_rows"], pad_keepouts,
                                            junctionmod.SLIDE_PER_M)
+                          if pad_keepouts is not None else (rim["caused_rows"], []))
     if rim_owed:
         _left = rim["caused"] - len(rim_owed)
         rim = {**rim, "caused_rows": _rim_kept, "caused": _left,
@@ -9497,10 +9493,13 @@ def prior_arrival_judgement(seg: dict | None, prior: list[dict],
 def judge_ordered_rim(seg: dict, comps: dict, st: dict, patches: dict,
                       live, pad_keepouts: "PadKeepOut", plans_by_write: dict,
                       prior_roads: list[dict], actor: str) -> dict:
-    """Judge one candidate against its actual predecessor and affected walks."""
-    judged = judge_rim(seg, comps, st, patches, live, pad_keepouts,
-                       plans_by_write)
-    after = judged["height_after"]
+    """Judge the actual rim, and separately check planned arrival walks."""
+    judged = judge_rim(seg, comps, st, patches, live, None, plans_by_write)
+    emitted = judged["height_after"]
+
+    def after(x, z):
+        future = pad_keepouts.finished_y(x, z)
+        return emitted(x, z) if future is None else future
 
     def before(x, z):
         gen = appliedmod.generated_at(patches, float(x), float(z))
@@ -13249,26 +13248,11 @@ def main() -> int:
     # heights come from the patches this run already scanned plus the ledger's
     # own blobs.  No second world, no prior save, no reference artefact.
     _judged = _judge_rim(comps, st)
-    rim, labels, rim_owed = (_judged["rim"], _judged["labels"],
-                             _judged["rim_owed"])
+    rim, labels = _judged["rim"], _judged["labels"]
     taken_after, taken_now, taken_gen = (_judged["taken_after"],
                                          _judged["taken_now"],
                                          _judged["taken_gen"])
     rim_gen_missing = _judged["rim_gen_missing"]
-    _height_after = _judged["height_after"]
-    # A CAUSED STEP WHOSE RIM IS A PAD THE BUILD LAYS NEXT is judged against
-    # that pad's datum -- see PLANNED_PAD_RIM_DEPENDS_ON.  The rows owed are
-    # recorded on the write (`rim.owed_to_planned_pads`), not dropped.
-    if rim_owed:
-        _by_pad: dict[str, int] = {}
-        for _r in rim_owed:
-            _by_pad[_r["planned_pad"]] = _by_pad.get(_r["planned_pad"], 0) + 1
-        _w = max(rim_owed, key=lambda r: r["step_after_pad_m"])
-        print(f"rim owed to planned pads: {len(rim_owed)} caused step(s) "
-              f"stand inside a pad the build lays next {_by_pad}; against "
-              f"its datum the worst is {_w['step_after_pad_m']} m at "
-              f"{_w['rim_xz']} ({_w['step_after_m']} m on today's ground) "
-              f"-- see PLANNED_PAD_RIM_DEPENDS_ON")
     by_owner: dict[str, dict] = {}
     for r, lab in zip(rim["caused_rows"], labels):
         o = by_owner.setdefault(lab, {"steps": 0, "worst_m": 0.0, "at": None})
@@ -14314,16 +14298,6 @@ def main() -> int:
                       "worst_caused_m": rim["worst_caused_m"],
                       "worst_caused_at": rim["worst_caused_at"],
                       "pre_existing_rows": rim["pre_existing_rows"][:12],
-                      # PLANNED_PAD_RIM_DEPENDS_ON: the steps this write
-                      # leaves against ground a pad lays next, as a debt
-                      # that pad discharges.
-                      "owed_to_planned_pads": [
-                          {k: r[k] for k in ("rim_xz", "taken_xz",
-                                             "planned_pad", "pad_y",
-                                             "step_after_m",
-                                             "step_after_pad_m")}
-                          for r in rim_owed[:40]],
-                      "owed_to_planned_pads_count": len(rim_owed),
                   },
                   "merged_from_file_lines": {
                       f"{z[0]},{z[1]}": [{"file_line": pr["file_line"],

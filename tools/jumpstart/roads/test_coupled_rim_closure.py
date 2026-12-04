@@ -235,6 +235,39 @@ class EmittedRimTests(unittest.TestCase):
         self.assertEqual(judged["rim"]["verdict"], "REFUSED")
         self.assertEqual(judged["height_after"](0, 0), 40.0 + level + smooth)
 
+    def test_ordered_rim_refuses_unsafe_edge_to_unbuilt_pad(self):
+        # T7's decoded Stenvik rim, translated to one compiler's centre.
+        patch = R._flat_patch(0, 0, lambda x, z: {
+            (0, 0): 48.7086, (1, 0): 48.625,
+        }.get((x, z), 47.0713))
+        comp = R.tcdata.Compiler(0, 0)
+        i = R.tcdata.PITCH // 2
+        comp.set_height(i, i, 47.0713 - 48.7086)
+        pads = R.pad_keepouts_from_chain([], [], planned=[
+            dict(site_id="house", name="house", x=1., z=0., hw=.25,
+                 hd=.25, datum_y=46.29, role="site_pad", planned=True),
+        ])
+        self.assertEqual(pads.finished_y(1, 0), 46.29)
+        self.assertIsNone(pads.finished_y(0, 0))
+        road = dict(id="trunk", nodes=[[-28., 0.], [0., 0.]],
+                    profile_y=[47.0713, 47.0713], is_bridge=[False, False], width_m=6.)
+        stats = {"clip_at": [], "ray_skip_at": [], "closure_refused_at": []}
+        comps, patches = {(0, 0): comp}, {"z_0_0": patch}
+        judged = R.judge_ordered_rim(
+            road, comps, stats, patches, self.Predecessor(0.), pads, {}, [], "factory")
+        rim = judged["rim"]
+        self.assertEqual(rim["verdict"], "REFUSED")
+        edge, = (r for r in rim["caused_rows"]
+                 if r["taken_xz"] == [0, 0] and r["rim_xz"] == [1, 0])
+        self.assertAlmostEqual(edge["step_after_m"], 1.5537)
+        self.assertAlmostEqual(judged["height_after"](1, 0), 48.625)
+
+        # If the predecessor has already brought the neighbour down to the
+        # written road, then the actual emitted edge is walkable.
+        live = self.Predecessor(lambda x, z: 47.0713 - 48.625 if (x, z) == (1, 0) else 0.)
+        judged = R.judge_ordered_rim(road, comps, stats, patches, live, pads, {}, [], "factory")
+        self.assertEqual(judged["rim"]["verdict"], "CLEAR")
+
     def test_rim_does_not_charge_a_nonowning_boundary_sample(self):
         west, east = R.tcdata.Compiler(0, 0), R.tcdata.Compiler(1, 0)
         west.set_height(R.tcdata.PITCH - 1, R.tcdata.PITCH // 2, 1.0)

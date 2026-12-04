@@ -239,6 +239,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   full fit and unchanged writer checks.
 - Crossing geography rejects unsafe ground steps caused by small compiler
   writes, even when the writes are too small to change terrain ownership.
+- Road writes judge rim steps on current terrain and the emitted compiler,
+  not on a future foundation plane. Planned pads still inform arrival checks.
 - Crossing previews and the road writer keep both bank join planes outside
   the protected deck strip, even when a skewed span rounds its projection.
 - A measured bridge-bank centre outside the held deck's cut/fill band rules
