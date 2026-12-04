@@ -258,6 +258,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   retry can no longer replace a grade-eligible profile.
 - Water recovery tries later measured bank contacts when one is refused by
   the plan, without treating a refused contact as a writer-approved route.
+- Explicit ordinary bank contacts keep their retry identity, so a refused
+  fallback no longer hides other eligible attachments to the same landing.
 - North frontier selection refuses roads above their grade limit after
   the joint solve, even when the writer's water check passes.
 - Road dispatch refuses a merged plan missing the north itinerary's trunk

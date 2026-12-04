@@ -2650,10 +2650,7 @@ def _read_bank_contacts(seg):
             or metadata.get("geometry_sha256") != _bank_contact_geometry(seg)):
         return None
     selected = metadata.get("selected")
-    if (isinstance(selected, dict)
-            and any(isinstance(contact, dict) for contact in selected.values())):
-        return selected
-    return None
+    return selected if isinstance(selected, dict) and selected else None
 
 
 def _water_standoff_blocks_owned_path(seg, corr, water_forbid, hard_forbid):
@@ -2868,8 +2865,8 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
     Local overrides never move another leg's shared anchor or terminal datum.
     Each candidate repeats A*, clearance, full profile and native pad closure.
     Exhaustion names the numerical refusal, not global infeasibility.
-    `bank_contacts_excluded` is a solve-local list of exact optional contact
-    combinations already refused by the writer. It neither changes the native
+    `bank_contacts_excluded` is a solve-local list of exact bank attachment
+    choices already refused by the plan or writer. It neither changes the native
     eligible catalog nor grants any new contact, geometry or physical bound.
     `_terminal_search` may carry base edge costs across retries of this contact.
     """
@@ -2985,14 +2982,17 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                         "retained the original relaxed fit" if exhausted else
                         "rebuilt at an eligible contact with the same bank or pad "
                         "after a full-line terminal or grade refusal")}
-        selected = {
-            end: copy.deepcopy(contact) for end, contact in ends.items()
-            if (not isinstance(contact, dict) or np.array_equal(
-                contact["xz"], (result.get("search_contacts") or {}).get(end)))}
-        if any(isinstance(contact, dict) for contact in selected.values()):
+        contacts = result.get("search_contacts") or {}
+        owners = result.get("terminal_owners") or {}
+        # An explicit ordinary contact is also a catalogue choice. Retain the
+        # request, not inferred coordinates from an implicit snap or a trim.
+        if (any(end in measured_contacts and end in owners for end in ends)
+                and all(np.array_equal(contact["xz"] if isinstance(contact, dict)
+                                       else contact, contacts.get(end))
+                        for end, contact in ends.items())):
             result["bank_contacts"] = {
                 "geometry_sha256": _bank_contact_geometry(result),
-                "selected": selected}
+                "selected": copy.deepcopy(ends)}
         if joint is not None:
             joint.clear()
             joint.update(state)
