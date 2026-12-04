@@ -245,6 +245,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reservations while preserving their footprints and planned arrivals.
 - Optional road batter leaves room for a later foundation apron when its
   write would freeze an unsafe step at the planned pad's edge.
+- Road arrivals retain their walkway while optional apron grading searches
+  heights that work against both current ground and future foundations.
 - Singleton foundation keep-outs use the centre stored in the terrain write,
   even when no clearing record exists or an earlier reservation disagrees.
 - Road approaches limit cuts and fills against the measured edge of a laid

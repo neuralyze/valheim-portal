@@ -2008,13 +2008,15 @@ def bank_end_run(ends, X: np.ndarray, Z: np.ndarray,
 def close_rim(comps: dict, patches: dict, batter_at: dict, road_cells: set,
               claim_of: dict, st: dict, limit_m: float, *, before_at,
               refuse, foreign, edge_m: float, grade: float, refeather,
-              record=None, fixed_at=None,
+              record=None, fixed_at=None, target_bounds=None,
               max_rounds: int = RIM_CLOSURE_ROUNDS) -> dict:
     """Close the caused steps at this write's rim that no ray owned.  See
     RIM_CLOSURE_DEPENDS_ON.  `claim_of[(sx, sz)] = (lat, y)` of the nearest
     foot for every cell within reach; `refuse(sx, sz, generated, delta)` is
     the stamp's own `refusal`; `foreign(sx, sz)` is `foreign_road`.
     `before_at=None` uses the immutable generated patches as the predecessor.
+    `target_bounds(x, z, g)` gives additional height bounds from future
+    ownership. A trial still has to pass `refuse` on its own height.
     `record(cell, cause, height_m)`, when given, is told every cell a gate
     forbade the closure to lay, once, under that gate's cause, with the
     height over generated ground the closure asked (`clip_at`'s shape)."""
@@ -2166,6 +2168,18 @@ def close_rim(comps: dict, patches: dict, batter_at: dict, road_cells: set,
             delta = new - g
             cause = ("over_clamp" if abs(delta) > tcdata.CLAMP_M
                      else refuse(float(c[0]), float(c[1]), g, delta))
+            if cause == "pad_future_fringe" and target_bounds is not None:
+                floor, ceiling = target_bounds(*c, g)
+                lower, upper = max(lo, floor), min(hi, ceiling)
+                if lower <= upper:
+                    trial = min(max(cur, lower), upper)
+                    if not ((trial - cur) * (cur - b) < 0.0
+                            and (trial - b) * (cur - b) >= 0.0):
+                        delta = trial - g
+                        cause = ("over_clamp" if abs(delta) > tcdata.CLAMP_M
+                                 else refuse(float(c[0]), float(c[1]), g, delta))
+                        if cause is None:
+                            new = trial
             if cause is not None:
                 # A FACE A GATE FORBADE THE CLOSURE TO LAY is that gate's, and
                 # is recorded under its cause so the rim owner names it
@@ -2234,6 +2248,9 @@ def close_rim(comps: dict, patches: dict, batter_at: dict, road_cells: set,
                 flo, fhi = min(flo, fr["surface"]), max(fhi, fr["surface"])
             lo, hi = max(lo, flo), min(hi, fhi)
         lo, hi = max(lo, g - tcdata.CLAMP_M), min(hi, g + tcdata.CLAMP_M)
+        if target_bounds is not None:
+            floor, ceiling = target_bounds(*c, g)
+            lo, hi = max(lo, floor), min(hi, ceiling)
         # The native water predicate's entire legal interval is convex. Keep
         # its strict upper endpoint strict, then recheck the encoded candidate.
         if g < WATER_LEVEL_M:
@@ -4092,10 +4109,32 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
         current_delta = 0. if live_delta_at is None else live_delta_at(x, z)
         if abs(delta - current_delta) <= appliedmod.AUTHOR_TOLERANCE_M:
             return False
-        target = generated + delta
-        return any(_junction.step_over_limit(
-            abs(datum - target), max(_junction.SLIDE_PER_M, abs(old - target)))
+        current, target = generated + current_delta, generated + delta
+        limit = _junction.SLIDE_PER_M
+        return any(
+            _junction.step_over_limit(abs(old - target), max(limit, abs(old - current)))
+            or _junction.step_over_limit(abs(datum - target), max(limit, abs(old - target)))
             for old, datum in edges)
+
+    def future_pad_bounds(x: int, z: int, generated: float) -> tuple[float, float]:
+        lo, hi = -math.inf, math.inf
+        if tcdata.zone_of(x, z) not in future_pad_zones:
+            return lo, hi
+        edges = future_pad_edges(x, z)
+        if not edges:
+            return lo, hi
+        limit = _junction.SLIDE_PER_M
+        current = generated if live_delta_at is None else generated + live_delta_at(x, z)
+        for old, datum in edges:
+            span = max(limit, abs(old - current))
+            lo, hi = max(lo, old - span), min(hi, old + span)
+            # The future step must either fit the limit or be no worse
+            # than the step the current pad edge already has at this target.
+            if datum < old:
+                hi = min(hi, max(datum + limit, (datum + old) / 2.0))
+            elif datum > old:
+                lo = max(lo, min(datum - limit, (datum + old) / 2.0))
+        return lo, hi
 
     def foreign_road(wx: float, wz: float):
         """ANOTHER road's claim on this cell, read as FOREIGN_BATTER_DEPENDS_ON
@@ -5063,9 +5102,12 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
         future = pad_keepouts.finished_y(sx, sz, only=foundation_sids)
         if future is not None:
             return future
-        if live_delta_at is not None and (sx, sz) in pad_keepouts.levelled:
+        if (live_delta_at is not None and (sx, sz) in pad_keepouts.levelled
+                or pad_keepouts.finished_y(sx, sz) is not None):
+            # Other reservations own the ground as it is, not an unlaid plane.
             g = appliedmod.generated_at(patches, float(sx), float(sz))
-            return None if g is None else g + live_delta_at(float(sx), float(sz))
+            if g is not None:
+                return g if live_delta_at is None else g + live_delta_at(float(sx), float(sz))
         return None
 
     # A pad approach is part of the road, not the unmeasured natural gap
@@ -5076,8 +5118,9 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
     st["approach_samples"] = 0
     approach_cells = set()
     earth_limit = min(float(seg.get("max_cf_m", tcdata.CLAMP_M)), tcdata.CLAMP_M)
-    for walk in (pad_keepouts.arrival_walks(seg)
-                 if batter_m and _APPROACH_GRADING else []):
+    walks = pad_keepouts.arrival_walks(seg) if batter_m and _APPROACH_GRADING else ()
+    walk_vertices = {point for walk in walks for point in arrival_walk_vertices(walk)}
+    for walk in walks:
         vertices = walk["vertices"]
         inside = set(walk["inside"])
         stop = next((i for i, v in enumerate(vertices) if v in inside), None)
@@ -5138,10 +5181,16 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
                 continue
             gx, gy = tcdata.vertex_mask_index(*comp.centre, sx, sz)
             comp.set_height(gx, gy, delta)
-            road_cells.add((sx, sz))
-            approach_cells.add((sx, sz))
-            batter_at.pop((sx, sz), None)
-            road_written.append((float(sx), float(sz)))
+            cell = (sx, sz)
+            approach_cells.add(cell)
+            if cell in walk_vertices:
+                road_cells.add(cell)
+                batter_at.pop(cell, None)
+                road_written.append((float(sx), float(sz)))
+            else:
+                # The expanded apron is earthwork, not a walked height pin.
+                # Let the rim solver adjust it without moving any walk vertex.
+                batter_at[cell] = (zx, zz, gx, gy, g)
             if (sx, sz) not in written_set:
                 written.append((float(sx), float(sz)))
                 written_set.add((sx, sz))
@@ -5431,6 +5480,7 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
                       grade=batter_grade,
                       refeather=_refeather,
                       fixed_at=protected_surface_y,
+                      target_bounds=future_pad_bounds if future_pad_zones else None,
                       record=(_record if _CLOSURE_REFUSALS_MODE == "recorded"
                               else None))
             # THE CELLS THE CLOSURE WROTE ARE WRITTEN BATTER, for every

@@ -294,6 +294,29 @@ class EmittedRimTests(unittest.TestCase):
         self.assertFalse(J.step_over_limit(step, J.SLIDE_PER_M), step)
         self.assertEqual(judged["rim"]["verdict"], "CLEAR")
 
+    def test_arrival_apron_grades_side_cells_without_losing_the_walk(self):
+        pads = R.pad_keepouts_from_chain([], [], planned=[
+            dict(site_id="villa", name="villa", x=-13.2, z=-22., hw=10.95,
+                 hd=10.6, datum_y=39.1, role="site_pad", planned=True),
+        ])
+        road = dict(id="trunk", nodes=[[18., 0.], [-.5, 0.]], profile_y=[40.25, 40.],
+                    is_bridge=[False, False], width_m=6., terminal_caps=[False, True])
+        zones = sorted(set(R.segment_zones(road["nodes"], road["is_bridge"], road["width_m"]))
+                       | pads.approach_zones(road))
+
+        live = self.Predecessor(0.)
+        for x0, z0, rise, falloff in ((-9, -10, 1.5, .52), (-8, -11, 1.25, .42)):
+            with self.subTest(ridge=(x0, z0)):
+                def ground(x, z):
+                    ridge = max(0., rise - falloff * (abs(x - x0) + abs(z - z0)))
+                    return 40. + .075 * max(-12, min(z, 0)) + ridge
+
+                patches = {f"z_{x}_{z}": R._flat_patch(x, z, ground) for x, z in zones}
+                comps, stats = R.stamp(road, patches, zones, pads, live_delta_at=live.delta_at)
+                judged = R.judge_ordered_rim(road, comps, stats, patches, live, pads, {}, [], "factory")
+                self.assertEqual(judged["arrivals"], [])
+                self.assertEqual(judged["rim"]["verdict"], "CLEAR", judged["rim"]["caused_rows"])
+
     def test_road_before_pad_closes_rim_to_actual_reserved_ground(self):
         pads = R.pad_keepouts_from_chain([], [], planned=[
             dict(site_id="house", name="house", x=10.5, z=-7.5, hw=10.,
