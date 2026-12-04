@@ -113,6 +113,31 @@ class BankLevelRunTests(unittest.TestCase):
         self.assertFalse(result["ok"], "a crossing approach may not grade under the deck")
         self.assertEqual(result["stage"], "approach_writer")
 
+    def test_cardinal_deck_edge_has_an_exact_bank_refusal_witness(self):
+        bank = (32., 0.)
+        other = (12., 0.)
+        nodes = [bank, (34., 0.), (36., 0.), (38., 0.), (40., 0.), (42., 0.)]
+        heights = np.full((257, 257), 40.)
+        heights[128, 159] = 39.5  # One metre inside the deck, across a zone seam.
+        field = F.Field("bank-cardinal", 0., 0., 128.5, 1., 257, heights,
+                        np.zeros(heights.shape, dtype=np.uint8))
+        physical = P.PhysicalFields({field.id: field}, {}, keepout_discs=[])
+        path = {"nodes": nodes, "goal_xz": nodes[-1]}
+        result = physical._compile_side(
+            {"id": "bank-cardinal"}, {"xz": bank}, {"xz": other}, 42., path, 0)
+        self.assertFalse(result["ok"], result)
+        edge, = result["why"]["mandatory_deck_rim"]
+        self.assertEqual((edge["taken_xz"], edge["rim_xz"]), ([32, 0], [31, 0]))
+        self.assertEqual((edge["step_before_m"], edge["step_after_m"]), (.5, 2.5))
+
+        # Same protected vertex, same width and ownership: a legal step
+        # still goes through the full compiler with the declared centre.
+        good = physical._compile_side(
+            {"id": "bank-cardinal"}, {"xz": bank}, {"xz": other}, 40.25, path, 0)
+        self.assertTrue(good["ok"], good)
+        self.assertAlmostEqual(physical._delta_at(good["comps"], *bank), .25)
+        self.assertIsNone(physical._delta_at(good["comps"], 31., 0.))
+
     def test_skewed_walked_bank_centre_belongs_to_the_road(self):
         import ribbon
 
