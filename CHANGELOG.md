@@ -256,6 +256,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shadow a relocated terminal.
 - Road water remedies must also meet the authored grade. A drier but steeper
   retry can no longer replace a grade-eligible profile.
+- Water recovery tries later measured bank contacts when one is refused by
+  the plan, without treating a refused contact as a writer-approved route.
 - North frontier selection refuses roads above their grade limit after
   the joint solve, even when the writer's water check passes.
 - Road dispatch refuses a merged plan missing the north itinerary's trunk

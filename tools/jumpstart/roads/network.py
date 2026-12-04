@@ -5412,46 +5412,61 @@ def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
         excluded_contacts = []
         excluded_keys = set()
         cases = [(current, water)]
+        water_count = 0
         while _water_score(water):
             if soft_masks is not None:
                 wet, hard, soft = soft_masks
                 if (np.any(water_mask(water) & ~wet)
                         or np.any(keepout_mask(water) & ~hard)):
-                    return "reservation_grew", len(excluded_contacts), cases
+                    return "reservation_grew", water_count, cases
                 paid = _paid_water_trace(current, corr, soft)
                 tried[-1]["paid_water_search"] = paid
                 if paid is None:
-                    return "unobserved_native_search", len(excluded_contacts), cases
+                    return "unobserved_native_search", water_count, cases
             selected = _read_bank_contacts(current)
             if selected is None:
-                return "no_geometry_bound_contact", len(excluded_contacts), cases
+                return "no_geometry_bound_contact", water_count, cases
             key = _terminal_contact_key(selected)
             if key in excluded_keys:
-                return "repeated_contact", len(excluded_contacts), cases
-            excluded_keys.add(key)
-            excluded_contacts.append(copy.deepcopy(selected))
-            kw = {**base_kw, "bank_contacts_excluded": excluded_contacts}
-            got = attempt(kw, f"{label} bank contact {len(excluded_contacts)}")
-            if got is None:
+                return "repeated_contact", water_count, cases
+            water_count += 1
+            while True:
+                excluded_keys.add(key)
+                excluded_contacts.append(copy.deepcopy(selected))
+                kw = {**base_kw, "bank_contacts_excluded": excluded_contacts}
+                got = attempt(kw, f"{label} bank contact {len(excluded_contacts)}")
+                if got is not None:
+                    break
+                # A downstream plan refusal does not exhaust the catalogue.
+                # Skip only the exact refused contact from this same context;
+                # it has no writer reading to use for water feedback.
+                if last_refused is not None and not changed_context(base_kw, kw):
+                    selected = _read_bank_contacts(last_refused[0])
+                    if selected is not None:
+                        tried[-1]["bank_contacts"] = copy.deepcopy(selected)
+                        key = _terminal_contact_key(selected)
+                        if key in excluded_keys:
+                            return "repeated_contact", water_count, cases
+                        continue
                 if compose:
                     soft_water(current, water, base_kw)
                     if not _water_score(best["ww"]):
-                        return "clear", len(excluded_contacts), cases
-                return "constructor_or_plan_refused", len(excluded_contacts), cases
+                        return "clear", water_count, cases
+                return "constructor_or_plan_refused", water_count, cases
             current, water, _ = got
             cases.append((current, water))
             tried[-1]["bank_contacts"] = copy.deepcopy(_read_bank_contacts(current))
             if not _water_score(water):
-                return "clear", len(excluded_contacts), cases
+                return "clear", water_count, cases
             if changed_context(base_kw, kw):
-                return "remedy_context_changed", len(excluded_contacts), cases
+                return "remedy_context_changed", water_count, cases
             if compose:
                 # This actual alternative may be worse than the globally best
                 # road. Its own refused water, not best.ww, must guide its retry.
                 soft_water(current, water, base_kw)
                 if not _water_score(best["ww"]):
-                    return "clear", len(excluded_contacts), cases
-        return "clear", len(excluded_contacts), cases
+                    return "clear", water_count, cases
+        return "clear", water_count, cases
 
     def soft_water(current, water, base_kw):
         """Pay only the additional water heuristic across a legal fixed path."""

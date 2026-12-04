@@ -131,6 +131,41 @@ class WaterBankContactsTests(unittest.TestCase):
         for name, values in before.items():
             np.testing.assert_array_equal(getattr(corr, name), values)
 
+    def test_plan_refused_contact_does_not_hide_clear_later_contact(self):
+        field, corr, edge, pads = self.fixture()
+        # The writer-time guard sees a protected location beside one of the
+        # routed branches. It is not a change to the connection catalogue.
+        landmark = N.poimod.Poi('protected mound', -2.5, -18.25, 31.1, 13., True, 1)
+
+        def build(**kw):
+            state = {}
+            record = N.build_segment(field, edge, corr, [], census=None, joint=state, **kw)
+            return record, state
+
+        def refusal(candidate):
+            return N.plan_refusal(candidate, [landmark], N.SEED, fld=field)
+
+        with redirect_stdout(StringIO()):
+            initial, joint = build()
+            first = N._read_bank_contacts(initial)
+            blocked, _ = build(bank_contacts_excluded=[first])
+            self.assertEqual(refusal(blocked), 'write_gate')
+            next_contact = N._read_bank_contacts(blocked)
+            clear, _ = build(bank_contacts_excluded=[first, next_contact])
+            self.assertIsNone(refusal(clear))
+            result, _ = N.water_route(
+                field, corr, initial, joint, build=build, refusal=refusal)
+
+        self.assertEqual(N.writer_water(initial, field)['verdict'], 'REFUSED')
+        self.assertEqual(result['writer_water']['verdict'], 'CLEAR')
+        self.assertIsNone(refusal(result))
+        self.assertEqual(result['nodes'], clear['nodes'])
+        self.assertEqual(result['terminal_owners'], initial['terminal_owners'])
+        profile_refit.require_native_profile(result)
+        rim, water, arrivals, walk, clamped = self.decode(result, field, pads)
+        self.assertEqual((rim['rim']['caused'], water['drained_samples'], clamped), (0, 0, 0))
+        self.assertEqual((arrivals, walk['verdict']), ([], 'WALKABLE'))
+
     def test_clear_first_native_contact_and_profile_retry_order_stay_unchanged(self):
         field, corr, edge, _pads = self.fixture(wet=False)
         catalog = N._bank_approach_contacts(edge, 'b', corr, None)
