@@ -160,6 +160,60 @@ class ProtectedFeedbackTests(unittest.TestCase):
         held, _ = net._retry_authored_grade(corr, initial, build, lambda _: 'protected ground')
         self.assertGreater(measure(held), .11)
 
+    def test_water_recovery_can_move_past_a_grade_pinch_and_incompatible_deck(self):
+        corr = _corridor()
+        ii, jj = np.mgrid[:corr.m, :corr.m]
+        x, z = corr.x0 + jj*corr.cell_m, corr.z0 + ii*corr.cell_m
+        corr.forbid = ~(((z == 0.) & (abs(x) <= 94.)) |
+                        ((z == 38.) & (abs(x) <= 52.)) |
+                        ((abs(x) == 52.) & (0. <= z) & (z <= 38.)))
+        original_mask = corr.forbid.copy()
+        a, b = (-94., 0.), (94., 0.)
+        contacts = dict(a=a, b=b)
+
+        def build(*, extra_guidance=None):
+            local = copy.copy(corr)
+            local.guidance = extra_guidance
+            points = list(local.search(a, b))
+            s = np.r_[0., np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
+            crossing, residual = [], []
+            if all(p[1] == 0. for p in points):
+                crossing = [dict(crossing_id='low-channel',
+                                 search_path_before_chord=[(-8., 0.), (0., 0.), (8., 0.)],
+                                 single_H_both_banks=False, legal_deck_y_interval=[50., 40.])]
+                residual = [dict(stations=[points.index((-4., 0.)), points.index((4., 0.))])]
+            road = dict(id='road', cls='trunk', width_m=6., nodes=points,
+                        length_m=float(s[-1]), search_contacts=contacts,
+                        terminal_owners={}, crossings=crossing, is_bridge=[False]*len(points),
+                        residual_infeasible=residual, profile_y=(52. + 24.*s/s[-1]).tolist(),
+                        bank_level=[dict(c, legal_interval=c['legal_deck_y_interval']) for c in crossing])
+            return road, {}
+
+        def refusal(road):
+            return 'incompatible deck' if net.detected_deck_rejection(road) else None
+
+        def clear(_road, _field):
+            return dict(verdict='CLEAR', steps=0, drained=0, worst_m=0., worst_at=None)
+
+        initial, joint = build()
+        recovered, _ = net.water_route(None, corr, initial, joint, build=build,
+                                       refusal=refusal, _read_water=clear)
+        self.assertIsNone(refusal(recovered))
+        self.assertIsNone(net.road_requirements.ground_grade_refusal(
+            net.road_requirements.measure_ground_grade(recovered), 'trunk'))
+        self.assertEqual(recovered['search_contacts'], contacts)
+        np.testing.assert_array_equal(corr.forbid, original_mask)
+
+        def final_refuses_alternate(road, fld):
+            reading = clear(road, fld)
+            if not refusal(road):
+                reading['_judged'] = dict(verdict='REFUSED', steps=1)
+            return reading
+
+        refused, _ = net.water_route(None, corr, initial, joint, build=build,
+                                     refusal=refusal, _read_water=final_refuses_alternate)
+        self.assertIsNotNone(refusal(refused))
+
     def test_interrupted_owned_retry_resumes_without_repricing_completed_paths(self):
         from shore_progress import ShoreProgress
 

@@ -22,10 +22,10 @@ def _corridor(*, basin=False):
     xx, zz = np.meshgrid(axis, axis)
     heights = np.full((n, n), 80.0)
     if basin:
-        # Entirely dry, 28 m deep, and no steeper than the search's .25 ceiling.
+        # Entirely dry, 30 m deep, and no steeper than the search's .25 ceiling.
         # A flat bypass is available above z=128; no water-price change can
         # distinguish either alignment because neither contains a wet cell.
-        heights -= np.maximum(0.0, 28.0 - np.maximum(abs(xx), abs(zz)) * 7.0 / 32.0)
+        heights -= np.maximum(0.0, 30.0 - np.maximum(abs(xx), abs(zz)) * 7.5 / 32.0)
     field = net.fieldmod.Field(
         'span-feedback', 0.0, 0.0, 194.0, step, n,
         heights.astype(np.float32), np.ones((n, n), dtype=np.uint8))
@@ -156,14 +156,15 @@ class SpanRemedyFeedbackTests(unittest.TestCase):
         self.assertFalse(corr.water.any())
         # The bank-to-bottom drop cannot fit trunk grade inside the clamp:
         # even taking the full cut/fill at BOTH ends leaves too much descent.
-        self.assertGreater(28.0 - 2 * net.routemod.CUT_FILL_MAX,
+        bottom = corr.fld.at(0., 0.)
+        self.assertGreater(corr.fld.at(*original[0]) - bottom - 2 * net.routemod.CUT_FILL_MAX,
                            128.0 * net.routemod.GRADE['trunk'])
         first = original.index((-128., 0.))
         last = original.index((128., 0.))
         rec = dict(width_m=6.0, nodes=[list(p) for p in original],
                    crossings=[dict(stations=[first, last], span_m=256.0,
                                    reason='clamp_exceeded',
-                                   water_surface_y=None, gap_min_y=52.0)])
+                                   water_surface_y=None, gap_min_y=bottom)])
         return corr, original, rec
 
     def test_dry_span_feedback_routes_real_search_onto_flat_physical_bypass(self):

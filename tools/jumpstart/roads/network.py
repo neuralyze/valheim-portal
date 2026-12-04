@@ -5145,8 +5145,8 @@ def _grade_preservation_refusal(current: dict, candidate: dict) -> str | None:
     return None
 
 
-def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
-                build, refusal, _read_water=None) -> tuple[dict, dict]:
+def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
+                     build, refusal, _read_water=None) -> tuple[dict, dict]:
     """Route this leg so the writer need not refuse its batter into water.
 
     ASKED OF THE WRITER FIRST (`writer_water`).  A leg the writer would lay
@@ -5608,6 +5608,67 @@ def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
         out["writer_water"]["residual_owner"] = water_owner(
             out, best["ww"], half + reach)
     return out, best["joint"]
+
+
+def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
+                build, refusal, _read_water=None) -> tuple[dict, dict]:
+    """Keep the ordinary result unless a measured grade/deck detour fully clears."""
+    result = _water_route_once(fld, corr, seg, joint, build=build, refusal=refusal,
+                               _read_water=_read_water)
+    road, _ = result
+    residual = road.get("residual_infeasible")
+    contacts = road.get("search_contacts")
+    measure = road_requirements.measure_ground_grade
+    grade_refusal = road_requirements.ground_grade_refusal
+    if (not residual or not contacts or detected_deck_rejection(road) is None
+            or grade_refusal(measure(road), road["cls"]) is None):
+        return result
+    incompatible = [(crossing, trace) for crossing in road["crossings"]
+                    if crossing.get("single_H_both_banks") is False
+                    and (trace := _crossing_search_path(crossing)) is not None]
+    if not incompatible:
+        return result
+    crossing, trace = min(incompatible, key=lambda item:
+                          item[0]["legal_deck_y_interval"][1] - item[0]["legal_deck_y_interval"][0])
+    radius = routemod.footprint_half_m(float(road["width_m"])) + corr.cell_m / 2
+    mask = adjacency_mask(corr, ((x, z, radius) for x, z in trace))
+    reach = writer_batter()[1]
+    mask |= adjacency_mask(corr, ((x, z, radius + reach)
+        for pinch in residual for x, z in
+        road["nodes"][pinch["stations"][0]:pinch["stations"][1] + 1]))
+    if not mask.any():
+        return result
+    # Cost only: the original masks, terminal ownership and physical limits
+    # stay in force. Carry this cost through any subsequent writer remedies.
+    base_guidance = np.where(mask, 2.0, 0.0)
+
+    def guided_build(**kwargs):
+        extra = kwargs.get("extra_guidance")
+        kwargs["extra_guidance"] = base_guidance if extra is None else base_guidance + extra
+        return build(**kwargs)
+
+    if hasattr(build, "used"):
+        guided_build.used = build.used
+
+    def rejected(candidate):
+        if (candidate.get("search_contacts") != contacts
+                or candidate.get("terminal_owners") != road.get("terminal_owners")):
+            return "changed terminal handoff"
+        return refusal(candidate) or grade_refusal(measure(candidate), road["cls"])
+
+    try:
+        candidate, state = guided_build()
+    except (ValueError, OverflowError):
+        return result
+    if rejected(candidate) is not None:
+        return result
+    candidate, state = _water_route_once(fld, corr, candidate, state, build=guided_build,
+                                         refusal=rejected, _read_water=_read_water)
+    if rejected(candidate) is not None or water_rejection(candidate, final=True) is not None:
+        return result
+    candidate["grade_pinch_reroute"] = {"crossing_id": crossing["crossing_id"],
+                                       "pinch_count": len(residual), "original_length_m": road["length_m"]}
+    return candidate, state
 
 
 def final_verdict(fin: dict) -> str:
