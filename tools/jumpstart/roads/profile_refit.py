@@ -91,6 +91,7 @@ def accept_native_profile(seg: dict, proposal: dict) -> None:
     inputs = model["inputs"]
     moved = np.abs(np.asarray(candidate["profile_y"]) - seg["profile_y"])
     grades = np.abs(np.diff(candidate["profile_y"])) / np.diff(inputs["s"])
+    before = seg.get("self_adjacency", {})
     seg.update(
         profile_y=list(candidate["profile_y"]),
         native_profile_model=copy.deepcopy(candidate["native_profile_model"]),
@@ -103,6 +104,9 @@ def accept_native_profile(seg: dict, proposal: dict) -> None:
             "bindings": [], "complete_native_model": True,
             "tool": "roads/profile_refit.py::require_native_profile"},
         self_adjacency={
+            # A refit rejudges the same lattice, not the original join.
+            **{key: before[key] for key in ("pairs_before", "worst_before")
+               if key in before},
             "verdict": "CLEAR", "pairs_after": 0, "worst_after": None,
             "candidate_edges": len(model["self_lattice"]["edges"]["s1"]),
             "rung": float(inputs["rung"]),

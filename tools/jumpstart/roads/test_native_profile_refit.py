@@ -236,6 +236,11 @@ class NativeProfileRefitTests(unittest.TestCase):
         y[:4] = 39.
         y[4:6] = [39.5, 40.]
         seg = native_segment(profile=y, held=range(4))
+        native = profile_refit.require_native_profile(seg)
+        before_edges = route.self_adjacency_violations(
+            seg['profile_y'], native['self_lattice'])
+        seg['self_adjacency'] = {
+            'pairs_before': len(before_edges), 'worst_before': None}
         before = copy.deepcopy(seg)
         measured = claim(49.5, 41.)
         result = profile_refit.refit_native_profile(seg, [measured])
@@ -245,6 +250,9 @@ class NativeProfileRefitTests(unittest.TestCase):
         candidate = copy.deepcopy(seg)
         profile_refit.accept_native_profile(candidate, result)
         model = profile_refit.require_native_profile(candidate)
+        # The plan reports the original join measurement after a valid refit.
+        self.assertEqual(candidate['self_adjacency']['pairs_before'], len(before_edges))
+        self.assertIsNone(candidate['self_adjacency']['worst_before'])
         self.assertEqual(candidate['nodes'], before['nodes'])
         np.testing.assert_array_equal(candidate['profile_y'][:4], [39.] * 4)
         self.assertAlmostEqual(float(np.interp(49.5, model['inputs']['s'],

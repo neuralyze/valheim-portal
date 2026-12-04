@@ -247,6 +247,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   write would freeze an unsafe step at the planned pad's edge.
 - Road recovery uses frozen ground beside placed objects as a routing
   keep-out rather than trying to regrade it as a water refusal.
+- Native road profile refits retain the original self-join measurements
+  needed when the planner publishes the updated road.
 - Singleton foundation keep-outs use the centre stored in the terrain write,
   even when no clearing record exists or an earlier reservation disagrees.
 - Road approaches limit cuts and fills against the measured edge of a laid
