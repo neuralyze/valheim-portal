@@ -242,6 +242,38 @@ class ProtectedFeedbackTests(unittest.TestCase):
         self.assertEqual((tuple(result['nodes'][0]), tuple(result['nodes'][-1])), (a, b))
         np.testing.assert_array_equal(corr.forbid, physical)
 
+    def test_self_overlap_prices_only_the_movable_side_of_a_bank_connector(self):
+        corr, build, a, b = self._numeric_hairpin(outer_cost=100.)
+        ii, jj = np.mgrid[:corr.m, :corr.m]
+        xx, zz = corr.x0 + jj * corr.cell_m, corr.z0 + ii * corr.cell_m
+        corr.forbid |= (xx == -72.) & (abs(zz) < 30.)
+        physical = corr.forbid.copy()
+        initial, _ = build()
+        pair = initial['self_adjacency']['worst_before']
+        earlier, later = sorted(range(2), key=pair['foot_arc_m'].__getitem__)
+
+        for owned in ([pair['stations'][later]], pair['stations']):
+            with self.subTest(owned=owned):
+                calls = []
+
+                def reroute(costs):
+                    calls.append(costs[corr.cell_of(*pair['xz'][earlier])])
+                    if len(owned) == 2:
+                        self.fail('a cost cannot move either surveyed connector foot')
+                    return build(extra_guidance=costs)
+
+                result, _ = net.adjacency_reroute(
+                    corr, reroute, initial=(copy.deepcopy(initial),
+                                             {'owned_approach_stations': owned}))
+                if len(owned) == 2:
+                    self.assertIsNotNone(net.self_adjacency_rejection(result))
+                else:
+                    self.assertGreater(calls[0], 0.)
+                    self.assertIsNone(net.self_adjacency_rejection(result))
+                    self.assertEqual((tuple(result['nodes'][0]), tuple(result['nodes'][-1])),
+                                     (a, b))
+                np.testing.assert_array_equal(corr.forbid, physical)
+
     def test_north_water_rebuild_retains_the_guided_legal_path(self):
         from roads import north_itinerary
         corr, build, a, b = self._numeric_hairpin()

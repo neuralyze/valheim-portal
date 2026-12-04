@@ -248,6 +248,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   grades, water, terrain-step, coverage, and ownership checks are unchanged.
 - An overgrade route can retry on a longer alignment using finite costs
   around the first path, without changing terminal ownership or grade limits.
+- Self-overlap retries price the movable side of a conflict and prefer bank
+  contacts where rerouting can change the alignment. Surveyed connectors
+  and their datums stay fixed.
 - Scoped road planning uses the same current pad footprints and datums for
   routing, arrival retries, and junction checks. A historical ledger cannot
   shadow a relocated terminal.

@@ -2916,6 +2916,7 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
     original_contacts = None
     required_banks = {}
     adjacency_fallback = None
+    guidable_adjacency = None
     terrain_fallback = None
     pad_grade_fallback = None
 
@@ -3082,6 +3083,8 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                 # may survive as the input to a subsequent guided search.
                 if adjacency_fallback is None:
                     adjacency_fallback = result, state
+                if guidable_adjacency is None and _movable_overlap_foot(result, state) is not None:
+                    guidable_adjacency = result, state
                 queue_banks(result, ends, adjacency)
                 continue
             # Only extend an ordinary search when the pad fit itself crossed
@@ -3152,11 +3155,11 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                 joint.update(state)
             return result
     if adjacency_fallback is not None:
-        result, state = adjacency_fallback
+        result, state = guidable_adjacency or adjacency_fallback
         result["terminal_contact_refusal"] = {
             "verdict": "REFUSED", "attempts": attempts,
-            "why": "eligible bank contacts exhausted; retaining the original "
-                   "self-overlap refusal for leg-local guidance"}
+            "why": "eligible bank contacts exhausted; retaining a measured "
+                   "self-overlap refusal for leg-local guidance where possible"}
         if joint is not None:
             joint.clear()
             joint.update(state)
@@ -4085,6 +4088,7 @@ def _build_segment_once(fld, edge: dict, corr: routemod.Corridor, pois: list,
     native_joint = {
         "s": np.asarray(s, dtype=np.float64), "t": t,
         "lo": lo, "hi": hi, "free": free, "held": held,
+        "owned_approach_stations": tuple(owned_geometry),
         "terminal_caps": terminal_caps,
         "terminal_owners": copy.deepcopy(terminal_owners),
         "tw_lo": tw_lo, "tw_hi": tw_hi,
@@ -4943,6 +4947,23 @@ def _refused_adjacency_candidate(error):
     return None
 
 
+def _movable_overlap_foot(rec, joint):
+    """Return the later searchable foot, or the other foot if the later is fixed."""
+    witness = rec["self_adjacency"].get("worst_before") or {}
+    points, arcs = witness.get("xz"), witness.get("foot_arc_m")
+    if not points or len(points) != 2 or not arcs or len(arcs) != 2:
+        return None
+    owned = joint.get("owned_approach_stations", ())
+    stations = witness.get("stations")
+    if owned and (not stations or len(stations) != 2):
+        return None
+    later = 0 if arcs[0] > arcs[1] else 1
+    for i in (later, 1 - later):
+        if not owned or stations[i] not in owned:
+            return list(map(float, points[i]))
+    return None
+
+
 def adjacency_reroute(corr: routemod.Corridor, one, *,
                       initial: tuple[dict, dict] | None = None,
                       checkpoint_ready=None,
@@ -4969,7 +4990,7 @@ def adjacency_reroute(corr: routemod.Corridor, one, *,
         if initial_error is not None:
             raise initial_error
         return rec, joint
-    original, last = (rec, joint), rec
+    original, last, last_joint = (rec, joint), rec, joint
     hints = []
     guidance = np.zeros((corr.m, corr.m), dtype=np.float64)
     radius = (routemod.footprint_half_m(float(rec["width_m"]))
@@ -4984,14 +5005,13 @@ def adjacency_reroute(corr: routemod.Corridor, one, *,
             "depends_on": list(ADJACENCY_REROUTE_DEPENDS_ON)}
         return original
 
-    def next_hint(last):
+    def next_hint():
         hint = _owned_profile_hint(last)
         if hint is None:
-            witness = last["self_adjacency"].get("worst_before") or {}
-            worst, arcs = witness.get("xz"), witness.get("foot_arc_m")
-            if not worst or len(worst) < 2 or not arcs or len(arcs) < 2:
+            foot = _movable_overlap_foot(last, last_joint)
+            if foot is None:
                 return None
-            hint = {"xz": list(map(float, worst[0 if arcs[0] > arcs[1] else 1]))}
+            hint = {"xz": foot}
         hint.update(radius_m=radius, cost_per_m=price)
         return hint
 
@@ -5009,7 +5029,8 @@ def adjacency_reroute(corr: routemod.Corridor, one, *,
     if checkpoint is not None and (checkpoint_ready is None or checkpoint_ready()):
         saved, persist = checkpoint
         initial_sha = hashlib.sha256(json.dumps(
-            plain(rec), sort_keys=True, separators=(",", ":"), allow_nan=False
+            plain([rec, joint.get("owned_approach_stations", ())]),
+            sort_keys=True, separators=(",", ":"), allow_nan=False
         ).encode()).hexdigest()
         if type(saved) is dict and saved.get("initial_sha256") == initial_sha:
             try:
@@ -5034,9 +5055,9 @@ def adjacency_reroute(corr: routemod.Corridor, one, *,
 
     while True:
         if hint is None:
-            hint = next_hint(last)
+            hint = next_hint()
         if hint is None:
-            return refused("missing_pair", "self-overlap has no measured foot/arc pair")
+            return refused("no_searchable_foot", self_adjacency_rejection(last)["why"])
         if (initial_sha is not None and len(hints) > completed and math.isfinite(price)
                 and (checkpoint_ready is None or checkpoint_ready())):
             persist({"initial_sha256": initial_sha, "hints": plain(hints),
@@ -5064,7 +5085,7 @@ def adjacency_reroute(corr: routemod.Corridor, one, *,
         if physical is not None:
             if _owned_profile_hint(cand) is None:
                 return refused("candidate_refused", physical["why"])
-            last = cand
+            last, last_joint = cand, cj
             price *= 2.0
             continue
         print(f"{rec['id']}: completed adjacency candidate {len(hints)} "
@@ -5077,7 +5098,7 @@ def adjacency_reroute(corr: routemod.Corridor, one, *,
                 "why": "re-searched measured branch/owner conflicts with additive costs; "
                        "physical masks and original terminal attachments retained"}
             return cand, cj
-        last = cand
+        last, last_joint = cand, cj
         price *= 2.0
 
 
