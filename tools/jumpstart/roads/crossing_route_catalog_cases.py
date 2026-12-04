@@ -236,6 +236,28 @@ def route_catalog_cases():
         add(operation + "_cannot_replay_partial_state",
             same_error and unpublished and attempts[0] == 1 and partial.entry_count == 1)
 
+    # A bank can hit its review boundary before yielding a single route.
+    class ReviewDue(BaseException):
+        pass
+
+    reviewed = RouteCatalog()
+    review_stats = {"optional_construction_uncovered": 2}
+    def review_before_first_route(stats):
+        stats["eligible_graph_goals"] = 60
+        yield None
+        stats.update(goals_considered=12, router_refused=12)
+        raise ReviewDue
+
+    try:
+        run(reviewed, stats=review_stats, source=review_before_first_route)
+    except ReviewDue:
+        add("review_before_first_route_retains_incomplete_native_evidence",
+            review_stats == dict(eligible_graph_goals=60, goals_considered=12,
+                                 router_refused=12, optional_construction_uncovered=2)
+            and reviewed.entry_count == 0, observed=review_stats)
+    else:
+        raise AssertionError("the route catalog suppressed the review boundary")
+
     # A non-generator producer may report failure only from close().
     close_cache = RouteCatalog()
     close_failure = RuntimeError("constructed producer close failure")

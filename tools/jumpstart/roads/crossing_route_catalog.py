@@ -275,8 +275,9 @@ class RouteCatalog:
 
         Producer-yielded None means an omitted route (never sent to side compiler).
         Intrinsic refusal/optional-coverage data belongs in its local route_stats.
-        Exceptions propagate unchanged. close()/throw(), changed binding/signature,
-        unsupported record data and admission overflow discard pending state.
+        Exceptions propagate with incomplete routing measurements available to
+        the caller. close()/throw(), changed binding/signature, unsupported
+        record data and admission overflow discard pending cache state.
         Even after admission fails, the producer continues with unchanged physics.
         """
         initial = binding()
@@ -378,6 +379,11 @@ class RouteCatalog:
                     self._bytes -= old.size
                 self._entries[key] = _Entry(tuple(steps), final_stats, used, initial)
                 self._bytes += used
+        except BaseException:
+            # A review can interrupt before the first usable route. Keep its
+            # measured counters without making a reusable catalog entry.
+            self._merge(stats, route_stats)
+            raise
         finally:
             self._pending_bytes -= reserved
             close = getattr(iterator, "close", None)
