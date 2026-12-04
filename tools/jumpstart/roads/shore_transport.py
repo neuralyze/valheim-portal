@@ -23,21 +23,53 @@ def _source_cell(graph, anchor):
     return source
 
 
+def _ranked_component_anchors(graph, xs, zs, order):
+    """Select first ranks by exact native snap; return None for scalar input."""
+    import route
+
+    corr = graph.corr
+    if (type(corr) is not route.Corridor or "cell_of" in vars(corr)
+            or any(type(v) is not np.ndarray or v.ndim != 1 for v in (xs, zs, order))
+            or xs.dtype != np.float64 or zs.dtype != np.float64
+            or len(xs) != len(zs) or order.dtype.kind not in "iu"):
+        return None
+    if np.any((order < -len(xs)) | (order >= len(xs))):
+        return None
+    # Corridor.cell_of uses nearest-even rounding, including on half cells.
+    i = np.rint((zs[order] - corr.z0) / corr.cell_m)
+    j = np.rint((xs[order] - corr.x0) / corr.cell_m)
+    if not np.all((0 <= i) & (i < corr.m) & (0 <= j) & (j < corr.m)):
+        return None  # Keep the scalar exception at its original rank.
+    i, j = i.astype(np.intp), j.astype(np.intp)
+    pi, pj = graph.si[i, j], graph.sj[i, j]
+    covered = np.flatnonzero(~(graph.dist[i, j] * corr.cell_m > graph.snap_m)
+                             & graph.ok[pi, pj])
+    labels = graph.lab[pi[covered], pj[covered]]
+    _, first = np.unique(labels, return_index=True)
+    return order[covered[np.sort(first)]]
+
+
+def _scalar_component_anchors(graph, xs, zs, order):
+    seen = set()
+    for k in order:
+        xy = float(xs[k]), float(zs[k])
+        cell = _source_cell(graph, xy)
+        if cell is not None:
+            component = int(graph.lab[cell])
+            if component not in seen:
+                seen.add(component)
+                yield xy
+
+
 def _destination_anchors(graph, protected_graph, xs, zs, order):
     """Keep the original ranked anchors, then add newly split components."""
     emitted = set()
     graphs = (graph,) if protected_graph is graph else (graph, protected_graph)
     for candidate_graph in graphs:
-        seen = set()
-        for k in order:
-            xy = float(xs[k]), float(zs[k])
-            cell = _source_cell(candidate_graph, xy)
-            if cell is None:
-                continue
-            component = int(candidate_graph.lab[cell])
-            if component in seen:
-                continue
-            seen.add(component)
+        ranks = _ranked_component_anchors(candidate_graph, xs, zs, order)
+        candidates = (_scalar_component_anchors(candidate_graph, xs, zs, order)
+                      if ranks is None else ((float(xs[k]), float(zs[k])) for k in ranks))
+        for xy in candidates:
             if xy not in emitted:
                 emitted.add(xy)
                 yield xy

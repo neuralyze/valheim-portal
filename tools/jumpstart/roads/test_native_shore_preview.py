@@ -121,6 +121,18 @@ class FerryAnchorTests(unittest.TestCase):
         self.assertNotEqual(*landings)
         self.assertEqual(landings[1], protected.lab[_source_cell(protected, (48., 0.))])
 
+        # Reversed survey ranks must stay ahead of the numerical component labels.
+        ranked = _destination_anchors(
+            graph, protected, np.asarray(xs), np.asarray(zs), np.arange(3, -1, -1))
+        self.assertEqual(list(ranked), [(28., 0.), (-28., 0.)])
+
+        # A later invalid sample must not erase an already yielded anchor.
+        invalid = _destination_anchors(
+            graph, protected, np.array([-20., 500.]), np.zeros(2), np.arange(2))
+        self.assertEqual(next(invalid), (-20., 0.))
+        with self.assertRaisesRegex(ValueError, "outside the corridor grid"):
+            next(invalid)
+
 
 class NativeShorePreviewTests(unittest.TestCase):
     def test_unavoidable_inland_channel_uses_native_crossing_and_profile(self):
