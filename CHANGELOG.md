@@ -241,6 +241,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes, even when the writes are too small to change terrain ownership.
 - Road writes judge rim steps on current terrain and the emitted compiler,
   not on a future foundation plane. Planned pads still inform arrival checks.
+- Singleton foundation keep-outs use the centre stored in the terrain write,
+  even when no clearing record exists or an earlier reservation disagrees.
 - Road terrain keep-outs and clearance use the same location snapshot that
   passed seed validation, without reopening the dump during either check.
 - Crossing previews and the road writer keep both bank join planes outside
