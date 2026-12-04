@@ -224,6 +224,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   infeasible before the near approach search. Valid plans keep their pairing order.
 - Crossing approach search looks up the edge-cost cache page once per
   expanded cell. Paths, refusal decisions and tie order are unchanged.
+- Road simplification projects short native brackets without temporary
+  NumPy arrays, preserving retained vertices and tolerance ties.
+- Road rim closure reuses generated lattice heights within each stamp.
+  Ordered predecessor reads, compiler bytes and physical verdicts are unchanged.
+- Road rim closure skips planned-pad scans when the approach has no arrival
+  pads. It still checks real arrival foundations and live pad ownership.
+- Crossing approaches batch generated centreline heights without changing
+  the original NumPy rounding, coverage errors or custom sampler behavior.
+- Crossing terrain probes group vertex requests by tile once, preserving
+  sample order and the first coverage or overlap error.
+- Crossing searches check longitudinal feasibility without constructing a
+  profile that would be rejected. Candidates that may pass still get the
+  full fit and unchanged writer checks.
+- Crossing geography rejects unsafe ground steps caused by small compiler
+  writes, even when the writes are too small to change terrain ownership.
+- Crossing previews and the road writer keep both bank join planes outside
+  the protected deck strip, even when a skewed span rounds its projection.
+- A measured bridge-bank centre outside the held deck's cut/fill band rules
+  out the pair before routing. Unproved centres still use the normal checks.
+- A measured voyage to another harbour cannot fulfill the named East Isle
+  ferry requirement. Both designated terminals must match the voyage.
+- A retained East Isle voyage is refused if its route, boat positions,
+  vessel or endpoint identities no longer match the measured passage.
 - Settlement re-solves read the survey's merged Census for their own world
   and seed, so recorded blockers can rule out unsafe foundation sites.
 - The last allowed road survey round still refuses if a reachable road

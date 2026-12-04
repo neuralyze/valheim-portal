@@ -67,10 +67,82 @@ class BankLevelRunTests(unittest.TestCase):
         self.assertGreater(result['footprint_high_y']-result['cut_fill_max_m'], 40.)
         self.assertEqual(result['required_y'], 40.)
 
+    def test_pair_refuses_measured_centre_outside_the_held_datum_before_routing(self):
+        import route
+        from crossing_reachability_cases import fixture, isolate
+
+        source, graph, near = fixture()
+        field = next(iter(source.fields))
+        isolate(graph, near)
+        far = {"xz": [8., 0.]}
+        datum = 40.
+        cap = route.CUT_FILL_MAX
+        for index, height in ((1, datum+cap+1), (0, datum-cap-1)):
+            with self.subTest(bank=index, height=height):
+                field.h[:] = datum
+                bank = (near, far)[index]
+                x, z = bank["xz"]
+                row, col = field.h.shape[0]//2+int(z), field.h.shape[1]//2+int(x)
+                field.h[row, col] = height
+                physical = P.PhysicalFields({field.id: field}, {}, keepout_discs=[])
+                physical.bind_approach_graphs(graph, graph)
+                proof = physical.candidate({"id": "centre-clamp"}, near, far, datum)
+                self.assertEqual(proof["stage"], "bank_datum", proof)
+                self.assertEqual(proof["routed_pairs_tested"], 0)
+                self.assertEqual(proof["banks"][index]["bank_datum_certificate"],
+                                 dict(bank_xz=bank["xz"], generated_y=height,
+                                      required_y=datum, cut_fill_max_m=cap))
+
+        field.h[:] = datum+cap
+        physical = P.PhysicalFields({field.id: field}, {}, keepout_discs=[])
+        physical.bind_approach_graphs(graph, graph)
+        boundary = physical.candidate({"id": "clamp-edge"}, near, far, datum)
+        self.assertNotEqual(boundary["stage"], "bank_datum", boundary)
+
+        # A fractional corridor origin can put the routed first cell within
+        # the prepend tolerance but not exactly on the declared bank.
+        graph.corr.x0, graph.corr.z0 = -64.+5e-10, -64.
+        field.h[64, 72] = datum+cap+1
+        physical = P.PhysicalFields({field.id: field}, {}, keepout_discs=[])
+        physical.bind_approach_graphs(graph, graph)
+        unknown = physical.candidate({"id": "unproved-bank-root"}, near, far, datum)
+        self.assertNotEqual(unknown["stage"], "bank_datum", unknown)
+
     def test_skewed_approach_cannot_grade_the_deck_bed(self):
         result, _ = self.approach(deck_skew=.65, ground_y=42.)
         self.assertFalse(result["ok"], "a crossing approach may not grade under the deck")
         self.assertEqual(result["stage"], "approach_writer")
+
+    def test_skewed_walked_bank_centre_belongs_to_the_road(self):
+        import ribbon
+
+        # Fresh-seed rank 162: the normalized projection of the second
+        # bank rounded inside the deck despite being on its join plane.
+        other, bank = (2698., -2044.), (2716., -2046.)
+        protected = P.deck_ground_mask(bank, other)
+        self.assertFalse(protected(*other))
+        self.assertFalse(protected(*bank))
+        under_deck = (2715., -2046.)
+        self.assertTrue(protected(*under_deck))
+
+        field = F.Field("bank-plane", 2720., -2048., 128.5, 1., 257,
+                        np.full((257, 257), 32.75),
+                        np.zeros((257, 257), dtype=np.uint8))
+        physical = P.PhysicalFields({field.id: field}, {}, keepout_discs=[])
+        nodes = [list(bank), [2725., -2047.], [2734., -2048.]]
+        plan = physical._compile_side(
+            {"id": "bank-plane"}, {"xz": bank}, {"xz": other}, 32.5,
+            {"nodes": nodes, "goal_xz": nodes[-1]}, 1)
+        self.assertTrue(plan["ok"], plan)
+        self.assertAlmostEqual(physical._delta_at(plan["comps"], *bank), -.25)
+        self.assertIsNone(physical._delta_at(plan["comps"], *under_deck))
+
+        segment = dict(plan["segment"], terminal_owners={"bank": {
+            "crossing_id": "bank-plane", "bank_xz": bank, "opposite_xz": other}})
+        compilers, _ = ribbon.stamp(segment, plan["patches"],
+                                    sorted(plan["comps"]), ribbon.PadKeepOut([], []))
+        self.assertAlmostEqual(physical._delta_at(compilers, *bank), -.25)
+        self.assertIsNone(physical._delta_at(compilers, *under_deck))
 
     def test_small_neighbor_nudge_cannot_hide_an_authored_bank_step(self):
         import ribbon
@@ -98,6 +170,28 @@ class BankLevelRunTests(unittest.TestCase):
         # A small nudge really does change the step the player will cross.
         comp.set_height(*neighbor, 0.009)
         self.assertTrue(physical._judge_written({(0, 0): comp}, patches, ())["ok"])
+
+    def test_subcentimetre_bank_write_cannot_create_an_unsafe_step(self):
+        from ribbon import tcdata as tc
+
+        heights = np.full((65, 65), 40.0)
+        heights[32, 33] = 39.22
+        field = F.Field("minor-bank-rim", 0., 0., 32.5, 1., 65,
+                        heights, np.zeros(heights.shape, dtype=np.uint8))
+        physical = P.PhysicalFields({field.id: field}, {}, keepout_discs=[])
+        comp = tc.Compiler(0, 0)
+        patches = physical.patches([(0, 0)])
+        bank = tc.vertex_mask_index(*comp.centre, 0., 0.)
+
+        comp.set_height(*bank, .001)
+        self.assertTrue(physical._judge_written({(0, 0): comp}, patches, ())["ok"])
+
+        comp.set_height(*bank, .004)
+        refusal = physical._judge_written({(0, 0): comp}, patches, ())
+        self.assertFalse(refusal["ok"], refusal)
+        self.assertGreater(refusal["rim_caused"], 0)
+        self.assertAlmostEqual(refusal["rim_worst_m"], .784)
+        self.assertEqual(refusal["water_sign"], "CLEAR")
 
     def test_seating_surface_matches_serialized_road_union_at_zone_edge(self):
         from ribbon import tcdata as tc

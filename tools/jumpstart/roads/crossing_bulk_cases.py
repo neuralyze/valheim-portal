@@ -204,6 +204,18 @@ def _immutable_tiles():
                                  and np.array_equal(edge, _scalar(partial, [-64.5, -63.], [0.5, 1.])))}
 
 
+def _approach_heights(fractional, rng):
+    physical = _physical(fractional)
+    points = np.column_stack((rng.uniform(-6, 4, 256), rng.uniform(-4, 6, 256)))
+    expected = np.asarray([physical.generated(*p) for p in points])
+    actual = physical._approach_heights(points)
+    # A custom generator keeps the scalar NumPy-coordinate call convention.
+    physical.generated = lambda x, z: 31. if isinstance(x, np.float64) else 30.
+    return {"case": "approach_height_sum_and_custom_coordinate_type",
+            "matches_expected": (np.array_equal(actual.view("u8"), expected.view("u8"))
+                                 and np.all(physical._approach_heights(points) == 31.))}
+
+
 def bulk_cases():
     physical = _physical(_field("asymmetric", -7, -5, 13))
     integer_only = _physical(_field("single", -64, -64, 1))
@@ -224,6 +236,7 @@ def bulk_cases():
         _parity("bulk_compensated_float_sum_on_nondyadic_queries",
                 _physical(fractional), rng.uniform(-6, 4, 4096),
                 rng.uniform(-4, 6, 4096)),
+        _approach_heights(fractional, rng),
         _parity("bulk_actual_step_and_tolerated_origin", _physical(
             _field("nearly-native", -3+0.5e-6, -2-0.5e-6, 7,
                    step=1+0.5e-9)), [-3, -2.5, 0, 2.5], [-2, -1.5, 0, 2.5]),

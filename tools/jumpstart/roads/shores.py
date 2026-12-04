@@ -1064,10 +1064,26 @@ def road_nodes(sites):
 
 def require_pairs(sites):
     by_id = {s.get("id"): s for s in sites}
-    pair = (by_id.get("ferry-terminal-east") or {}).get("pair_requirement") or {}
-    if (pair.get("status") != "measured" or pair.get("a") not in by_id
-            or pair.get("b") not in by_id or pair.get("a") == pair.get("b")
-            or not pair.get("sea_route") or not pair.get("measurement")):
+    requirement = FERRY_REQUIREMENT
+    source = by_id.get(requirement["a"], {})
+    destination = by_id.get(requirement["b"], {})
+    pair = source.get("pair_requirement") or {}
+    measurement = pair.get("measurement")
+    route = pair.get("sea_route")
+    boats = [site.get("boat") or {} for site in (source, destination)]
+    endpoints = [[boat.get("x"), boat.get("z")] for boat in boats]
+    # The receipt measures the route with the actual boat position at each end.
+    keys = ("id", "a", "b")
+    if (source.get("node") != "ferry-east" or destination.get("node") != requirement["b"]
+            or any(pair.get(key) != requirement[key] for key in keys)
+            or pair.get("status") != "measured"
+            or not isinstance(route, list) or len(route) < 2
+            or not isinstance(measurement, dict)
+            or any(measurement.get(key) != pair[key] for key in keys)
+            or measurement.get("vessel") not in WF.VESSELS
+            or any(boat.get("prefab") != measurement["vessel"] for boat in boats)
+            or any(None in point for point in endpoints)
+            or measurement.get("waypoints") != [endpoints[0], *route, endpoints[1]]):
         raise SystemExit(f"REFUSING waterfront construction: required paired dock+boat transport remains unmet: {pair or FERRY_REQUIREMENT}; no portal-only substitution or one-ended ferry is authorized")
 
 

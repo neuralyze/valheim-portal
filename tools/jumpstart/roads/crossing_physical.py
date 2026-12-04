@@ -115,14 +115,23 @@ class PhysicalFields:
             for dx, dz, w in ((0, 0, (1-tx)*(1-tz)), (1, 0, tx*(1-tz)),
                              (0, 1, (1-tx)*tz), (1, 1, tx*tz)) if w)
 
+    def _native_generated_samples(self):
+        return (all(type(f) is fieldmod.Field for f in self.fields)
+                and getattr(self.generated, "__func__", None) is PhysicalFields.generated
+                and getattr(self.vertex, "__func__", None) is PhysicalFields.vertex
+                and getattr(self._covering, "__func__", None) is PhysicalFields._covering)
+
+    def _approach_heights(self, points):
+        if self._native_generated_samples():
+            return generated_many(self.fields, self._tiles, points[:, 0], points[:, 1],
+                                  CoverageError, vertices=self._vertices, numpy_sum=True)
+        return np.asarray([self.generated(*p) for p in points])
+
     def sample_many(self, xs, zs):
         """Batch native float64 probes; preserve custom sampler dispatch."""
         xs, zs = np.broadcast_arrays(np.asarray(xs, dtype=np.float64),
                                      np.asarray(zs, dtype=np.float64))
-        native = (all(type(f) is fieldmod.Field for f in self.fields)
-                  and getattr(self.generated, "__func__", None) is PhysicalFields.generated
-                  and getattr(self.vertex, "__func__", None) is PhysicalFields.vertex
-                  and getattr(self._covering, "__func__", None) is PhysicalFields._covering
+        native = (self._native_generated_samples()
                   and getattr(self.contains, "__func__", None) is PhysicalFields.contains)
         if not native:
             values = np.array([self.generated(float(x), float(z))
@@ -281,6 +290,41 @@ class PhysicalFields:
                 return refuse("canonical water-stand-off mask reached a wet-footprint fixed point")
             corr.forbid = corr.forbid | extra
             rounds += 1
+
+    def _bank_datum_refusal(self, graph, bank, datum):
+        """A measured centre probe alone can disprove the fixed bank level."""
+        if (type(self) is not PhysicalFields or self._tiles is not self._exact_tiles
+                or not self._native_generated_samples()
+                or getattr(self.sample_many, "__func__", None) is not PhysicalFields.sample_many
+                or getattr(self.routed_approach, "__func__", None)
+                    is not PhysicalFields.routed_approach):
+            return None
+        corr = graph.corr
+        if type(corr) is not route.Corridor or corr.cell_m <= 0 or corr.m < 1:
+            return None
+        x, z = map(float, bank["xz"])
+        span = (corr.m-1)*corr.cell_m
+        # Local prefixes start exactly at the bank. Ordinary paths prepend
+        # it unless their first cell is within 1e-9 m. On the native half-grid
+        # that exception can only be an exact match. Otherwise leave routing
+        # to establish the actual station. Simplification/resampling retain it.
+        grid = (corr.x0, corr.z0, corr.cell_m)
+        if (not x.is_integer() or not z.is_integer()
+                or not all((2*value).is_integer() for value in grid)
+                or max(abs(x), abs(z), abs(corr.x0)+span,
+                       abs(corr.z0)+span, corr.cell_m) >= 2**50):
+            return None
+        try:
+            height = self.vertex(x, z)
+        except CoverageError:
+            return None
+        cap = route.CUT_FILL_MAX
+        # The held bank station includes offset zero for every tangent.
+        # Compare in the same subtraction/addition order as _compile_side.
+        if height-cap > datum or height+cap < datum:
+            return dict(bank_xz=bank["xz"], generated_y=height,
+                        required_y=datum, cut_fill_max_m=cap)
+        return None
 
     def _bank_clearance_certificate(self, graph, bank):
         """Optional necessary footprint proof, including tiny/duplicate stations."""
@@ -639,10 +683,20 @@ class PhysicalFields:
         # Fixed canonical construction request, independent of optional goals.
         # Missing here is REQUIRED coverage and still refuses immediately.
         self.patches(boardwalk.span_zones(span))
+        bank_graphs = tuple(zip((near_bank, far_bank), self.approach_graphs))
+        for side, (bank, graph) in enumerate(bank_graphs):
+            certificate = self._bank_datum_refusal(graph, bank, datum)
+            if certificate is not None:
+                h, cap = certificate["generated_y"], certificate["cut_fill_max_m"]
+                banks = [{}, {}]
+                banks[side]["bank_datum_certificate"] = certificate
+                return dict(ok=False, status="refused", stage="bank_datum",
+                    why=[f"bank {bank['xz']}: measured centre {h:.6f} m cannot hold "
+                         f"{datum:g} m within the {cap:g} m cut/fill limit"],
+                    banks=banks, routed_pairs_tested=0)
         # A measured obstruction at either bank makes the pair impossible.
         # Check both before enumerating optional handoffs on either shore.
-        for side, (bank, graph) in enumerate(zip(
-                (near_bank, far_bank), self.approach_graphs)):
+        for side, (bank, graph) in enumerate(bank_graphs):
             certificate = self._bank_clearance_certificate(graph, bank)
             if certificate is not None:
                 upper = max(row["generated_upper_m"]
@@ -828,7 +882,7 @@ class PhysicalFields:
         if np.any(low < fieldmod.WATER_LEVEL):
             return dict(ok=False,stage="approach_water",
                 why=["the actually routed footprint crosses seed water"])
-        natural = np.asarray([self.generated(*p) for p in points])
+        natural = self._approach_heights(points)
         lo,hi = np.r_[high-route.CUT_FILL_MAX,datum],np.r_[low+route.CUT_FILL_MAX,datum]
         bridge = np.zeros(len(points),dtype=bool)
         bridge[-1] = True
@@ -841,8 +895,7 @@ class PhysicalFields:
         # checks below must prove its join. Pinning it to native ground was an
         # extra, non-production constraint (and made low shores spuriously empty).
         design_grade = route.GRADE["trunk"]
-        residuals = route.fit_profile(
-            natural,arc,design_grade,lo=lo,hi=hi)["infeasible_spans"]
+        residuals = route.profile_residual_spans(arc,design_grade,lo=lo,hi=hi)
         # Ground residuals cannot pass the only allowed rung. A bridge-only
         # residual still goes through the full native adjacency solver.
         if any(not bridge[a:b+1].all() for a,b in residuals):
@@ -904,6 +957,7 @@ class PhysicalFields:
     def _judge_written(self,comps,patches,segments,road_clips=()):
         import ribbon
         before, after, taken = {}, {}, {}
+        minor = {}
         tolerance = ribbon.appliedmod.AUTHOR_TOLERANCE_M
         for x, z, delta in ribbon.encoded_height_vertices(comps):
             point = x, z
@@ -912,9 +966,10 @@ class PhysicalFields:
             before[point], after[point] = ground, height
             if abs(height - ground) > tolerance:
                 taken[point] = height
+            elif height != ground:
+                minor[point] = height
 
-        # A nudge can move the rim without making that vertex an authored
-        # interior sample. Judge both sides at the height the compiler emits.
+        # Small writes do not take ownership but can still create a rim step.
         def finished(x, z):
             try:
                 return after[x, z]
@@ -922,7 +977,7 @@ class PhysicalFields:
                 return self.vertex(x, z)
 
         rim = route._junction().rim_transfer(taken, self.vertex, None,
-                                              height_after=finished)
+                                             height_after=finished, minor_after=minor)
         water = ribbon.water_sign(before,after)
         walks = [ribbon.walkability(seg,comps,patches,ribbon.PadKeepOut([],[]),
                     road_clips=list(road_clips))["verdict"] for seg in segments]

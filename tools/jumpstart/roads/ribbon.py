@@ -2014,13 +2014,22 @@ def close_rim(comps: dict, patches: dict, batter_at: dict, road_cells: set,
     RIM_CLOSURE_DEPENDS_ON.  `claim_of[(sx, sz)] = (lat, y)` of the nearest
     foot for every cell within reach; `refuse(sx, sz, generated, delta)` is
     the stamp's own `refusal`; `foreign(sx, sz)` is `foreign_road`.
+    `before_at=None` uses the immutable generated patches as the predecessor.
     `record(cell, cause, height_m)`, when given, is told every cell a gate
     forbade the closure to lay, once, under that gate's cause, with the
     height over generated ground the closure asked (`clip_at`'s shape)."""
+    from functools import cache
     import junction as _junction                          # noqa: PLC0415
 
     out = {"cells": 0, "rounds": 0, "unclosable": 0, "worst_move_m": 0.0,
            "worst_at": None, "refeathered": 0}
+
+    @cache
+    def generated(sx, sz):
+        return appliedmod.generated_at(patches, float(sx), float(sz))
+
+    if before_at is None:
+        before_at = generated
 
     def cell_of(c):
         zx, zz = tcdata.zone_of(c[0], c[1])
@@ -2036,7 +2045,7 @@ def close_rim(comps: dict, patches: dict, batter_at: dict, road_cells: set,
         got = cell_of(c)
         if got is None or not got[2].modified_height[got[5]]:
             return None
-        g = appliedmod.generated_at(patches, float(c[0]), float(c[1]))
+        g = generated(*c)
         return None if g is None else g + float(got[2].level_delta[got[5]])
 
     def height(c):
@@ -2109,7 +2118,7 @@ def close_rim(comps: dict, patches: dict, batter_at: dict, road_cells: set,
             lc, c = heapq.heappop(heap)
             queued.discard(c)
             b = before_at(c[0], c[1])
-            g = appliedmod.generated_at(patches, float(c[0]), float(c[1]))
+            g = generated(*c)
             cur = height(c)
             if b is None or g is None or cur is None:
                 continue
@@ -2205,7 +2214,7 @@ def close_rim(comps: dict, patches: dict, batter_at: dict, road_cells: set,
                 or (fixed_at is not None and fixed_at(*c) is not None)):
             return None
         b = before_at(*c)
-        g = appliedmod.generated_at(patches, float(c[0]), float(c[1]))
+        g = generated(*c)
         if b is None or g is None or height(c) is None:
             return None
         # This asks only static pins. Water at zero delta is still permitted;
@@ -2235,7 +2244,7 @@ def close_rim(comps: dict, patches: dict, batter_at: dict, road_cells: set,
     def coupled_valid(candidate):
         encoded = {}
         for c, target in candidate.items():
-            g = appliedmod.generated_at(patches, float(c[0]), float(c[1]))
+            g = generated(*c)
             target = g + float(np.float32(target - g))
             if abs(target - height(c)) <= EDGE_EPS_M:
                 target = height(c)
@@ -2321,7 +2330,7 @@ def close_rim(comps: dict, patches: dict, batter_at: dict, road_cells: set,
             if abs(target - cur) <= EDGE_EPS_M:
                 continue
             zx, zz, comp, gx, gy, _k = cell_of(cell)
-            g = appliedmod.generated_at(patches, float(cell[0]), float(cell[1]))
+            g = generated(*cell)
             comp.set_height(gx, gy, target - g)
             batter_at[cell] = (zx, zz, gx, gy, g)
             out["cells"] += 1
@@ -2624,6 +2633,8 @@ class PadKeepOut:
         `only` limits it to those pads (ARRIVAL_PADS_DEPENDS_ON): a road's
         earthwork is pinned to the pads it ARRIVES at, never to a pad it
         merely passes -- that pad shapes its own surroundings when built."""
+        if only is not None and not only:
+            return None
         for sid, cx, cz, hw, hd in self.unlaid:
             if only is not None and sid not in only:
                 continue
@@ -5350,9 +5361,7 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
 
             close_rim(comps, patches, batter_at, road_cells, claim_of, st,
                       _junction.SLIDE_PER_M,
-                      before_at=(_before if _before is not None else
-                                 lambda sx, sz: appliedmod.generated_at(
-                                     patches, float(sx), float(sz))),
+                      before_at=_before,
                       refuse=lambda wx, wz, g, d: refusal(wx, wz, g, False, d),
                       foreign=_foreign_for_closure, edge_m=edge,
                       grade=batter_grade,

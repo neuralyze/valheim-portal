@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from itertools import chain
 import math
 import sys
 
@@ -108,11 +109,15 @@ def _verified_vertices(tiles, xs, zs, error_type, cache):
         return _vertices(tiles, xs, zs, error_type)
     # Signed x in the upper bits; biased z below it, preserving tile order.
     keys = (tx.astype(np.int64) << 32) | (tz.astype(np.int64) + 2**31)
-    tile_keys, inverse = np.unique(keys, return_inverse=True)
+    # Group once instead of rescanning all query indices for each tile.
+    order = keys.argsort(kind="stable")
+    sorted_keys = keys[order]
+    cuts = np.flatnonzero(sorted_keys[1:] != sorted_keys[:-1]) + 1
     bindings = {}
     result = np.empty(xs.size, dtype=np.float64)
-    for group, tile in enumerate(tile_keys):
-        packed = int(tile)
+    start = 0
+    for end in chain(cuts, (order.size,)):
+        packed = int(sorted_keys[start])
         key = packed >> 32, (packed & 0xffffffff) - 2**31
         x0, z0 = key[0] * _TILE_SIZE, key[1] * _TILE_SIZE
         # Recheck mutable frame references each query, but bind a shared
@@ -139,20 +144,23 @@ def _verified_vertices(tiles, xs, zs, error_type, cache):
                 cache.popitem(last=False)
         if values is None:
             return _vertices(tiles, xs, zs, error_type)
-        positions = np.flatnonzero(inverse == group)
+        positions = order[start:end]
+        start = end
         cols = (xs[positions] - x0).astype(np.intp)
         rows = (zs[positions] - z0).astype(np.intp)
         result[positions] = values[rows * _TILE_SIZE + cols]
     return result
 
 
-def generated_many(fields, tiles, xs, zs, error_type, *, vertices=None):
+def generated_many(fields, tiles, xs, zs, error_type, *, vertices=None, numpy_sum=False):
     """Match PhysicalFields.generated on broadcast coordinates, in C order.
 
     ``fields`` must be its sorted tuple of exact native Field instances and
     ``tiles`` its immutable-frame index (including every overlapping source).
     Reuse is optional and restricted to bytes-backed native frames. The
     caller retains scalar dispatch for subclasses with custom ``at`` behavior.
+    ``numpy_sum`` matches the scalar sum of NumPy-coordinate terms used by
+    approach profiles instead of the compensated sum of Python floats.
     """
     xs, zs = np.broadcast_arrays(np.asarray(xs, dtype=np.float64),
                                  np.asarray(zs, dtype=np.float64))
@@ -179,7 +187,7 @@ def generated_many(fields, tiles, xs, zs, error_type, *, vertices=None):
         total = np.zeros(end, dtype=np.float64)
         # CPython 3.12+ sum(float...) compensates rounding error. Preserve it:
         # a one-ulp difference can change whether a footprint touches water.
-        if sys.version_info >= (3, 12):
+        if not numpy_sum and sys.version_info >= (3, 12):
             correction = np.zeros(end, dtype=np.float64)
             with np.errstate(over="ignore", invalid="ignore"):
                 for corner in range(4):

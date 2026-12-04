@@ -64,6 +64,50 @@ class ShoreFoundationConsumerTests(unittest.TestCase):
         with self.assertRaisesRegex(NT.PassageRefusal, "blocked swept hull by ferry-terminal"):
             SB.plan([source, far], fields, surface)
 
+    def test_measured_voyage_to_wrong_harbour_does_not_admit_named_ferry(self):
+        source, _, fields, surface = site_on_coast("jetty")
+        source.update(id="ferry-terminal-east", node="ferry-east")
+        far = dict(source, id="ferry-terminal-eastisle", node="ferry-terminal-eastisle",
+                   root=[36., 0.], boat=dict(source["boat"], x=source["boat"]["x"]+36.))
+        wrong = dict(far, id="harbour-vestvik", node="harbour-vestvik")
+        sites = [source, far, wrong]
+        plans = {site["id"]: SB.plan_site(site, surface) for site in sites}
+        for destination in (far, wrong):
+            pair = dict(id="ferry-east-isle", a=source["id"], b=destination["id"],
+                        sea_route=[[site["boat"]["x"], site["boat"]["z"]]
+                                   for site in (source, destination)])
+            proof = NT.measure_passage(pair, plans, fields, surface=surface)
+            source["pair_requirement"] = dict(pair, status="measured", measurement=proof)
+            if destination is far:
+                S.require_pairs(sites)
+            else:
+                with self.assertRaisesRegex(SystemExit, "paired dock\\+boat transport"):
+                    S.require_pairs(sites)
+
+    def test_reloaded_voyage_must_match_the_measured_route_and_boats(self):
+        source, _, fields, surface = site_on_coast("jetty")
+        source.update(id="ferry-terminal-east", node="ferry-east")
+        far = dict(source, id="ferry-terminal-eastisle", node="ferry-terminal-eastisle",
+                   root=[36., 0.], boat=dict(source["boat"], x=source["boat"]["x"]+36.))
+        plans = {site["id"]: SB.plan_site(site, surface) for site in (source, far)}
+        route = [[site["boat"]["x"], site["boat"]["z"]] for site in (source, far)]
+        pair = dict(S.FERRY_REQUIREMENT, sea_route=route)
+        proof = NT.measure_passage(pair, plans, fields, surface=surface)
+        source["pair_requirement"] = dict(pair, status="measured", measurement=proof)
+        S.require_pairs(yaml.safe_load(yaml.safe_dump([source, far])))
+
+        for stale in ("route", "boat", "receipt"):
+            with self.subTest(stale=stale):
+                current_pair, current_far = dict(source["pair_requirement"]), dict(far)
+                if stale == "route":
+                    current_pair["sea_route"] = [route[0], [18., route[0][1]+2.], route[-1]]
+                elif stale == "boat":
+                    current_far["boat"] = dict(far["boat"], x=far["boat"]["x"]+1.)
+                else:
+                    current_pair["measurement"] = dict(proof, b="harbour-vestvik")
+                with self.assertRaisesRegex(SystemExit, "paired dock\\+boat transport"):
+                    S.require_pairs([dict(source, pair_requirement=current_pair), current_far])
+
     def test_shallow_choice_preserves_original_timber_commands(self):
         spec = geometry()
         bed = S.A.Bed.applied(lambda x, z: 28., "ordinary shallow applied bed")
@@ -227,9 +271,14 @@ class ShoreFoundationConsumerTests(unittest.TestCase):
                                                     profile=[30.6, 30.7])))
             for requirement in requirements
         ]
-        next(s for s in sites if s["id"] == east["id"])["pair_requirement"] = dict(
-            S.FERRY_REQUIREMENT, status="measured", sea_route=[[0., 0.], [2., 0.]],
-            measurement={"min_depth_m": 4.})
+        source = next(s for s in sites if s["id"] == east["id"])
+        destination = sites[-1]
+        route = [[0., 0.], [2., 0.]]
+        for site, (x, z) in zip((source, destination), route):
+            site["boat"] = dict(prefab=S.VESSEL, x=x, z=z)
+        source["pair_requirement"] = dict(S.FERRY_REQUIREMENT, status="measured",
+            sea_route=route, measurement=dict(S.FERRY_REQUIREMENT, vessel=S.VESSEL,
+                waypoints=[route[0], *route, route[-1]]))
         temple = next(s for s in sites if s["node"] == "harbour-south")
         temple["cls"] = "spur"
         road = temple["road_preview"]["native_approach"]
