@@ -140,6 +140,50 @@ class SettlementPadRimTests(unittest.TestCase):
                 SB._foundation_compilers([({"id": "foundation"}, place, [(0, 0)])],
                                          patches, ground, {}, lambda _x, _z: False)
 
+    def test_clear_road_leaves_later_foundation_room_to_grade_its_edge(self):
+        import ribbon
+
+        datum = 80.01
+        place = SB.FL._fx_place("house", 10.5, -7.5, 20., 20., datum)
+        pads = ribbon.pad_keepouts_from_chain([], [], planned=[
+            dict(site_id="house", name="house", x=10.5, z=-7.5, hw=10.,
+                 hd=10., datum_y=datum, role="site_pad", planned=True),
+        ])
+        road = dict(id="trunk", nodes=[[3.4, 29.4], [5.5, 7.5]],
+                    profile_y=[79.94, 79.94], is_bridge=[False, False],
+                    width_m=6., connection_collar=False)
+        zones = set(ribbon.segment_zones(road["nodes"], road["is_bridge"], road["width_m"]))
+        zones.update(pads.approach_zones(road))
+
+        def ground(x, z):
+            shelf = (.5 if 6 <= x <= 7 else .25) if z == 2 and 1 <= x <= 20 else 0.
+            return 78. + min(2., max(-.5, (z - 2) * .18)) + (x - 1) * .15 + shelf
+
+        patches = {f"z_{x}_{z}": ribbon._flat_patch(x, z, ground) for x, z in zones}
+        empty = SB._applied_ground(SimpleNamespace(led=SB._FakeLedger([], {})))
+        road_comps, stats = ribbon.stamp(road, patches, sorted(zones), pads)
+        road_rim = ribbon.judge_ordered_rim(
+            road, road_comps, stats, patches, empty, pads, {}, [], "Fixture")
+        self.assertEqual(road_rim["rim"]["verdict"], "CLEAR")
+        self.assertEqual(road_rim["arrivals"], [])
+        entries, blobs = [], {}
+        for zone, comp in road_comps.items():
+            blob = comp.blob()
+            key = SB.sha(blob)
+            blobs[key] = blob
+            entries.append(dict(zone=list(zone), blob_sha256=key))
+        ledger = SB._FakeLedger([
+            dict(op="terrain_write", seq=1, actor="Fixture",
+                 params=dict(name="trunk", role="road_segment", entries=entries)),
+        ], blobs)
+        predecessor = SB._applied_ground(SimpleNamespace(led=ledger))
+        with patch.object(SB.FL, "placed_body_cover", return_value={"verdict": "covered"}):
+            _, _, _, pad_rim, _, stamps = SB._foundation_compilers(
+                [({"id": "house"}, place, [(0, 0)])], patches, predecessor, {},
+                lambda _x, _z: False)
+        self.assertEqual(pad_rim["caused"], 0)
+        self.assertAlmostEqual(stamps[(2, 2)], datum, places=5)
+
     def test_plan_and_apply_refuse_exact_predecessor_rim_before_work(self):
         import schema
         import writer
