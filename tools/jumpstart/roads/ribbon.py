@@ -5808,22 +5808,6 @@ def delta_gate(comps: dict, written: list[tuple[float, float]], L,
     }
 
 
-def _location_dump() -> str:
-    """THE GENERATOR DUMP FOR THIS RUN'S SEED, RESOLVED, NEVER FROZEN.
-
-    This used to be a two-entry tuple of absolute paths ending in
-    `f6fe167f4fcd.json`, with no seed in the key at all.  MEASURED by
-    RouteStandoff on Fresh42, 2026-09-24: that file is PIRATE68's dump of
-    12,301 instances, while the run's own seed resolves to a dump of 12,376 --
-    and S7-stathub-wtnorth was refused for a `ShipSetting01` at (124.2, 263.8)
-    that exists in Pirate68 and does NOT exist in Fresh42.  The same wrong
-    population also gated the batter, so the POI clips counted on this world
-    were counted against another world's locations.  Same defect class as the
-    ray bin: a key naming a population nobody checked.
-    """
-    return str(poimod.location_dump())
-
-
 def poi_standoff_discs(zones: list[tuple[int, int]], pad_m: float = 64.0
                        ) -> list[tuple[float, float, float]]:
     """Per-instance keep-out discs for the BATTER, in the canonical budget.
@@ -5862,7 +5846,7 @@ def poi_standoff_discs(zones: list[tuple[int, int]], pad_m: float = 64.0
     sys.path.insert(0, str(JUMPSTART / "settlements"))
     import clearance
 
-    L = clearance.load(_location_dump())
+    _, L = clearance.scoped_locations()
     xs = [zx * tcdata.ZONE_SIZE for zx, _ in zones]
     zs = [zz * tcdata.ZONE_SIZE for _, zz in zones]
     return L.keepout_discs(min(xs) - pad_m, max(xs) + pad_m,
@@ -5921,7 +5905,7 @@ def location_check(comps: dict, written: list[tuple[float, float]],
     sys.path.insert(0, str(JUMPSTART / "settlements"))
     import clearance
 
-    L = clearance.load(_location_dump())
+    path, L = clearance.scoped_locations()
     # TWO SAMPLE SETS, TWO QUESTIONS, and conflating them is what made the
     # batter look like a wider ROAD to the distance rule.  `delta_gate` gets
     # EVERY written sample, carriageway and batter alike, because its question
@@ -5948,7 +5932,7 @@ def location_check(comps: dict, written: list[tuple[float, float]],
         "the MINIMUM distance from it to each instance, so a half-extent "
         "about those samples would count the road's own width twice")
     v["road_half_width_m"] = road_half_width_m
-    v["dump"] = _location_dump()
+    v["dump"] = str(path)
     v["destructive"] = False
     v["destructive_claim"] = (
         "this terrain op emits zones_generate + terrain_write only and never "

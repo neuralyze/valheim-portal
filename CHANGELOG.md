@@ -245,6 +245,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   out the pair before routing. Unproved centres still use the normal checks.
 - A measured voyage to another harbour cannot fulfill the named East Isle
   ferry requirement. Both designated terminals must match the voyage.
+- Road terrain keep-outs and clearance use the same location snapshot that
+  passed seed validation, without reopening the dump during either check.
 - A retained East Isle voyage is refused if its route, boat positions,
   vessel or endpoint identities no longer match the measured passage.
 - Settlement re-solves read the survey's merged Census for their own world

@@ -545,16 +545,29 @@ def location_dump(seed: str | None = None) -> str:
     a Fresh42 run read Pirate68's 12,301 locations; on Pirate68 this resolves
     to that same file.  `roads/` is APPENDED, so `roads/clear.py`
     never shadows `clearing/clear.py` for a later importer."""
+    return str(_location_resolver().location_dump(seed))
+
+
+def _location_resolver():
     import sys  # noqa: PLC0415
     roads = str(Path(__file__).resolve().parent.parent / "roads")
     if roads not in sys.path:
         sys.path.append(roads)
     import poi  # noqa: PLC0415
-    return str(poi.location_dump(seed))
+    return poi
 
 
 def load(path: str | Path) -> Locations:
-    d = json.loads(Path(path).read_text())
+    return _locations(path, json.loads(Path(path).read_text()))
+
+
+def scoped_locations(seed: str | None = None) -> tuple[Path, Locations]:
+    """Use the same decoded dump for seed validation and clearance."""
+    path, data = _location_resolver().read_location_dump(seed)
+    return path, _locations(path, data)
+
+
+def _locations(path: str | Path, d: dict) -> Locations:
     types = {t["prefab"]: t for t in d.get("locationTypes", [])}
     if not types:
         raise ValueError(
@@ -600,7 +613,7 @@ def main() -> int:
     ap.add_argument("--at", nargs=2, type=float, metavar=("X", "Z"))
     ap.add_argument("--half-diagonal", type=float, default=0.0)
     a = ap.parse_args()
-    L = load(a.locations or location_dump())
+    L = load(a.locations) if a.locations else scoped_locations()[1]
     print(f"{len(L)} instances, {len(L.by_type)} types, spawn {L.spawn}")
     print(f"protected instances {int(L.protected.sum())}, "
           f"reach [{L.reach.min():.1f}, {L.reach.max():.1f}] m, "
