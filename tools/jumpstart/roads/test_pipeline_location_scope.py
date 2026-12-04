@@ -23,7 +23,9 @@ class PipelineLocationScopeTests(unittest.TestCase):
 
     def write_dump(self, path, seed, name):
         path.write_text(json.dumps({'seed': seed,
-            'locations': [{'name': name, 'x': 17., 'z': -25., 'quantity': 1}]}))
+            'locationTypes': [{'prefab': name, 'znviewReachM': 3.0}],
+            'locations': [{'name': name, 'prefab': name,
+                           'x': 17., 'z': -25., 'quantity': 1}]}))
 
     def test_geography_reader_uses_the_runs_measured_locations(self):
         other = self.scope.work / 'other-run.json'
@@ -43,6 +45,29 @@ class PipelineLocationScopeTests(unittest.TestCase):
             self.write_dump(self.dump, 'another-seed', 'ForeignKeepout')
             with self.assertRaisesRegex(SystemExit, 'another-seed'):
                 poi.load()
+
+    def test_batter_uses_the_location_snapshot_that_passed_seed_validation(self):
+        import ribbon
+        import worldseed
+
+        self.write_dump(self.dump, self.scope.seed, 'MeasuredKeepout')
+        verify = worldseed.require_scope
+
+        def replace_after_verifying(*args, **kwargs):
+            verify(*args, **kwargs)
+            payload = json.loads(self.dump.read_text())
+            payload['seed'] = 'foreign-seed'
+            payload['locations'][0]['x'] = -38.
+            replacement = self.dump.with_suffix('.next')
+            replacement.write_text(json.dumps(payload))
+            replacement.replace(self.dump)
+
+        with patch.dict(os.environ, self.scope.env(), clear=True):
+            with patch.object(worldseed, 'require_scope', replace_after_verifying):
+                discs = ribbon.poi_standoff_discs([(0, 0)])
+            self.assertEqual([(x, z) for x, z, _ in discs], [(17., -25.)])
+            with self.assertRaisesRegex(SystemExit, 'foreign-seed'):
+                ribbon.poi_standoff_discs([(0, 0)])
 
 
 if __name__ == '__main__':

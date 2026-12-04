@@ -171,23 +171,33 @@ def location_dump(seed: str | None = None, roots=None) -> Path:
     The scoped file must exist and declare the seed; do not substitute one
     from a different run. Direct calls may still select a catalog explicitly.
     """
+    path, _ = read_location_dump(seed, roots)
+    return path
+
+
+def read_location_dump(seed: str | None = None, roots=None, *,
+                       path: Path | None = None) -> tuple[Path, dict]:
+    """Return the exact decoded population whose seed was checked."""
     scope = _worldseed()
     want = seed or scope.seed()
     override = os.environ.get(scope.ENV_LOCATIONS) if roots is None else None
-    if override:
+    if path is not None:
+        path = Path(path)
+    elif override:
         path = Path(override)
         if not path.is_file():
             raise SystemExit(
                 f"REFUSING: scoped location dump for seed {want!r} is missing: {path}")
     else:
         path = dump_for_seed(want, DUMP_ROOTS if roots is None else roots)
+    data = json.loads(path.read_text())
     scope.require_scope(
-        "location dump", path, found_seed=dump_seed(json.loads(path.read_text())),
+        "location dump", path, found_seed=dump_seed(data),
         seed_=want,
         produced_by="Settlements' LocScan.cs over a generated world; a dump is "
                     "a function of the SEED alone, so any world on this seed "
                     "will do")
-    return path
+    return path, data
 
 
 def _worldseed():
@@ -368,14 +378,7 @@ def load(path: Path | None = None, *, seed: str | None = None) -> list[Poi]:
     names a file is making a claim about it, and that claim is the one thing
     this function must not take on trust.
     """
-    want = seed or _worldseed().seed()
-    path = Path(path) if path is not None else location_dump(want)
-    d = json.loads(Path(path).read_text())
-    _worldseed().require_scope(
-        "location dump", path, found_seed=dump_seed(d), seed_=want,
-        produced_by="Settlements' LocScan.cs over a generated world; a dump is "
-                    "a function of the SEED alone, so any world on this seed "
-                    "will do")
+    _, d = read_location_dump(seed, path=path)
     # Per-TYPE measured ZNetView reach, when the dump carries it (loc3 onward).
     reach: dict[str, float] = {}
     for t in d.get("locationTypes") or []:
