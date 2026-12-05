@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A measured bridge-bank connector that needs a steeper grade no longer
   hides an already eligible approach at the authored grade. The retry
   preserves the declared bank, held datum, and destination pad.
+- Declared-bank grade refusals report the held datum, the opposing terrain
+  or crossing, and the measured rise shortfall without changing the grade
+  or retry policy.
 
 ### Added
 

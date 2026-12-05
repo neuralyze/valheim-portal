@@ -191,6 +191,21 @@ class OwnedGradeGuidanceTests(unittest.TestCase):
             return record, joint
         return corr, build, prefix, before, rejected
 
+    def test_refusal_explains_physical_grade_shortfall_not_only_the_fallback_height(self):
+        _, build, _, _, rejected = self.fixture()
+        with self.assertRaises(ValueError) as caught:
+            build(None)
+        record, _, _ = rejected[0]
+        hint = N._owned_profile_hint(record)
+        conflict = hint['grade_conflict']
+        bank = conflict['declared_bank']
+        message = str(caught.exception.__cause__)
+        self.assertIn(bank['node'], message)
+        self.assertIn(hint['crossing_id'], message)
+        self.assertIn(f"{conflict['required_rise_m']:.3f} m required", message)
+        self.assertIn(f"{conflict['available_rise_m']:.3f} m available", message)
+        self.assertIn(f"{conflict['shortfall_m']:.3f} m short", message)
+
     def test_prechord_trace_prices_real_search_when_final_chord_center_misses(self):
         corr, build, prefix, before, rejected = self.fixture(chord=True)
         with self.assertRaises(ValueError):

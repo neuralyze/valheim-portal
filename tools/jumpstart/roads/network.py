@@ -2433,13 +2433,24 @@ def _chord_guidance_mask(corr, radii, endpoints):
 class _OwnProfileRefusal(ValueError):
     """A measured candidate, not the search domain, violates an owned profile."""
     def __init__(self, refusal, *, candidate=None):
-        self.refusal = refusal
         self.candidate = candidate
         if candidate is not None:
             record, joint = candidate
             hint = _grade_propagated_owned_hint(record, joint)
             if hint is not None:
                 record["profile_constraints"]["grade_propagated"] = hint
+                conflict = hint["grade_conflict"]
+                bank = conflict["declared_bank"]
+                other = hint.get("crossing_id") or f"terrain station {hint['station']}"
+                station_a, station_b = conflict["stations"]
+                arc_a, arc_b = conflict["arcs_m"]
+                refusal += (
+                    f"; {bank['node']} holds {bank['datum_y']:.3f} m against {other}: "
+                    f"stations {station_a}–{station_b} span {abs(arc_b - arc_a):.3f} m; "
+                    f"{conflict['required_rise_m']:.3f} m required, "
+                    f"{conflict['available_rise_m']:.3f} m available at "
+                    f"{conflict['rung']:.0%}, {conflict['shortfall_m']:.3f} m short")
+        self.refusal = refusal
         super().__init__(refusal)
 
 
@@ -3039,7 +3050,7 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                 if (first_guidable_refusal is None
                         and _refused_adjacency_candidate(last_owned_refusal) is not None):
                     first_guidable_refusal = last_owned_refusal
-                queue_banks(result, ends, owned)
+                queue_banks(result, ends, {**owned, "why": str(last_owned_refusal)})
                 continue
             if required_banks:
                 detached = _retry_terminal_rejection(
