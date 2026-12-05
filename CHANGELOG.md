@@ -238,6 +238,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   if its emitted ground exceeds the road class's grade limit.
 - Road water remedies must also meet the authored grade. A drier but steeper
   retry can no longer replace a grade-eligible profile.
+- Road fitting preserves the native self-join margin even when the first
+  profile is physically walkable. This prevents a near-limit branch from
+  passing the fitter and then failing native profile publication.
 - North frontier selection refuses roads above their grade limit after
   the joint solve, even when the writer's water check passes.
 - Resumed shore plans recheck the emitted road grade at every cached berth,

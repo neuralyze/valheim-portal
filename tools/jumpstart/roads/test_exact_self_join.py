@@ -194,6 +194,27 @@ class ExactSelfJoinTests(unittest.TestCase):
         self.assertEqual(result['verdict'], 'JOINED')
         self.check_profile(result['y'], s, lo, hi, cand)
 
+    def test_near_limit_switchback_preserves_the_native_join_margin(self):
+        points = np.array([[0., 0.], [12., 0.], [18., 0.],
+                           [18., 6.], [12., 6.], [0., 6.]])
+        initial = np.array([0., 0., 0., .77165, .77165, .77165])
+        free = np.zeros(len(points), dtype=bool)
+        cand = R.self_adjacency_lattice(points, free, 4., grade=.7813,
+                                       batter_m=21., lattice_m=1., dy_cap=.25)
+        s = cand["arcs"]
+        lo, hi = initial - .1, initial + .1
+        lo[0] = hi[0] = 0.  # Hold the authored bank datum.
+        self.assertEqual(R.self_adjacency_violations(initial, cand), [])
+        result = R.join_branches(initial, s, .25, lo, hi, R.station_pairs(cand, .25))
+        y = result["y"]
+        edges = cand["edges"]
+        difference = np.abs(np.interp(edges["s1"], s, y) - np.interp(edges["s2"], s, y))
+        self.assertLessEqual(float((difference - cand["allow_e"]).max()),
+                             -R.SELF_ADJACENCY_JOIN_MARGIN_M + 1e-9)
+        self.assertEqual(y[0], 0.)
+        self.assertTrue(np.all((lo - 1e-9 <= y) & (y <= hi + 1e-9)))
+        self.assertTrue(np.all(np.abs(np.diff(y)) <= .25 * np.diff(s) + 1e-9))
+
     def test_infeasible_exact_readings_cannot_move_fixed_datums(self):
         points, s, lo, hi, y0, free, cand = self.fixture()
         result = R.join_branches(y0, s, .25, y0, y0, R.station_pairs(cand, .25))

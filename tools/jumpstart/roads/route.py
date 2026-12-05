@@ -1185,9 +1185,8 @@ def station_pairs(cand: dict, rung: float) -> dict:
             "arc": arc[bind]}
 
 
-def self_adjacency_violations(y, cand: dict) -> list[dict]:
-    """The lattice edges this profile leaves unabsorbable, worst first, each
-    with the number a refusal has to carry."""
+def self_adjacency_violations(y, cand: dict, *, join_margin: bool = False) -> list[dict]:
+    """Report exact lattice edges over the physical or native fitting limit."""
     y = np.asarray(y, dtype=np.float64)
     e = cand["edges"]
     if not len(e["s1"]):
@@ -1197,7 +1196,8 @@ def self_adjacency_violations(y, cand: dict) -> list[dict]:
     y2 = np.interp(e["s2"], arcs, y)
     u = unabsorbable_m(y1 - y2, e["run1"] + e["run2"], cand["grade"],
                        cand["lattice_m"])
-    bad = np.nonzero(u > SELF_ADJACENCY_EPS_M)[0]
+    limit = 1e-9 - SELF_ADJACENCY_JOIN_MARGIN_M if join_margin else SELF_ADJACENCY_EPS_M
+    bad = np.flatnonzero(u > limit)
     P = cand["pts"]
     out = []
     for k in bad[np.argsort(-u[bad])]:
@@ -1220,6 +1220,8 @@ def self_adjacency_violations(y, cand: dict) -> list[dict]:
                                  round(float(e["run2"][k]), 3)],
             "allowance_m": round(abs(float(y1[k] - y2[k])) - float(u[k]), 3),
             "unabsorbable_m": round(float(u[k]), 3),
+            **({"join_margin_shortfall_m": float(u[k]) + SELF_ADJACENCY_JOIN_MARGIN_M}
+               if join_margin else {}),
         })
     return out
 
@@ -1344,7 +1346,8 @@ def join_branches(y0, s, grade_max: float, lo, hi, cand: dict) -> dict:
     interpolation constraints must also be infeasible before refusing."""
     y0 = np.asarray(y0, dtype=np.float64)
     s = np.asarray(s, dtype=np.float64)
-    viol = self_adjacency_violations(y0, cand)
+    # The exported native profile requires the same margin as both solvers.
+    viol = self_adjacency_violations(y0, cand, join_margin=True)
     base = {"candidate_pairs": int(len(cand["i"])),
             "candidate_edges": int(len(cand["edges"]["s1"])),
             "pairs_before": len(viol),
@@ -1367,7 +1370,7 @@ def join_branches(y0, s, grade_max: float, lo, hi, cand: dict) -> dict:
         B, _u, _ok = _close_bounds(np.maximum(L, np.minimum(y0, U)), U, reach,
                                   I, J, allow)
         y = 0.5 * (A + B)
-        if self_adjacency_violations(y, cand):
+        if self_adjacency_violations(y, cand, join_margin=True):
             y = None
     if y is None:
         edges = cand["edges"]
@@ -1388,7 +1391,7 @@ def join_branches(y0, s, grade_max: float, lo, hi, cand: dict) -> dict:
                     "proof": {"grade_max": grade_max,
                               "exact_interpolation": "INFEASIBLE",
                               "lattice_edges": len(exact_allow)}}
-    after = self_adjacency_violations(y, cand)
+    after = self_adjacency_violations(y, cand, join_margin=True)
     moved = np.abs(y - y0)
     return {**base, "verdict": "JOINED" if not after else "UNJOINABLE",
             "y": y if not after else y0,
@@ -1443,7 +1446,7 @@ def fit_ladder(t: np.ndarray, s: np.ndarray, lo: np.ndarray, hi: np.ndarray,
                              station_pairs(cand, rung))
 
     def record(j, rung, design, terrain_feasible, verdict=None):
-        v = self_adjacency_violations(design[1]["y"], cand)
+        v = self_adjacency_violations(design[1]["y"], cand, join_margin=True)
         return {**j, "verdict": verdict or j["verdict"], "rung": rung,
                 "design_rung": design[0],
                 "terrain_feasible": terrain_feasible,
@@ -1488,7 +1491,7 @@ def fit_ladder(t: np.ndarray, s: np.ndarray, lo: np.ndarray, hi: np.ndarray,
     # NO RUNG JOINS IT.  The line handed back is the design line, and the
     # proof is the last rung's, because that is the rung that failed last.
     rung, fit = design
-    v = self_adjacency_violations(fit["y"], cand)
+    v = self_adjacency_violations(fit["y"], cand, join_margin=True)
     return {"rung": rung, "fit": fit, "y": fit["y"],
             "terrain_rung": rung if feasible else None,
             "terrain_feasible": feasible,
