@@ -2916,6 +2916,7 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
     guidable_adjacency = None
     terrain_fallback = None
     pad_grade_fallback = None
+    bank_grade_fallback = None
 
     def queue_pads(ends, destinations, current=None):
         for end, dest in destinations.items():
@@ -2973,14 +2974,12 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
               f"{len(attempts)}; {refusal['why']}; "
               f"{len(pending)} contact candidate(s) remain", flush=True)
 
-    def finish(result, state, ends, destinations, *, exhausted=False):
+    def finish(result, state, ends, destinations, *, exhausted=None):
         if attempts:
             result["terminal_profile_reroute"] = {
                 "attempts": attempts, "search_ends": ends, "banks": required_banks,
                 "destinations": destinations,
-                "why": ("no eligible pad contact improved the route to its authored grade; "
-                        "retained the original relaxed fit" if exhausted else
-                        "rebuilt at an eligible contact with the same bank or pad "
+                "why": (exhausted or "rebuilt at an eligible contact with the same bank or pad "
                         "after a full-line terminal or grade refusal")}
         contacts = result.get("search_contacts") or {}
         owners = result.get("terminal_owners") or {}
@@ -3103,6 +3102,26 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                 if pad_grade_fallback is not None and (
                         result.get("residual_infeasible") or adjacency is not None or owned is not None):
                     continue
+            # A measured connector can fit only at a relaxed rung while
+            # another queued contact serves the bank at its authored grade.
+            if bank_grade_fallback is not None:
+                saved, _, _, saved_destinations = bank_grade_fallback
+                if (result.get("terminal_owners") != saved["terminal_owners"]
+                        or {end: d["pad"] for end, d in destinations.items()}
+                        != {end: d["pad"] for end, d in saved_destinations.items()}
+                        or result.get("residual_infeasible") or adjacency is not None
+                        or owned is not None or native_profile_prerequisite(result) is not None):
+                    continue
+            if bank_grade_fallback is not None or (
+                    measured_contacts and pending and result.get("terminal_owners")
+                    and state["rung"] > grade_limit):
+                refusal = road_requirements.ground_grade_refusal(
+                    road_requirements.measure_ground_grade(result), edge["cls"])
+                if refusal is not None:
+                    if bank_grade_fallback is None:
+                        bank_grade_fallback = result, state, ends, destinations
+                    attempts.append({"search_ends": ends, "gate": "bank_grade", "why": refusal})
+                    continue
         except _PadArrivalRefusal as exc:
             if fixed_pts is not None:
                 raise
@@ -3118,15 +3137,22 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
             queue_pads(ends, exc.destinations)
             continue
         except ValueError as exc:
-            if first_refusal is None and pad_grade_fallback is None and not ends and not (
-                    len(shore_ends) == 1 and fixed_pts is None and not land_only):
+            if (first_refusal is None and pad_grade_fallback is None
+                    and bank_grade_fallback is None and not ends and not (
+                        len(shore_ends) == 1 and fixed_pts is None and not land_only)):
                 raise
             first_refusal = first_refusal or exc
             attempts.append({"search_ends": ends, "refused": str(exc)})
             continue
         return finish(result, state, ends, destinations)
+    if bank_grade_fallback is not None:
+        return finish(*bank_grade_fallback, exhausted=(
+            "no eligible bank contact improved the route to its authored grade; "
+            "retained the original relaxed fit"))
     if pad_grade_fallback is not None:
-        return finish(*pad_grade_fallback, exhausted=True)
+        return finish(*pad_grade_fallback, exhausted=(
+            "no eligible pad contact improved the route to its authored grade; "
+            "retained the original relaxed fit"))
     if len(shore_ends) == 1 and fixed_pts is None and not land_only:
         # A mixed route can invent a crossing beside the fixed shore datum.
         # Exhausting those contacts must not hide the existing dry-road mode.

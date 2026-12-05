@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Roads grade against the measured surface of reserved pads, not a future
   foundation plane. Optional road earthwork leaves room for the planned
   foundation apron to be graded later in the normal build order.
+- A measured bridge-bank connector that needs a steeper grade no longer
+  hides an already eligible approach at the authored grade. The retry
+  preserves the declared bank, held datum, and destination pad.
 
 ### Added
 
