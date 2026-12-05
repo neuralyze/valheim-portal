@@ -275,6 +275,7 @@ class DeclaredWetCrossingTests(unittest.TestCase):
         return near, far, physical, datum
 
     def test_wet_crossing_and_road_share_the_verified_datum(self):
+        import boardwalk
         import geography
         from road_requirements import measure_ground_grade
         import route
@@ -293,6 +294,17 @@ class DeclaredWetCrossingTests(unittest.TestCase):
             crossing["far"], [], "", nodes)
         self.assertEqual(published["bank_a"]["road_deck_y"], datum)
         self.assertEqual(published["bank_b"]["road_deck_y"], datum)
+        self.assertNotEqual(datum, spec.DECK_DATUM_Y)
+        corpus = {"contract": {"deck_datum_y": spec.DECK_DATUM_Y},
+                  "abutment_handoffs": []}
+        filled, _ = boardwalk.fill_from_the_contract(published, corpus)
+        self.assertEqual(filled.get("legal_deck_y_interval"), [datum, datum])
+        # A copied verification cannot authorize a different, though still
+        # agreeing, pair of advertised bank heights.
+        changed = {key: dict(value, level_y=datum + 0.25) for key, value in nodes.items()}
+        stale = spec._declared_crossing(crossing["id"], crossing["near"],
+            crossing["far"], [], "", changed)
+        self.assertNotIn("legal_deck_y_interval", stale)
         proof = nodes[crossing["near"]]["measured"]["physical"]
         self.assertTrue(proof["approach"]["ok"])
         for approach in proof["planned_approaches"]:

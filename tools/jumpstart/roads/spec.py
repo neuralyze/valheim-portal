@@ -712,6 +712,19 @@ def _declared_crossing(cid: str, a: str, b: str, joins: list, why: str,
                              bearing_deg=round((bearing + 180.0) % 360.0, 2))
         rec["span_m"] = float(m["span_m"])
         rec["gap_min_y"] = m["gap_min_y"]
+        # Geography verified this exact pair at the datum held by both
+        # approach fits. Carry that point interval, not the global dock datum.
+        physical = m.get("physical") or {}
+        datum = na["level_y"]
+        approaches = physical.get("planned_approaches", ())
+        if (physical.get("status") == "verified" and physical.get("ok") is True
+                and datum == nb["level_y"] and len(approaches) == 2
+                and all(road["nodes"][-2:] == [list(bank["xz"]), list(other["xz"])]
+                        and len(road["profile_y"]) >= 2
+                        and all(math.isclose(y, datum, rel_tol=0., abs_tol=1e-9)
+                                for y in road["profile_y"][-2:])
+                        for road, (bank, other) in zip(approaches, ((na, nb), (nb, na)), strict=True))):
+            rec["legal_deck_y_interval"] = [datum, datum]
     return rec
 
 

@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Road grading and the decoded rim gate prevent writes from worsening an
   already unsafe step without requiring unrelated terrain repairs. Native
   road fitting also retains the self-join margin on its fast paths.
+- Declared crossings publish the exact deck height that both verified
+  approaches hold, even when it differs from the default dock height.
 - Bridge approach search skips a full stamp when the measured mandatory
   bank vertex already fails against protected under-deck ground. Uncertain
   edges still go through the complete writer.
