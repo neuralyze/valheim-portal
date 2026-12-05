@@ -1096,6 +1096,7 @@ def census_forbid(census: "Census", x0: float, z0: float, cell_m: float,
 # ---------------------------------------------------------------------------
 def _generate_census_zone(builder, zone: tuple[int, int]) -> None:
     from live import PostconditionFailed
+    from replay import CENSUS_RETRY_WINDOWS
 
     cx, cz = (coordinate * ZONE_M for coordinate in zone)
     pos = f"pos={cx:g},{cz:g}"
@@ -1114,13 +1115,12 @@ def _generate_census_zone(builder, zone: tuple[int, int]) -> None:
         if (check.get("check") != "zone_ctrl" or check.get("want") != 1
                 or check.get("got") != 0 or check.get("ungenerated") != params["zones"]):
             raise
-        # The native generator can run out of time waiting for terrain or
-        # assets. Give only this zone another ordinary generation bracket.
-        # Unlike settlement recovery, a census must never forfeit content.
+        # Keep native dependency loads alive between retry windows. The
+        # alternative `empty` mode would discard content the Census must see.
         builder.emit(
             "zones_generate", params={**params, "max_m": 1.0},
-            wire=[f"zones_generate {pos} max=1"], expect=expect,
-            meta={"why": "Re-issue once for the exact zone whose controller was absent.",
+            wire=[f"zones_generate {pos} max=1"] * CENSUS_RETRY_WINDOWS, expect=expect,
+            meta={"why": "Continue exact native generation in one bounded queue.",
                   "census_retry": check})
 
 

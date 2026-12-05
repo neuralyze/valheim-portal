@@ -232,8 +232,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of starting construction.
 - Road survey debt blocks construction when the survey limit is reached
   or the current run is not authorized to collect more observations.
-- Road surveys retry normal generation once for a zone whose controller is
-  missing. If it is still missing, the survey stops without claiming coverage.
+- Road surveys let a single-zone generation finish before probing its
+  controller. A missing zone retries in one verified queue of three stock
+  generation windows, so dungeon-room loads can continue between them.
+  A survey still refuses unless the queue drains and the controller is present.
 - Starting directly at construction with `--from` also checks inherited
   route refusals, without rerunning the skipped survey or route.
 - A band-free probe cannot request survey cells or supply a replacement road

@@ -1276,7 +1276,77 @@ def send_wire(srv: Server, wire: list[str]) -> list:
     return replies
 
 
-def verify_expect(srv: Server, rec: dict) -> tuple[list[dict], float | None]:
+CENSUS_RETRY_WINDOWS = 3
+
+
+def _census_generation_scope(srv: Server, rec: dict) -> bool:
+    """Recognize only the exact, non-empty, single-zone Census command."""
+    params = rec["params"]
+    zones, wire = params.get("zones"), rec["wire"]
+    if (srv.dry or rec["op"] != "zones_generate" or params.get("role") != "road_census"
+            or rec.get("expect") != {"zone_ctrl": 1} or not zones or len(zones) != 1
+            or not wire or params.get("empty")):
+        return False
+    zx, zz = zones[0]
+    x, z = 64.0 * zx, 64.0 * zz
+    radius = params.get("max_m")
+    if params.get("pos") != [x, z] or radius not in (1, 32):
+        return False
+    cmd = f"zones_generate pos={x:g},{z:g} max={radius:g}"
+    if wire == [cmd]:
+        return True
+    retry = rec.get("meta", {}).get("census_retry") or {}
+    return (radius == 1 and wire == [cmd] * CENSUS_RETRY_WINDOWS
+            and retry.get("ungenerated") == zones)
+
+
+def _census_generation_cursor() -> tuple[str, int] | None:
+    from console import sup_log_size  # noqa: PLC0415
+    try:
+        return sup_log_size()
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+_CENSUS_NATIVE_EXHAUSTED = "0 generated, 1 error, queue empty"
+
+
+def _census_queue_empty(srv: Server) -> bool:
+    from console import OutputNotFound  # noqa: PLC0415
+
+    try:
+        return any(line.strip() == "No operations queued."
+                   for line in srv.console("uw_check", settle=0.25))
+    except (OutputNotFound, OSError, subprocess.SubprocessError):
+        return False
+
+
+def _census_generation_completion(cmd: str, cursor: tuple[str, int],
+                                  windows: int = 1) -> str | None:
+    from console import OutputNotFound, sup_log_since  # noqa: PLC0415
+
+    queued = started = False
+    completed = 0
+    try:
+        for raw in sup_log_since(*cursor, require_unrotated=True):
+            text = raw.rsplit("Console: ", 1)[-1].strip()
+            if text == f"Command '{cmd}' executed.":
+                queued, started = True, False
+                completed = 0
+            elif queued and text == "Command 'start' executed.":
+                started = True
+            elif started and text.startswith("Generate completed."):
+                completed += 1
+                if completed == windows:
+                    return text
+    except (OutputNotFound, OSError, subprocess.SubprocessError):
+        # A missing/rotated log is not a measured completion.
+        return None
+    return None
+
+
+def verify_expect(srv: Server, rec: dict, *,
+                  census_cursor: tuple[str, int] | None = None) -> tuple[list[dict], float | None]:
     """Measure an op's postcondition, WAITING for a staged op to finish.
 
     THE ONE VERIFY BOTH PATHS USE.  `send_wire` is shared so that the
@@ -1297,19 +1367,34 @@ def verify_expect(srv: Server, rec: dict) -> tuple[list[dict], float | None]:
 
     Returns (checks, seconds_waited or None).
     """
+    began = time.monotonic()
+    deadline = began + STAGED_SETTLE_S
+    completion = None
+    if census_cursor:
+        # Stock Upgrade World gives one zone ten seconds. Watch that operation
+        # before asking the server to enumerate controllers; polling RCON
+        # while dungeon rooms are loading can delay both completion and retry.
+        native_deadline = min(deadline, began + 15.0)
+        while time.monotonic() < native_deadline:
+            completion = _census_generation_completion(rec["wire"][0], census_cursor)
+            if completion is not None:
+                break
+            time.sleep(0.5)
     checks = check_expect(srv, rec)
     staged = any((c.split()[0] if c.split() else "") in STAGED_VERBS
                  for c in rec.get("wire", []))
     if not staged or all(c["ok"] for c in checks) or srv.dry:
         return checks, None
-    began = time.time()
-    deadline = began + STAGED_SETTLE_S
-    while time.time() < deadline:
-        time.sleep(STAGED_POLL_S)
+    if (completion == "Generate completed. 0 zones generated. 1 errors."
+            and _census_queue_empty(srv)):
+        checks[0]["native_generation"] = _CENSUS_NATIVE_EXHAUSTED
+        return checks, round(time.monotonic() - began, 1)
+    while (remaining := deadline - time.monotonic()) > 0:
+        time.sleep(min(STAGED_POLL_S, remaining))
         checks = check_expect(srv, rec)
         if all(c["ok"] for c in checks):
-            return checks, round(time.time() - began, 1)
-    return checks, round(time.time() - began, 1)
+            return checks, round(time.monotonic() - began, 1)
+    return checks, round(time.monotonic() - began, 1)
 
 def staged_lock_path(srv: Server) -> Path | None:
     """The lock file for this server's staged queue, or None when the session
@@ -1376,6 +1461,11 @@ def send_and_verify(srv: Server, rec: dict) -> tuple[list, list[dict],
     if north:
         wire, _ = reconcile_north_spawns(srv, rec)
     with staged_exclusive(srv, wire):
+        census = _census_generation_scope(srv, rec)
+        census_cursor = _census_generation_cursor() if census else None
+        if census and len(wire) == CENSUS_RETRY_WINDOWS:
+            reply, settled = _stage_census_retry(srv, wire, census_cursor)
+            return [reply], check_expect(srv, rec), settled
         replies = send_wire(srv, wire)
         if north:
             pending, probes = reconcile_north_spawns(srv, rec)
@@ -1386,7 +1476,11 @@ def send_and_verify(srv: Server, rec: dict) -> tuple[list, list[dict],
                 ("\n".join(wire) + ("\n" if wire else "")).encode()).hexdigest()
             settled = None
         else:
-            checks, settled = verify_expect(srv, rec)
+            if census_cursor:
+                queued = ZONE_SELECTED_RE.findall("\n".join(replies[0][wire[0]]))
+                if queued != ["1"]:
+                    census_cursor = None
+            checks, settled = verify_expect(srv, rec, census_cursor=census_cursor)
     return replies, checks, settled
 
 
@@ -1481,6 +1575,55 @@ def _staged(srv: Server, wire: list[str]) -> dict:
         out["start"] = srv.command("consoleCommand start")
     return {k: (v if isinstance(v, dict) else [str(x)[:120] for x in v])
             for k, v in out.items()}
+
+
+def _stage_census_retry(srv: Server, wire: list[str],
+                        cursor: tuple[str, int] | None) -> tuple[dict, float | None]:
+    """Prove one contiguous stock queue before starting the scoped retry.
+
+    Hognest exhausted two 10 s windows and completed in the third. Clearing
+    or polling the server between windows did not provide that continuation.
+    Native Generate skips a zone already in the generated set.
+    """
+    out = {"stop": srv.command("consoleCommand stop")}
+    try:
+        selections = []
+        for cmd in wire:
+            rows = [text.strip() for text in srv.console(cmd)
+                    if ZONE_SELECTED_RE.search(text)]
+            if len(rows) != 1:
+                raise LedgerError(f"Ambiguous native Census selection: {rows!r}")
+            selected = ZONE_SELECTED_RE.findall(rows[0])
+            if selected == ["0"] and not selections:
+                out["already_generated_selection"] = rows[0]
+                out["clear_noop"] = srv.command("consoleCommand stop")
+                return out, None
+            if selected != ["1"]:
+                raise LedgerError(f"Expected exactly the one Census zone: {rows[0]}")
+            selections.append(rows[0])
+        reported = [text.strip() for text in srv.console("uw_check") if text.strip()]
+        want = [f"Queued operations ({len(wire)}):",
+                *(f"{i}. {line}" for i, line in enumerate(selections, 1))]
+        if reported != want:
+            raise LedgerError(f"Refusing to start an unverified Census queue: {reported!r}")
+        out["queue"] = reported
+        out["start"] = srv.command("consoleCommand start")
+        began = time.monotonic()
+        quiet_deadline = began + 35.0  # three stock 10 s windows plus scheduling
+        while time.monotonic() < quiet_deadline:
+            if cursor and _census_generation_completion(wire[0], cursor, len(wire)):
+                break
+            time.sleep(0.5)
+        deadline = began + 45.0
+        while time.monotonic() < deadline:
+            if _census_queue_empty(srv):
+                return out, round(time.monotonic() - began, 1)
+            time.sleep(0.5)
+        raise LedgerError("Native Census retry queue did not drain within 45 s")
+    except Exception:
+        with contextlib.suppress(Exception):
+            srv.command("consoleCommand stop")
+        raise
 
 
 def _materialise_data_entries(blobs, rec: dict) -> None:

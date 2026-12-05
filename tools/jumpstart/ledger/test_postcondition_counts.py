@@ -337,5 +337,119 @@ class PostconditionCountTests(unittest.TestCase):
                 srv.count_many(queries)
 
 
+class CensusGenerationCompletionTests(unittest.TestCase):
+    def verify(self, *, fresh_failure=False, stale_failure=False, queued=1, idle=True,
+               completion_delay=0.):
+        command = "zones_generate pos=576,1408 max=32"
+        failed = "Console: Generate completed. 0 zones generated. 1 errors."
+        lines = [failed] if stale_failure else []
+        clock = [0.]
+        server = replay.Server()
+        count_times = []
+
+        def socket(text):
+            if text == "consoleCommand start":
+                lines.append("Command 'start' executed.")
+            return "executed"
+
+        def terminal(text, *, settle=2.):
+            if text == command:
+                lines.append(f"Command '{command}' executed.")
+                return [f"Generate zones less than 32 meters away. {queued} zones: 84799 skipped."]
+            if text == "uw_check":
+                return ["No operations queued." if idle else "2 operations queued."]
+            raise AssertionError(text)
+
+        server.command = socket
+        server.console = terminal
+
+        def read_log(_path, offset, **_kwargs):
+            if fresh_failure and clock[0] >= completion_delay and failed not in lines:
+                lines.append(failed)
+            return lines[offset - 1:]
+
+        def count(queries):
+            count_times.append(clock[0])
+            return [(0, {}) for _ in queries]
+
+        server.count_many = count
+        rec = dict(op="zones_generate", params={"role": "road_census",
+                   "pos": [576, 1408], "zones": [[9, 22]], "max_m": 32.},
+                   expect={"zone_ctrl": 1}, wire=[command])
+        with (patch.object(console, "sup_log_size", side_effect=lambda: ("owned.log", len(lines) + 1)),
+              patch.object(console, "sup_log_since", side_effect=read_log),
+              patch.object(replay.time, "time", side_effect=lambda: clock[0]),
+              patch.object(replay.time, "monotonic", side_effect=lambda: clock[0]),
+              patch.object(replay.time, "sleep", side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)),
+              patch.object(replay, "STAGED_SETTLE_S", 20.)):
+            _, checks, waited = replay.send_and_verify(server, rec)
+        self.assertEqual(checks[0]["ungenerated"], [[9, 22]])
+        self.assertFalse(checks[0]["ok"])
+        if completion_delay:
+            self.assertGreaterEqual(min(count_times), completion_delay)
+        return waited
+
+    def test_finished_native_failure_releases_the_exact_zone_for_retry(self):
+        self.assertLess(self.verify(fresh_failure=True), 20.)
+
+    def test_native_wait_does_not_send_controller_queries_during_room_loading(self):
+        self.assertLess(self.verify(fresh_failure=True, completion_delay=8.), 20.)
+
+    def test_stale_busy_or_ambiguous_native_output_does_not_end_settle(self):
+        for scenario in ({"stale_failure": True}, {"fresh_failure": True, "idle": False},
+                         {"fresh_failure": True, "queued": 2}):
+            with self.subTest(scenario=scenario):
+                self.assertEqual(self.verify(**scenario), 20.)
+
+    def test_three_native_windows_settle_as_one_exact_zone_operation(self):
+        command = "zones_generate pos=576,1408 max=1"
+        summary = "Generate zones less than 1 m, 1 zones: 84791 skipped."
+        queue, lines = [], []
+        generated, clock = False, [0.]
+        server = replay.Server()
+
+        def socket(text):
+            nonlocal generated
+            if text == "consoleCommand stop":
+                queue.clear()
+            if text == "consoleCommand start":
+                lines.append("Command 'start' executed.")
+                generated |= len(queue) == 3
+                for i in range(len(queue)):
+                    verdict = ("1 zones generated." if generated and i == 2
+                               else "0 zones generated. 1 errors.")
+                    lines.append("Console: Generate completed. " + verdict)
+                queue.clear()
+            return "executed"
+
+        def terminal(text, *, settle=2.):
+            if text == command:
+                queue.append(summary)
+                lines.append(f"Command '{command}' executed.")
+                return [summary]
+            if text == "uw_check":
+                if not queue:
+                    return ["No operations queued."]
+                return [f"Queued operations ({len(queue)}):",
+                        *(f"{i}. {line}" for i, line in enumerate(queue, 1))]
+            raise AssertionError(text)
+
+        server.command, server.console = socket, terminal
+        server.count_many = lambda queries: [(int(generated), {}) for _ in queries]
+        rec = dict(op="zones_generate", params={"role": "road_census",
+                   "pos": [576, 1408], "zones": [[9, 22]], "max_m": 1.},
+                   expect={"zone_ctrl": 1}, wire=[command] * 3,
+                   meta={"census_retry": dict(check="zone_ctrl", want=1, got=0, ok=False,
+                                              ungenerated=[[9, 22]])})
+        with (patch.object(console, "sup_log_size", side_effect=lambda: ("owned.log", len(lines) + 1)),
+              patch.object(console, "sup_log_since", side_effect=lambda _p, offset, **_: lines[offset - 1:]),
+              patch.object(replay.time, "monotonic", side_effect=lambda: clock[0]),
+              patch.object(replay.time, "sleep", side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)),
+              patch.object(replay, "STAGED_SETTLE_S", 20.)):
+            _, checks, _ = replay.send_and_verify(server, rec)
+        self.assertTrue(checks[0]["ok"])
+        self.assertEqual(checks[0]["got"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
