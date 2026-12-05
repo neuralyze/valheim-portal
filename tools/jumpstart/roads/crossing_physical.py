@@ -868,7 +868,8 @@ class PhysicalFields:
         delta = datum - gen
         if not delta or abs(delta) > route.CUT_FILL_MAX:
             return []
-        after = before | {centre: before[centre] + float(np.float32(delta))}
+        wire_delta = np.float32(delta)
+        after = before | {centre: before[centre] + float(wire_delta)}
         if after[centre] == before[centre]:
             return []
         # Supply only the cardinal protected readings: an unmeasured corner
@@ -883,9 +884,13 @@ class PhysicalFields:
         lat, y, *_ = ribbon.lateral_and_y_grid(
             points, profile, bridge, np.array([[x]], dtype=float),
             np.array([[z]], dtype=float), edge, edge_m=edge)
-        # Ask the same rasterizer, not a guessed bank bearing: a different
-        # branch of the road may win this vertex on some alignments.
-        return rim["caused_rows"] if lat[0, 0] == 0. and y[0, 0] == datum else []
+        # Require the same encoded write, not a nearby height. A fitted bank
+        # can differ from its datum by an ULP without changing the wire delta.
+        projected_delta = float(y[0, 0]) - gen
+        if (lat[0, 0] != 0. or not abs(projected_delta) <= route.CUT_FILL_MAX
+                or np.float32(projected_delta) != wire_delta):
+            return []
+        return rim["caused_rows"]
 
     def _compile_side(self,crossing,bank,other_bank,datum,path,side):
         """One actual approach road, fitted/rasterised ONCE, not once per pair.

@@ -3,6 +3,7 @@ from pathlib import Path
 import math
 import sys
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -129,6 +130,30 @@ class BankLevelRunTests(unittest.TestCase):
         edge, = result["why"]["mandatory_deck_rim"]
         self.assertEqual((edge["taken_xz"], edge["rim_xz"]), ([32, 0], [31, 0]))
         self.assertEqual((edge["step_before_m"], edge["step_after_m"]), (.5, 2.5))
+
+        fit_ladder = P.route.fit_ladder
+
+        def fit_with_roundoff(*args, **kwargs):
+            fitted = fit_ladder(*args, **kwargs)
+            fitted["y"][-2] = bank_height
+            return fitted
+
+        # The actual rank-558 solver returned the held bank one binary64
+        # neighbour off its datum, with no difference in the saved delta.
+        for bank_height in (math.nextafter(42., -math.inf), math.nextafter(42., math.inf)):
+            with self.subTest(bank_height=bank_height), patch.object(P.route, "fit_ladder", fit_with_roundoff):
+                rounded = physical._compile_side(
+                    {"id": "bank-cardinal"}, {"xz": bank}, {"xz": other}, 42., path, 0)
+                self.assertEqual(rounded, result)
+
+        # A genuinely different float32 delta must still go to the writer.
+        bank_height = 42. + float(np.spacing(np.float32(2.)))
+        with patch.object(P.route, "fit_ladder", fit_with_roundoff):
+            changed = physical._compile_side(
+                {"id": "bank-cardinal"}, {"xz": bank}, {"xz": other}, 42., path, 0)
+        self.assertFalse(changed["ok"], changed)
+        self.assertEqual(changed["stage"], "approach_writer")
+        self.assertNotIn("mandatory_deck_rim", changed["why"])
 
         # Same protected vertex, same width and ownership: a legal step
         # still goes through the full compiler with the declared centre.

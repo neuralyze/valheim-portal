@@ -252,6 +252,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   any worsening, without requiring unrelated terrain to be repaired.
 - Crossing approaches reject a measured unsafe step from the exact bank
   carriageway to protected deck ground before compiling the full apron.
+  Fitted bank heights that differ only before float32 encoding use the same
+  refusal witness; a different encoded delta still goes to the writer.
   An uncertain or clear edge still goes through all writer checks.
 - Singleton foundation keep-outs use the centre stored in the terrain write,
   even when no clearing record exists or an earlier reservation disagrees.
