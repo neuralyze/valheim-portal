@@ -979,9 +979,14 @@ class PhysicalFields:
 
         comps,stats = ribbon.stamp(seg,patches,zones,pads,poi_keepouts=discs,
                                    foreign_at=deck_ground)
-        judgement = self._judge_written(comps,patches,(seg,),stats["road_clip_at"])
+        clips = stats["road_clip_at"]
+        judgement = self._judge_written(comps,patches,(seg,),clips)
         judgement["over_clamp"] = stats["over_clamp"]
-        if stats["over_clamp"] or stats["road_clip_at"] or not judgement["ok"]:
+        if judgement["over_clamp"] or clips or not judgement["ok"]:
+            judgement["ok"] = False
+            if clips:
+                judgement["road_clip_count"] = len(clips)
+                judgement["first_road_clip"] = clips[0]
             return dict(ok=False,stage="approach_writer",why=judgement)
         comps = self._intern_compilers(comps)
         return dict(ok=True,comps=comps,patches=patches,segment=seg,

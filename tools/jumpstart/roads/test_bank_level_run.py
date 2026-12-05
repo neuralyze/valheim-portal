@@ -113,6 +113,15 @@ class BankLevelRunTests(unittest.TestCase):
         result, _ = self.approach(deck_skew=.65, ground_y=42.)
         self.assertFalse(result["ok"], "a crossing approach may not grade under the deck")
         self.assertEqual(result["stage"], "approach_writer")
+        why = result["why"]
+        self.assertFalse(why["ok"], why)
+        self.assertGreater(why["road_clip_count"], 0)
+        x, z, cause, delta_m = why["first_road_clip"]
+        self.assertEqual(cause, "foreign")
+        self.assertNotEqual(delta_m, 0.0)
+        bank = (72.3, 13.7)
+        opposite = (bank[0]-20.*math.cos(.95), bank[1]-20.*math.sin(.95))
+        self.assertTrue(P.deck_ground_mask(bank, opposite)(x, z), why)
 
     def test_cardinal_deck_edge_has_an_exact_bank_refusal_witness(self):
         bank = (32., 0.)

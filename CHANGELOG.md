@@ -255,6 +255,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Fitted bank heights that differ only before float32 encoding use the same
   refusal witness; a different encoded delta still goes to the writer.
   An uncertain or clear edge still goes through all writer checks.
+- Crossing writer refusals report the carriageway clip count and the first
+  blocked coordinate, cause, and attempted height change. A clean rim check
+  no longer makes a clipped approach report `ok: true`.
 - Singleton foundation keep-outs use the centre stored in the terrain write,
   even when no clearing record exists or an earlier reservation disagrees.
 - Road approaches limit cuts and fills against the measured edge of a laid
