@@ -216,6 +216,34 @@ def _approach_heights(fractional, rng):
                                  and np.all(physical._approach_heights(points) == 31.))}
 
 
+def _probe_prefix_basis():
+    a = _field("a", 0, 0, 4)
+    a.h = np.frombuffer(a.h.tobytes(), dtype=a.h.dtype).reshape(a.h.shape)
+    a.biome = np.frombuffer(a.biome.tobytes(), dtype=a.biome.dtype).reshape(a.biome.shape)
+    physical = _physical(a)
+    trees = {}
+    xs = np.array([[0.25, 0.5], [1.25, 1.5]])
+    zs = np.ones_like(xs)
+
+    def query(x):
+        return physical._route_sampler(trees)(x, zs[:len(x)])
+
+    before = query(xs)
+    cropped = query(xs[:1])
+    missed = xs.copy()
+    missed[-1, -1] = 4.0
+    expected_error = _outcome(lambda: physical.sample_many(missed, zs))
+    tail_error = _outcome(lambda: query(missed))
+    a.h = np.frombuffer((a.h + 1.).tobytes(), dtype=a.h.dtype).reshape(a.h.shape)
+    after = query(xs)
+    return {"case": "footprint_prefix_keeps_missing_tail_and_invalidates_changed_frame",
+            "matches_expected": (np.array_equal(cropped[0], before[0][:1])
+                                 and np.array_equal(cropped[1], before[1][:1])
+                                 and expected_error == tail_error
+                                 and tail_error[0] == "CoverageError"
+                                 and np.array_equal(after[0], before[0]+1.))}
+
+
 def bulk_cases():
     physical = _physical(_field("asymmetric", -7, -5, 13))
     integer_only = _physical(_field("single", -64, -64, 1))
@@ -252,5 +280,5 @@ def bulk_cases():
                 [0, np.inf], [0, 0]),
         _query_work(),
         _immutable_tiles(),
-        _footprint(), _footprint(custom=True),
+        _footprint(), _footprint(custom=True), _probe_prefix_basis(),
     ]

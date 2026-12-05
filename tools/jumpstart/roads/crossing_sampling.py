@@ -1,7 +1,7 @@
 """Exact native Heightmap sampling for crossing geometry."""
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from itertools import chain
 import math
 import sys
@@ -19,6 +19,43 @@ _TILE_SIZE = int(TILE_PITCH_M)
 _LOCAL_Z, _LOCAL_X = np.indices((_TILE_SIZE, _TILE_SIZE), dtype=np.float64)
 _LOCAL_X = _LOCAL_X.ravel()
 _LOCAL_Z = _LOCAL_Z.ravel()
+
+class _ProbePrefixes:
+    """Recent successful native sweeps on one immutable sampling basis."""
+
+    def __init__(self, sample, binding, tiles):
+        self.sample = sample
+        self.binding = binding
+        self.tiles = tiles
+        self.recent = deque(maxlen=4)
+
+    def __call__(self, xs, zs):
+        # Only transverse_window supplies these private arrays. Retain their
+        # storage directly; the native sweep never mutates coordinates/results.
+        count = len(xs)
+        if not count or xs.size > 65_536:
+            return self.sample(xs, zs)
+        bx, bz = xs.view(np.uint64), zs.view(np.uint64)
+        best = 0
+        for x, z, y, covered in reversed(self.recent):
+            if x.shape[1] != bx.shape[1]:
+                continue
+            n = min(len(x), count)
+            equal = np.all((bx[:n] == x[:n]) & (bz[:n] == z[:n]), axis=1)
+            first = int(equal.argmin())
+            matched = n if equal[first] else first
+            if matched == count:
+                return y[:count], covered[:count]
+            if matched > best:
+                best = matched
+                prior = y, covered
+        y, covered = self.sample(xs[best:], zs[best:]) if best else self.sample(xs, zs)
+        if best:
+            y = np.concatenate((prior[0][:best], y))
+            covered = np.concatenate((prior[1][:best], covered))
+        # Bound retained bytes, not route length or eligibility.
+        self.recent.append((bx, bz, y, covered))
+        return y, covered
 
 
 def _raise_vertex(tiles, x, z, error_type):

@@ -302,6 +302,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Crossing footprint sampling reuses validation across tiles backed by the
   same immutable terrain fields, without changing sampled heights or which
   missing or conflicting observation is reported first.
+- Crossing approach searches reuse bit-identical footprint probe prefixes
+  on the same immutable Heightmap inputs. Unread suffixes and changed
+  measurements still go through the native sampler.
 - Within one shore contact, road retries reuse a measured writer result only
   when the footprint, integer terrain and protection inputs still match.
 - Settlement pad writes refuse new unsafe exterior steps or unread rim

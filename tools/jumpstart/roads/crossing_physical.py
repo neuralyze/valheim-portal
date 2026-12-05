@@ -20,7 +20,8 @@ import worldseed
 from crossing_contract import (
     BANK_LEVEL_M, WIDTH_M, STATION_M, SIMPLIFY_TOL_M,
     bank_level_mask, deck_ground_mask, straighten, transverse_window)
-from crossing_sampling import TILE_PITCH_M, VerifiedVertices, generated_many
+from crossing_route_catalog import native_frame_binding
+from crossing_sampling import TILE_PITCH_M, VerifiedVertices, _ProbePrefixes, generated_many
 
 
 class CoverageError(ValueError):
@@ -172,6 +173,27 @@ class PhysicalFields:
                                 "geography RoadGraph for each bank")
         self.approach_graphs = near_graph, far_graph
 
+    def _route_sampler(self, trees):
+        sample = self.sample_many
+        if trees is None:
+            return sample
+        if (type(self) is PhysicalFields and self._tiles is self._exact_tiles
+                and self._native_generated_samples()
+                and getattr(sample, "__func__", None) is _NATIVE_SAMPLE_MANY
+                and getattr(self.contains, "__func__", None) is _NATIVE_CONTAINS
+                and transverse_window is _NATIVE_TRANSVERSE_WINDOW
+                and transverse_window.__code__ is _NATIVE_TRANSVERSE_CODE):
+            binding = native_frame_binding(self.fields, policy_token=(
+                _NATIVE_SAMPLE_MANY.__code__, generated_many, generated_many.__code__))
+            if binding is not None:
+                cache = trees.get("_probe_prefixes")
+                if (cache is None or cache.sample.__self__ is not self
+                        or cache.tiles is not self._tiles or cache.binding != binding):
+                    cache = trees["_probe_prefixes"] = _ProbePrefixes(sample, binding, self._tiles)
+                return cache
+        trees.pop("_probe_prefixes", None)
+        return sample
+
     def routed_approach(self, graph, bank, goal, datum, *, width_m=None,
                         fixed_prefix=None, probe_m=STATION_M, report=None,
                         _trees=None, _base=None):
@@ -207,7 +229,7 @@ class PhysicalFields:
         search_origin = actual if prefix is None else prefix[-1]
         goal_cell = corr.cell_of(*goal)
         sampler = SimpleNamespace(bilinear=self.generated, contains=self.contains,
-                                  sample_many=self.sample_many)
+                                  sample_many=self._route_sampler(_trees))
         width = max(WIDTH_M.values()) if width_m is None else width_m
         rounds = 0
         def refuse(reason):
@@ -382,14 +404,13 @@ class PhysicalFields:
         import crossing_search as search
         import crossing_graph_snapshot as snapshot
         import ribbon
-        from crossing_route_catalog import native_frame_binding
 
         if (type(self) is not PhysicalFields
                 or type(self._tiles) is not MappingProxyType
                 or type(graph.corr) is not route.Corridor):
             return None
         methods = ("generated", "vertex", "_covering", "contains", "sample_many",
-                   "routed_approach", "_route_paths_uncached")
+                   "_route_sampler", "routed_approach", "_route_paths_uncached")
         if any(getattr(getattr(self, name), "__func__", None)
                is not getattr(PhysicalFields, name) for name in methods):
             return None
@@ -1065,6 +1086,12 @@ class PhysicalFields:
             if not plan["ok"]:
                 return plan
         return self._evaluate_sides(span,tuple(plans),datum,SeatingRefusals(span,datum))
+
+
+_NATIVE_SAMPLE_MANY = PhysicalFields.sample_many
+_NATIVE_CONTAINS = PhysicalFields.contains
+_NATIVE_TRANSVERSE_WINDOW = transverse_window
+_NATIVE_TRANSVERSE_CODE = transverse_window.__code__
 
 
 def constructed_geometry_cases():
