@@ -3367,7 +3367,7 @@ def _assemble_deck_stations(span: dict, surface, deck_y: float,
 def build_pieces(span: dict, surface, deck_y: float | None = None,
                  bent_spacing_m: float = 8.0,
                  report: dict | None = None, *, routes: tuple = (),
-                 existing: tuple = ()) -> list:
+                 existing: tuple = (), shorten_banks: tuple[str, ...] = ()) -> list:
     """`assemble.bridge` at the span's OWN solved H.
 
     `width_tiles` comes from the span's own `deck_width_m` through
@@ -3385,6 +3385,20 @@ def build_pieces(span: dict, surface, deck_y: float | None = None,
     stations = land_seated_deck_stations(
         span, surface, h, report, bent_spacing_m=bent_spacing_m,
         existing=existing)
+    if shorten_banks:
+        length = math.dist(span["bank_a"]["xz"], span["bank_b"]["xz"])
+        removed = []
+        for end in shorten_banks:
+            outboard = [row for row in stations
+                        if (row[0] < 0.0 if end == "bank_a" else row[0] > length)]
+            # Only the stock, flat overhang is optional. Keep every authored
+            # bank-centre row and all dry ramps (including flat multi-row runs).
+            if len(outboard) == 1 and outboard[0][1] == h:
+                stations.remove(outboard[0])
+                removed.append(end)
+        if report is not None and removed:
+            report["deck_station_distances"] = [t for t, _ in stations]
+            report["omitted_nominal_overhang_banks"] = removed
     pieces = _assemble_deck_stations(
         span, surface, h, stations, bent_spacing_m, report)
     pieces, shared = omit_shared_deck_pieces(pieces, existing)
@@ -6418,6 +6432,30 @@ def prepare_geometry(span: dict, surface, *, deck_override=None,
     the live builder use this same function; candidate eligibility cannot grow
     a second approximation of landing, support, burial or emitted deck width.
     """
+    base = _prepare_geometry(span, surface, deck_override, routes, existing, ())
+    guards = base["guards"]
+    if (existing or not base["verdict"] or not base["verdict"]["ok"]
+            or not guards["abutment"] or any(rows for key, rows in guards.items()
+                                              if key != "abutment")):
+        return base
+
+    # The bank centre can meet the road while the optional outer tile
+    # overreaches onto higher batter. Try the shorter deck on the actual
+    # surface and accept it only if the whole unmodified judge clears it.
+    landfalls = deck_landfall(span, base["pieces"])
+    high = tuple(end for end, land in landfalls.items()
+                 if end not in (span.get("terminal_banks") or ())
+                 and land["has_deck"]
+                 and surface(*land["xz"]) - land["deck_y"] > ABUTMENT_STEP_MAX_M)
+    if not high:
+        return base
+    alternative = _prepare_geometry(span, surface, deck_override, routes, existing, high)
+    if alternative["verdict"] and alternative["verdict"]["ok"] and not any(alternative["guards"].values()):
+        return alternative
+    return base
+
+
+def _prepare_geometry(span, surface, deck_override, routes, existing, shorten_banks):
     deck_y = (shared_deck_datum(span, existing) if deck_override is None
               else deck_override)
     chosen = None
@@ -6427,7 +6465,7 @@ def prepare_geometry(span: dict, surface, *, deck_override=None,
         try:
             pieces = build_pieces(span, surface, deck_y,
                                   bent_spacing_m=spacing, report=bent_report,
-                                  routes=routes, existing=existing)
+                                  routes=routes, existing=existing, shorten_banks=shorten_banks)
         except SystemExit as error:
             refusal = str(error)
             break

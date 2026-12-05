@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A road-owned bridge landing can omit its optional flat outer row when it
+  overreaches a level approach onto higher ground. The resulting deck still
+  has to pass the complete geometry and support checks at the same datum.
 - Production shore selection repeats the native terrain writer on genuine
   integer Heightmap patches with the writer's POI discs. A profile-clear
   candidate uses the existing native alignment/trim/ceiling continuation
