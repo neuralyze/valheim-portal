@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   preserves the declared bank, held datum, and destination pad.
 - Roads reject a route that snaps to a different cell than its measured
   bank connector. An off-grid connector can still join its own cell.
+- Road closure reports the road's own bounds and branches when it
+  cannot fit even without its arrival pad. Acceptance is unchanged.
 
 ### Added
 

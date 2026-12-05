@@ -2315,7 +2315,7 @@ def _junction_joint(legs, pads, *, grade, batter_m, lattice_m,
     # rounded report rows cannot reconstruct these interpolated constraints.
     last_native_limits = None
 
-    def attempt(tp, tu, lp, lu, closure_only=False):
+    def attempt(tp, tu, lp, lu, closure_only=False, *, include_pads=True):
         nonlocal last_native_limits
         # A leg's own native safety margin is not a negotiable junction
         # budget. Keeping an old near-boundary reading must not spend it.
@@ -2324,6 +2324,8 @@ def _junction_joint(legs, pads, *, grade, batter_m, lattice_m,
         active = np.asarray(alive, dtype=np.bool_)
         live_p = active[P["la"]] & active[P["lb"]]
         live_u = active[U["la"]]
+        if not include_pads:
+            live_u.fill(False)
         tgt = budget_p + lp * (P["allow"] - budget_p)
         allow_s = (np.maximum(tgt - JUNCTION_DATUM_MARGIN_M
                               - r[P["la"]] * da - r[P["lb"]] * db, 0.0)
@@ -2428,7 +2430,7 @@ def _junction_joint(legs, pads, *, grade, batter_m, lattice_m,
         FIRST: breadth-first from `li`, neighbours in canonical order."""
         return connected(li, tight_adjacency)
 
-    def closes(members, tp, tu, lp, lu) -> bool:
+    def closes(members, tp, tu, lp, lu, *, include_pads=True) -> bool:
         """Does the system restricted to the live legs in `members` -- every
         other leg and every reading it takes part in set aside -- have a
         profile?  `attempt`'s own closure, nothing else."""
@@ -2437,7 +2439,8 @@ def _junction_joint(legs, pads, *, grade, batter_m, lattice_m,
         for q in range(len(legs)):
             alive[q] = saved[q] and q in keep
         try:
-            return attempt(tp, tu, lp, lu, closure_only=True)[0] is not None
+            return attempt(tp, tu, lp, lu, closure_only=True,
+                           include_pads=include_pads)[0] is not None
         finally:
             alive[:] = saved
 
@@ -2481,13 +2484,14 @@ def _junction_joint(legs, pads, *, grade, batter_m, lattice_m,
                 core = trial
         return core
 
-    def refuse(li, comp, bad, bounds, tp, tu):
+    def refuse(li, comp, bad, bounds, tp, tu, lp, lu):
         """THE REFUSAL, WITH ITS NUMBER.  Under the conflict scope the leg
         is the member of the conflict `_refuse_order` names, and its number
         the worst reading it breaks there (with another member, else with a
         pad); under the component scope, the worst reading the design breaks
         anywhere in the component names the two legs, and of those two
-        `_refuse_order` picks the leg."""
+        `_refuse_order` picks the leg. A solo road that cannot close even
+        without the pad does not get a pad witness."""
         cand = [k for k in range(len(ea0)) if tp[k]
                 and P["la"][k] != P["lb"][k]
                 and int(P["la"][k]) in comp and int(P["lb"][k]) in comp
@@ -2528,6 +2532,11 @@ def _junction_joint(legs, pads, *, grade, batter_m, lattice_m,
                        "reading": ("junction gate pair"
                                    if P["kind"][k] == 0 else
                                    "claim boundary")}
+        elif candu and len(comp) == 1 and not closes(
+                comp, tp, tu, lp, lu, include_pads=False):
+            victim = comp[0]
+            binding = {"segments": [legs[victim]["id"]], "with": None,
+                       "xz": None, "reading": "own bounds and branches"}
         elif candu:
             k = max(candu, key=lambda k: eu0[k])
             victim = int(U["la"][k]) if chosen is None else chosen
@@ -2591,7 +2600,7 @@ def _junction_joint(legs, pads, *, grade, batter_m, lattice_m,
                         rung[q] = min(up)
                         break
                 else:
-                    refuse(li, comp, bad, bounds, tp, tu)
+                    refuse(li, comp, bad, bounds, tp, tu, lp, lu)
                 continue
             Yr = [y[off[li]:off[li + 1]] for li in range(len(legs))]
             ea, eu = _excess(Yr, rd)

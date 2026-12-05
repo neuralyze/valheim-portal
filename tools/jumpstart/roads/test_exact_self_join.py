@@ -307,6 +307,22 @@ class ExactSelfJoinTests(unittest.TestCase):
         self.assertNotIn(leg['id'], result['y'])
         np.testing.assert_array_equal(leg['y0'], original)
 
+    def test_infeasible_road_is_not_attributed_to_its_arrival_pad(self):
+        leg = self.margin_legs()
+        leg['lo'] = leg['hi'] = leg['y0']
+        x, z = map(float, leg['nodes'][-1])
+        pad = dict(id='arrival', label='arrival', kind='pad', role='site_pad',
+                   x=x, z=z, hw=2., hd=2., datum_y=2.)
+        leg['arrival_readings'] = [dict(station=len(leg['y0']) - 1,
+                                       pad=pad['id'], datum=pad['datum_y'],
+                                       allow=.7813, x=x, z=z)]
+        result = R.junction_datums([leg], [pad], grade=.7812856265067174,
+                                  batter_m=21., lattice_m=1.)
+        refusal, = result['refused']
+        self.assertNotIn(leg['id'], result['y'])
+        self.assertEqual(refusal['binding']['reading'], 'own bounds and branches')
+        self.assertEqual(refusal['binding']['segments'], [leg['id']])
+
 
 if __name__ == '__main__':
     unittest.main()

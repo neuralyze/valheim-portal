@@ -7120,8 +7120,20 @@ def junction_rejection(rec: dict) -> dict:
     """The refusal a leg that can agree with no joint profile earns, WITH
     ITS NUMBER: the two legs, the place, the spread and the rungs tried."""
     b = rec["binding"]
+    if len(b["segments"]) == 1:
+        detail = ("exact interpolated readings are infeasible"
+                  if b.get("exact_interpolation") == "INFEASIBLE" else
+                  f"station {b.get('empty_station')}'s interval is empty "
+                  f"{b.get('interval_there')}")
+        return {
+            "why": f"{b['segments'][0]}: no profile satisfies its "
+                   f"{b['reading']} at any rung tried "
+                   f"({b['rungs_tried']}); {detail}.",
+            "junction_spread_m": None,
+            "junction_binding": b,
+        }
     return {
-        "why": f"{b['segments'][0]} and {b['segments'][1] if len(b['segments']) > 1 else '-'} "
+        "why": f"{b['segments'][0]} and {b['segments'][1]} "
                f"share ground at {b.get('xz')} at design heights "
                f"{b.get('design_y')} -- a {b.get('spread_m')} m spread "
                f"against a {b.get('allowance_m')} m allowance "
