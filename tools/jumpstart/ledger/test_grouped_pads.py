@@ -76,7 +76,18 @@ class GroupedPadTests(unittest.TestCase):
         feet = writer._pad_claims(self.ledger.records())
         self.assertEqual([(f["name"], f["x"], f["datum_y"], f["seq"]) for f in feet],
                          [("west", -2, 20.0, cohort["seq"]),
-                          ("east-reseat", 27, 22.0, later["seq"])])
+                          ("east-reseat", 2, 22.0, later["seq"])])
+
+    def test_single_foundation_protects_its_recorded_footprint_without_sibling(self):
+        single = {"name": "solo", "site_id": "solo", "role": "site_pad",
+                  "centre": [2, 0], "pad_w": 4, "pad_d": 4, "target_y": 20.0}
+        pad = self.terrain(single, {(2, 0): 1.0})
+        road = {"name": "road", "role": "road_segment",
+                "profile": {"nodes": [[2, 0, 20], [8, 0, 20]], "half_width_m": 1,
+                            "shoulder_m": 0, "interp": "linear"}}
+        with self.assertRaisesRegex(writer.LedgerError, "solo#"):
+            self.terrain(road, {(2, 0): 2.0}, merged_from=[pad["seq"]])
+        self.terrain(road, {(2, 0): 1.0, (5, 0): 2.0}, merged_from=[pad["seq"]])
 
     def test_road_must_name_and_preserve_both_members_and_group_transition(self):
         cohort = self.terrain(self.group, self.samples)

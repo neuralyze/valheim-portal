@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Census retries queue three exact single-zone generation windows under
   one verified start. The reader still requires a drained queue and the
   actual zone controller; no runtime mod or wider survey is needed.
+- Roads preserve existing steps alongside laid foundation aprons. A
+  singleton foundation's recorded centre determines its protected footprint,
+  even before its clearing or building records exist.
 
 ### Added
 

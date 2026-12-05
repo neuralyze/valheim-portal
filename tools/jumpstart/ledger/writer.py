@@ -1133,49 +1133,9 @@ def _pad_footprint(rec: dict, prior_through: list[dict]) -> dict | None:
     footprint in the world and refuse roads 18 m outside a pad they never
     touch.
 
-    THE POSITION IS NOT IN THE `terrain_write` RECORD, and this is the one
-    place this guard has to reach outside the record it is judging: a pad's
-    `terrain_write` carries `pad_w`, `pad_d`, `apron_m`, `target_y` and
-    `site_id`, and no `pos` at all -- its `entries[].centre` are ZONE
-    centres, four of them, none of which is the pad.  The position comes from
-    the same site's sibling records, which do carry one: `objects_clear`'s
-    `centre`, the body `spawn_plan`'s `anchor`/`pos`.  MEASURED on this
-    ledger: all 50 pad writes resolve a position this way, 0 do not.
-
-    THE LAST SIBLING BEFORE THE WRITE, NOT THE FIRST, and reading it the
-    other way round put a TWELFTH of this world's pad footprints on ground
-    the building is not standing on.  A site that was NUDGED reserves its
-    first choice and then reserves again: `stenvik-cottage-2` has a
-    `zones_generate` at (484.7, 901.7) at seq 127 and a second at
-    (477.7, 902.7) at seq 260, and its pad write (seq 265), its
-    `objects_clear`, its `spawn_plan` and `settlements/placements/*.yaml` all
-    say the SECOND.  Scanning forward returned the ABANDONED first attempt.
-
-    MEASURED over this chain, claim centre against the position the site's
-    own `spawn_plan`/`objects_clear` records: 12 of 32 resolvable pads were
-    displaced, worst `tree-near-2` by 9.85 m, `stenvik-cottage-2` by 7.07 m,
-    `stenvik-hut-1` by 5.00 m.  Every consequence is the defect this file
-    keeps finding: the keep-out and this guard protected a rectangle nobody
-    built on (unwritten ground a road is refused and no pad will ever lay --
-    the annulus, displaced bodily), while the pad's REAL edge sat outside
-    every rectangle and was protected only by per-sample authorship.
-
-    AND IT MUST BE A RECORD ABOUT THE SITE, NOT ABOUT ONE THING IN IT.  Three
-    ops state where the SITE is -- `zones_generate` (the ground it reserved),
-    `objects_clear` (the cylinder it cleared) and `spawn_plan` (the body's
-    anchor).  `portal` and `spawn` state where ONE MEMBER is, and taking one
-    of those is how "the last sibling" alone gets the portal hall wrong: its
-    `objects_clear` (seq 764) and its `spawn_plan` (seq 802) both say
-    (-280.0, 216.0), and between them sit EIGHTEEN `portal` records, one per
-    arch around a 26 m ring.  The last of them, seq 800 at
-    (-271.279, 214.195), moved the hall's whole 37.4 x 37.4 m footprint 8.9 m
-    east -- off the very edge, (-298.7, 214.0), that this session's headline
-    defect is measured against.  So the scan is the LAST SITE-EXTENT RECORD
-    at or before the write, which is both rules at once and neither alone.
-
-    The last such sibling is the attempt the write belongs to, by
-    construction: a later attempt has not happened yet when the pad is
-    judged, and an abandoned earlier one has been superseded.
+    The compiler record's centre binds its rectangle, even in an offline
+    plan with no clear or spawn records. Only older records without a centre
+    use the latest preceding site-extent record, never an individual member.
     """
     p = rec.get("params", {})
     if "pad_members" in p or not _is_pad(p):
@@ -1183,25 +1143,25 @@ def _pad_footprint(rec: dict, prior_through: list[dict]) -> dict | None:
     sid = p.get("site_id")
     if not sid:
         return None
-    pos = None
-    for r in reversed(prior_through):
-        if r.get("op") not in _SITE_EXTENT_OPS:
-            continue
-        rp = r.get("params", {})
-        if rp.get("site_id") != sid:
-            continue
-        xz = _record_xz(rp)
-        if xz:
-            pos = (float(xz[0]), float(xz[1]))
-            break
-    if pos is None:
-        return None
+    if "centre" in p:
+        pos = p["centre"]
+        if not schema._finite_xz(pos):
+            return None
+    else:
+        for r in reversed(prior_through):
+            if r.get("op") not in _SITE_EXTENT_OPS:
+                continue
+            rp = r.get("params", {})
+            if rp.get("site_id") == sid and (pos := _record_xz(rp)) is not None:
+                break
+        else:
+            return None
     w = float(p.get("pad_w") or p.get("pad_d"))
     d = float(p.get("pad_d") or p.get("pad_w"))
     ap = float(p.get("apron_m") or 0.0)
     return {"seq": rec["seq"], "name": p.get("name"), "site_id": sid,
             "role": p.get("role"), "datum_y": p["target_y"],
-            "x": pos[0], "z": pos[1],
+            "x": float(pos[0]), "z": float(pos[1]),
             "hw": w / 2.0 + ap, "hd": d / 2.0 + ap}
 
 

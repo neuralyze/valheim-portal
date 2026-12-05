@@ -1011,6 +1011,11 @@ def _finite_number(value: Any) -> bool:
         return False
 
 
+def _finite_xz(value: Any) -> bool:
+    return isinstance(value, (list, tuple)) and len(value) == 2 and all(
+        _finite_number(c) for c in value)
+
+
 # `terraform/flatten.py::stamps` uses a 1 m compiler lattice and this edge tolerance.
 _PAD_EDGE_EPS_M = 0.25
 
@@ -1258,10 +1263,10 @@ def _validate_params(op: str, p: dict) -> list[str]:
         # its owner rather than given a centre guessed here from its zone
         # extents, because a guessed footprint is exactly the class of input
         # this check exists to stop.
-        if not grouped and ("pad_w" in p or "pad_d" in p) and not _xz(p.get("centre")):
+        if not grouped and ("pad_w" in p or "pad_d" in p) and not _finite_xz(p.get("centre")):
             bad.append(
                 "terrain_write: params.centre is REQUIRED on a pad write -- "
-                "[x, z] of the rectangle params.pad_w x params.pad_d "
+                "finite [x, z] of the rectangle params.pad_w x params.pad_d "
                 "describes. pad_w and pad_d without a centre are a size with "
                 "no position, and MEASURED on this chain the centre is NOT "
                 "recoverable from the blobs: four of the 52 pads share a "
