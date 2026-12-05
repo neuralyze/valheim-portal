@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A measured bridge-bank connector that needs a steeper grade no longer
   hides an already eligible approach at the authored grade. The retry
   preserves the declared bank, held datum, and destination pad.
+- Roads reject a route that snaps to a different cell than its measured
+  bank connector. An off-grid connector can still join its own cell.
 
 ### Added
 

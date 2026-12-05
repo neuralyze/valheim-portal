@@ -77,6 +77,25 @@ class OwnedDetectorContinuationTests(unittest.TestCase):
             record['nodes'][:len(N._owned_approach_stations(path))],
             N._owned_approach_stations(path))
 
+    def test_native_snap_cannot_substitute_a_measured_bank_contact(self):
+        field, edge, corr, _, contact = self.fixture(slope=0.)
+
+        def search(active, start, goal):
+            original = active.forbid
+            active.forbid = original.copy()
+            active.forbid[active.cell_of(*start)] = True
+            try:
+                path = active.search(start, goal)
+            finally:
+                active.forbid = original
+            self.assertNotEqual(tuple(path[0]), tuple(start))
+            return path
+
+        with self.assertRaisesRegex(ValueError, "missed measured bank contact"):
+            N._build_with_chord_clearance(
+                field, edge, corr, [], census=None,
+                _search_ends={'a': contact, 'b': [60., 6.]}, _route_search=search)
+
     def test_real_wet_owned_geometry_is_not_erased_by_detector_retry(self):
         field, edge, corr, _, contact = self.fixture(wet=True)
         with patch.object(N.routemod, 'fit_profile', wraps=N.routemod.fit_profile) as observed:

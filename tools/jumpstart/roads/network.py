@@ -3557,11 +3557,21 @@ def _build_segment_once(fld, edge: dict, corr: routemod.Corridor, pois: list,
                 # approach; appending it again would backtrack over the road.
                 continue
             path = list(contact["bank_path"])
+            handoff = search_contacts[end]
+            same_vertex = np.array_equal(path[-1], handoff)
+            # A measured entry can be off-grid. Joining to the centre of
+            # its own cell is valid; snapping into another cell would need
+            # that cell's separately validated connector.
+            if not same_vertex and not np.array_equal(
+                    corr.cell_world(*corr.cell_of(*path[-1])), handoff):
+                raise ValueError(
+                    f"{edge['id']}: route missed measured bank contact {end}: "
+                    f"expected {path[-1]}, found {handoff}")
             if end == "a":
-                raw = path[:-1] + raw if np.array_equal(path[-1], raw[0]) else path + raw
+                raw = (path[:-1] if same_vertex else path) + raw
             else:
                 path.reverse()
-                raw = raw + path[1:] if np.array_equal(raw[-1], path[0]) else raw + path
+                raw += path[1:] if same_vertex else path
             owned_paths[end] = path
         for end, k in (("a", 0), ("b", -1)):
             node = specmod.NODES[edge[end]]
