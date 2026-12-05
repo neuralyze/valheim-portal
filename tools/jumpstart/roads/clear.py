@@ -106,6 +106,7 @@ sys.path.insert(0, str(JUMPSTART / "settlements"))
 sys.path.insert(0, str(JUMPSTART))
 
 import ribbon as RB  # noqa: E402
+import road_requirements  # noqa: E402
 import worldseed  # noqa: E402
 
 # WHO IS ACTUALLY RUNNING.  `RoadClear` built this module and censused the
@@ -2085,8 +2086,15 @@ def location_gate(cen: dict, plan: dict) -> dict:
     return v
 
 
+def _require_buildable_grade(seg: dict) -> None:
+    measured = road_requirements.measure_ground_grade(seg)
+    if refusal := road_requirements.ground_grade_refusal(measured, seg.get("cls")):
+        raise SystemExit(f"REFUSING BEFORE ROAD CLEARING: {seg['id']}: {refusal}. Replan this road.")
+
+
 def emit(seg: dict, cen: dict, plan: dict, gate: dict, *, dry: bool,
          actor: str) -> dict:
+    _require_buildable_grade(seg)
     from live import LiveBuilder  # noqa: PLC0415
 
     done, skipped, removed_total = [], [], 0
@@ -2509,6 +2517,8 @@ def main() -> int:
 
     seg = load_segment(args.segment,
                        Path(args.segments or worldseed.segments_path()))
+    if args.op == "census" and not args.recheck:
+        _require_buildable_grade(seg)
     per_station, widest = clear_half_width(seg)
     names = universe()
     cells = census_cells(seg, per_station)

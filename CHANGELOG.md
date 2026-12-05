@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Declared-bank grade refusals report the held datum, the opposing terrain
   or crossing, and the measured rise shortfall without changing the grade
   or retry policy.
+- Road clearing checks the emitted profile against the authored grade before
+  starting its census or removal transaction. Read-only rechecks of existing
+  corridors remain available.
 
 ### Added
 
