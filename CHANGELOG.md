@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Road berm feedback sets a minimum approach height rather than pinning
   the road end. A profile can satisfy a stricter neighbouring rim reading
   without moving owned ground or bypassing the final arrival check.
+- Road feedback reports the measured compiler-edge refusal when the
+  nominal batter fit cannot move the profile. The terrain and arrival
+  gates still run unchanged.
 
 ### Added
 

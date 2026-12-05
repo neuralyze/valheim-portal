@@ -9623,10 +9623,8 @@ def profile_feedback(seg: dict, comps: dict, st: dict, walk: dict,
                 # either direction. Retry within the same native model; a
                 # successful fit still owes every cardinal and diagonal row.
                 measured.extend(arrival)
-                trial = profilerefit.refit_native_profile(seg, measured)
-                if trial["feasible"] and trial["nodes_regraded"]:
-                    step, claims = trial, measured
-                    basis = "compiled_cardinal_edges"
+                step = profilerefit.refit_native_profile(seg, measured)
+                claims, basis = measured, "compiled_cardinal_edges"
         row = {"round": rnd + 1, "claims": len(claims), "claim_basis": basis,
                "claims_active": step["claims_active"],
                "feasible": step["feasible"], "why": step["why"],
@@ -13093,14 +13091,14 @@ def main() -> int:
               f"worst move {feedback['max_move_m']} m -- see "
               f"PROFILE_FEEDBACK_DEPENDS_ON")
         for _fr in feedback["rounds"]:
-            print(f"   round {_fr['round']}: {_fr['claims']} claim(s), "
+            print(f"   round {_fr['round']} ({_fr['claim_basis']}): {_fr['claims']} claim(s), "
                   f"{_fr['claims_active']} outside their cone, "
                   f"{_fr['nodes_regraded']} node(s) moved up to "
                   f"{_fr['max_move_m']} m, "
                   + (f"caused {_fr['caused_from']} -> {_fr['caused_to']} "
                      f"(worst {_fr['worst_to_m']} m), "
                      f"{'KEPT (best so far)' if _fr['kept'] else 'followed, not better'}"
-                     if "caused_to" in _fr else f"not tried: {_fr['why']}"))
+                     if "caused_to" in _fr else f"no regrade: {_fr['why']}"))
     # THE EARTHWORK'S OWN CENSUS, PRINTED BEFORE ANYTHING JUDGES IT.  The same
     # numbers are printed again at the end of a successful run; the point of
     # printing them HERE is that every refusal below returns before that line,

@@ -376,6 +376,29 @@ class NativeProfileRefitTests(unittest.TestCase):
         self.assertEqual(stats['over_clamp'], 0)
         profile_refit.require_native_profile(seg)
 
+    def test_feedback_reports_measured_refusal_when_nominal_cone_already_holds(self):
+        seg = native_segment(held=(25,))
+        before = {(50, 3): 40.4, (50, 4): 40.5}
+        after = {**before, (50, 3): 39.}
+        judgement = route._junction().rim_transfer(
+            {(50, 3): after[50, 3]}, lambda x, z: before.get((x, z)),
+            height_after=lambda x, z: after.get((x, z)))
+        self.assertEqual(judgement["caused"], 1)
+        comps, stats, walk = {}, {}, {"verdict": "WALKABLE"}
+
+        def rasterise(_):
+            self.fail("a refused repair must not replace the emission")
+
+        _, _, _, report = R.profile_feedback(
+            seg, comps, stats, walk, rasterise,
+            lambda _, __: {"rim": judgement, "labels": ["earthwork"]},
+            limit_m=route._junction().SLIDE_PER_M, edge_m=2.)
+        self.assertEqual(report["caused_after"], 1)
+        self.assertEqual(report["rounds"][0]["refusal_kind"],
+                         "NATIVE_PROFILE_CLAIMS_INFEASIBLE")
+        self.assertEqual(seg["profile_y"][25], 40.)
+        profile_refit.require_native_profile(seg)
+
     def test_missing_context_keeps_actual_caused_rim_refused_without_mutation(self):
         seg, rasterise, judge = R._pf_fixture(100.)
         seg.pop('native_profile_model')
