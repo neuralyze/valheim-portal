@@ -20,7 +20,7 @@ import worldseed
 from crossing_contract import (
     BANK_LEVEL_M, WIDTH_M, STATION_M, SIMPLIFY_TOL_M,
     bank_level_mask, deck_ground_mask, straighten, transverse_window)
-from crossing_sampling import TILE_PITCH_M, VerifiedVertices, generated_many
+from crossing_sampling import TILE_PITCH_M, VerifiedVertices, _vertices, generated_many
 
 
 class CoverageError(ValueError):
@@ -156,13 +156,23 @@ class PhysicalFields:
         return all(next(self._covering(sx, sz), None) is not None
                    for sx in xs for sz in zs)
 
+    def _patch_vertices(self, xs, zs):
+        try:
+            return _vertices(self._tiles, xs, zs, CoverageError).tolist()
+        except CoverageError:
+            # Replay the ordered scalar reads for their original diagnostic.
+            return None
+
     def patches(self, zones):
         # The shipping raster constructor, not a reinterpreted water.Field.
         import ribbon
+        height_grid = (self._patch_vertices if ribbon.tcdata.SCALE == 1.0
+                       and self._native_generated_samples() else None)
         for zx, zz in zones:
             key = f"z_{zx}_{zz}"
             if key not in self._patches:
-                self._patches[key] = ribbon._flat_patch(zx, zz, self.vertex)
+                self._patches[key] = ribbon._flat_patch(zx, zz, self.vertex,
+                                                       height_grid=height_grid)
         return {f"z_{zx}_{zz}": self._patches[f"z_{zx}_{zz}"] for zx, zz in zones}
 
     def bind_approach_graphs(self, near_graph, far_graph):

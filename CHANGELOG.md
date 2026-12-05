@@ -234,6 +234,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the original NumPy rounding, coverage errors or custom sampler behavior.
 - Crossing terrain probes group vertex requests by tile once, preserving
   sample order and the first coverage or overlap error.
+- Crossing writer previews batch native Heightmap reads for each compiler
+  patch, preserving height bits, overlap refusals and custom reader behavior.
 - Crossing searches check longitudinal feasibility without constructing a
   profile that would be rejected. Candidates that may pass still get the
   full fit and unchanged writer checks.

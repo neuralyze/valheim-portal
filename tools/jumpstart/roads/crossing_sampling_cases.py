@@ -102,6 +102,31 @@ def _negative_boundary():
             "matches_expected": height == 24.0 and refused}
 
 
+def _zone_patch_fields():
+    import ribbon
+
+    base = _field("base", -96, -32, 65)
+    edge = _field("edge", -96, -32, 2)
+    base.h[1, 1] = edge.h[1, 1] = -0.0
+    physical = _physical(base, edge)
+    baseline = ribbon._flat_patch(-1, 0, physical.vertex)
+    batch = physical.patches([(-1, 0)])["z_-1_0"]
+    same_bits = np.array_equal(np.asarray(batch.heights).view(np.uint64),
+                               np.asarray(baseline.heights).view(np.uint64))
+    edge.h[0, 1] += 0.5
+    base.h[1, 0] = np.nan
+    physical = _physical(base, edge)
+    first_error = "overlapping Heightmaps disagree at (-95.0, -32.0): [0.25, 0.75]"
+    try:
+        physical.patches([(-1, 0)])
+    except CoverageError as exc:
+        first_error_preserved = str(exc) == first_error
+    else:
+        first_error_preserved = False
+    return {"case": "native_zone_patch_keeps_signed_zero_and_first_coverage_error",
+            "matches_expected": batch == baseline and same_bits and first_error_preserved}
+
+
 def sampling_cases():
     return [_query_work(), _overlap_interpolation(), _changed_overlap(False),
-            _changed_overlap(True), _hole(), _negative_boundary()]
+            _changed_overlap(True), _hole(), _negative_boundary(), _zone_patch_fields()]
