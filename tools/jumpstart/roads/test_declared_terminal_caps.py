@@ -100,6 +100,22 @@ class DeclaredTerminalCapsTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         N._declared_terminal_caps(edge, points, heights, bridge, [bank])
 
+    def test_crossing_bank_uses_authored_trunk_limit_not_retained_summary(self):
+        nodes, crossing, edge, points, heights, bridge, bank = self.fixture()
+        approach = nodes['bank-a']['measured']['physical']['planned_approaches'][0]
+        with patch.object(N.specmod, 'NODES', nodes), \
+             patch.object(N.specmod, 'DECLARED_CROSSINGS', [crossing]):
+            # The first ground link runs two metres. A stale 8% summary must
+            # not exclude a 10% approach; a claimed pass must not admit 12%.
+            approach.update(grade_limit=.08, grade_max_measured=.08)
+            approach['profile_y'][0] = 40.2
+            caps, owners = N._declared_terminal_caps(edge, points, heights, bridge, [bank])
+            self.assertEqual(caps, (False, True))
+            self.assertEqual(owners['a']['node'], 'bank-a')
+            approach['profile_y'][0] = 40.24
+            with self.assertRaisesRegex(ValueError, r'ground grade 12%.*re-emit geography'):
+                N._declared_terminal_caps(edge, points, heights, bridge, [bank])
+
     def test_old_verified_25_percent_approach_cannot_own_a_bank(self):
         nodes, crossing, edge, points, heights, bridge, bank = self.fixture()
         approaches = nodes['bank-a']['measured']['physical']['planned_approaches']
@@ -113,7 +129,7 @@ class DeclaredTerminalCapsTests(unittest.TestCase):
             with self.subTest(approach=old['id']), \
                  patch.object(N.specmod, 'NODES', nodes), \
                  patch.object(N.specmod, 'DECLARED_CROSSINGS', [crossing]):
-                with self.assertRaisesRegex(ValueError, r'ground grade 25% > 8%'):
+                with self.assertRaisesRegex(ValueError, r'ground grade 25%.*re-emit geography'):
                     N._declared_terminal_caps(edge, points, heights, bridge, [bank])
             old['profile_y'][0] = changed
 
@@ -130,7 +146,7 @@ class DeclaredTerminalCapsTests(unittest.TestCase):
         with patch.object(N.specmod, 'NODES', nodes), \
              patch.object(N.specmod, 'DECLARED_CROSSINGS', [crossing]):
             with self.assertRaisesRegex(
-                    ShoreSearchRefusal, r'shore-from-bank.*bank-a.*25% > 8%.*re-emit geography'):
+                    ShoreSearchRefusal, r'shore-from-bank.*bank-a.*ground grade 25%.*re-emit geography'):
                 solve_site(need, nodes, {}, native_preview=NativeShorePreview(native_writer=True))
 
     def test_deck_planner_refuses_overgrade_crossing_at_either_bank(self):
@@ -159,7 +175,7 @@ class DeclaredTerminalCapsTests(unittest.TestCase):
                     heights = proof['planned_approaches'][0]['profile_y']
                     heights[0] = 40.5
                     try:
-                        with self.assertRaisesRegex(ValueError, r'ground grade 25% > 8%'):
+                        with self.assertRaisesRegex(ValueError, r'ground grade 25%.*re-emit geography'):
                             plan.bridge_specs()
                     finally:
                         heights[0] = 40.
