@@ -4052,6 +4052,44 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
     reach = edge + batter_m
     placed_near = _placed_lookup(placed_objects) if placed_objects else None
 
+    from functools import cache
+    import junction as _junction                          # noqa: PLC0415
+
+    # An optional batter write can freeze a vertex the next foundation needs
+    # for its apron. Only inspect cardinal neighbours of an unlaid pad; the
+    # carriageway and the current decoded rim still have their own gates.
+    halo = 2. * (tcdata.SCALE + flattenmod.EDGE_EPS_M)
+    future_pad_zones = {
+        zone for _, cx, cz, hw, hd in pad_keepouts.unlaid
+        for zone in flattenmod.zones_for(cx, cz, 2. * hw + halo, 2. * hd + halo)
+    } if batter_m else set()
+
+    @cache
+    def future_pad_edges(x: float, z: float) -> tuple[tuple[float, float], ...]:
+        pairs = []
+        step = tcdata.SCALE
+        for nx, nz in ((x + step, z), (x - step, z), (x, z + step), (x, z - step)):
+            datum = pad_keepouts.finished_y(nx, nz)
+            if datum is None:
+                continue
+            g = appliedmod.generated_at(patches, nx, nz)
+            if g is not None:
+                old = g if live_delta_at is None else g + live_delta_at(nx, nz)
+                pairs.append((old, datum))
+        return tuple(pairs)
+
+    def freezes_future_pad(x: float, z: float, generated: float, delta: float) -> bool:
+        edges = future_pad_edges(x, z)
+        if not edges:
+            return False
+        current_delta = 0. if live_delta_at is None else live_delta_at(x, z)
+        if abs(delta - current_delta) <= appliedmod.AUTHOR_TOLERANCE_M:
+            return False
+        target = generated + delta
+        return any(_junction.step_over_limit(
+            abs(datum - target), max(_junction.SLIDE_PER_M, abs(old - target)))
+            for old, datum in edges)
+
     def foreign_road(wx: float, wz: float):
         """ANOTHER road's claim on this cell, read as FOREIGN_BATTER_DEPENDS_ON
         reads it, or None: absent, or the neuter restoring the shipped rule."""
@@ -4145,6 +4183,9 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
         # while every batter sample is ground that has never moved before.
         if placed_near is not None and placed_near(wx, wz):
             return "placed"
+        if (future_pad_zones and tcdata.zone_of(wx, wz) in future_pad_zones
+                and freezes_future_pad(wx, wz, generated, delta)):
+            return "pad_future_fringe"
         return None
 
     # ---- pass 1: the carriageway, and the batter collected into rays -----
@@ -5325,9 +5366,16 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
     # The limit is the GATE'S OWN, imported rather than restated: a feather
     # derived against a second copy of tan(38 deg) would pass a check keyed
     # on the first only by luck.  See TOE_FEATHER_DEPENDS_ON.
-    sys.path.insert(0, str(HERE))
-    import junction as _junction                          # noqa: PLC0415
     if feather_toe_on:
+        def protected_surface_y(sx: int, sz: int) -> float | None:
+            # The reservation prohibits a write; it does not lay the pad.
+            # Only arrival shaping may use a prospective foundation datum.
+            if pad_keepouts.contains(sx, sz) is None:
+                return None
+            x, z = float(sx), float(sz)
+            g = appliedmod.generated_at(patches, x, z)
+            return g if g is None or live_delta_at is None else g + live_delta_at(x, z)
+
         _before = None
         if foreign_batter_is_ground and live_delta_at is not None:
             def _before(sx: int, sz: int):
@@ -5337,7 +5385,7 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
         def _feather():
             feather_toe(comps, patches, batter_at, road_cells, st,
                         _junction.SLIDE_PER_M, before_at=_before,
-                        fixed_at=foundation_y,
+                        fixed_at=protected_surface_y,
                         resolves_toward_ground=feather_toward_ground,
                         pins_hold=feather_pins_hold,
                         binds_on_preexisting=feather_binds_on_preexisting)
@@ -5375,7 +5423,7 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
                       foreign=_foreign_for_closure, edge_m=edge,
                       grade=batter_grade,
                       refeather=_refeather,
-                      fixed_at=foundation_y,
+                      fixed_at=protected_surface_y,
                       record=(_record if _CLOSURE_REFUSALS_MODE == "recorded"
                               else None))
             # THE CELLS THE CLOSURE WROTE ARE WRITTEN BATTER, for every

@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Roads preserve existing steps alongside laid foundation aprons. A
   singleton foundation's recorded centre determines its protected footprint,
   even before its clearing or building records exist.
+- Roads grade against the measured surface of reserved pads, not a future
+  foundation plane. Optional road earthwork leaves room for the planned
+  foundation apron to be graded later in the normal build order.
 
 ### Added
 
