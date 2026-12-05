@@ -134,7 +134,13 @@ def straighten(pts, s, a: int, b: int):
     out = list(pts)
     for k in range(a + 1, b):
         f = (s[k] - s[a]) / span if span > 0 else 0.0
-        out[k] = (ax + (bx - ax) * f, az + (bz - az) * f)
+        x, z = ax + (bx - ax) * f, az + (bz - az) * f
+        old_x, old_z = pts[k]
+        # Recomputing arc lengths on an emitted chord can shift projected
+        # stations by floating-point roundoff. Keep the original coordinates
+        # exactly so fixed and surveyed approaches are not reported as moved.
+        if abs(x - old_x) > 1e-9 or abs(z - old_z) > 1e-9:
+            out[k] = (x, z)
     return out
 def transverse_window(fld, pts, width_m: float, lat_step_m: float = 0.5,
                       *, wet_at: list | None = None

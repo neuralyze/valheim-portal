@@ -76,6 +76,24 @@ class ChordClearanceTests(unittest.TestCase):
                               fixed_pts=raw, census=None)
         np.testing.assert_array_equal(raw, original)
 
+    def test_emitted_chord_keeps_exact_stations_when_projected_again(self):
+        line = [(356.45, 644.06), (358., 648.), (361., 649.),
+                (369.7, 660.8), (378.45, 673.1)]
+
+        def arcs(points):
+            return np.r_[0., np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
+
+        def project(points):
+            last = len(points) - 1
+            return net.straighten_windows(points, arcs(points), [({}, 1, last-1, 0, last)], [],
+                                          preserve_bank_geometry=True)[0]
+
+        chord = project(line)
+        self.assertGreater(np.max(np.abs(np.asarray(chord) - line)), .5)
+        # Fixed-input routing compares this geometry exactly before accepting
+        # the profile, and measured owners retain these coordinate bytes.
+        np.testing.assert_array_equal(project(chord), chord)
+
     def test_writer_ceiling_repairs_a_straightened_crossing_in_place(self):
         def build(**kw):
             state = {}

@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Roads grade against the measured surface of reserved pads, not a future
   foundation plane. Optional road earthwork leaves room for the planned
   foundation apron to be graded later in the normal build order.
+- Reusing a straight crossing preserves its exact station coordinates when
+  recomputing the chord differs only by floating-point roundoff. Actual
+  changes to fixed or surveyed geometry are still refused.
 
 ### Added
 
