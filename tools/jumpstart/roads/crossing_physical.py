@@ -841,6 +841,52 @@ class PhysicalFields:
             seating_dependencies=memo.summary())
 
 
+    def _mandatory_deck_rim(self, bank, datum, points, profile, bridge, edge, patches, under_deck):
+        """Refuse an exact carriageway vertex against an unchanged deck edge.
+
+        A fractional bank, ambiguous raster claim or missing reading stays
+        with the full writer. This is a sufficient refusal, never approval.
+        """
+        x, z = map(float, bank)
+        if not (x.is_integer() and z.is_integer()) or under_deck(x, z):
+            return []
+        x, z = int(x), int(z)
+        cardinal = tuple(p for p in ((x-1,z), (x+1,z), (x,z-1), (x,z+1)) if under_deck(*p))
+        if not cardinal:
+            return []
+        import ribbon
+        centre = (x, z)
+        gen = ribbon.appliedmod.generated_at(patches, x, z)
+        if gen is None:
+            return []
+        try:
+            before = {p: self.vertex(*p) for p in (centre, *cardinal)}
+        except CoverageError:
+            return []
+        # The native carriageway writes one float32 level delta and zero
+        # smooth delta. Its solver cannot move that vertex or deck ground.
+        delta = datum - gen
+        if not delta or abs(delta) > route.CUT_FILL_MAX:
+            return []
+        after = before | {centre: before[centre] + float(np.float32(delta))}
+        if after[centre] == before[centre]:
+            return []
+        # Supply only the cardinal protected readings: an unmeasured corner
+        # or a writable neighbour cannot be a witness for this fast path.
+        def read(heights):
+            return lambda sx, sz: heights.get((sx, sz))
+
+        rim = route._junction().rim_transfer({centre: after[centre]}, read(before),
+                                             height_after=read(after))
+        if not rim["caused"]:
+            return []
+        lat, y, *_ = ribbon.lateral_and_y_grid(
+            points, profile, bridge, np.array([[x]], dtype=float),
+            np.array([[z]], dtype=float), edge, edge_m=edge)
+        # Ask the same rasterizer, not a guessed bank bearing: a different
+        # branch of the road may win this vertex on some alignments.
+        return rim["caused_rows"] if lat[0, 0] == 0. and y[0, 0] == datum else []
+
     def _compile_side(self,crossing,bank,other_bank,datum,path,side):
         """One actual approach road, fitted/rasterised ONCE, not once per pair.
 
@@ -918,6 +964,10 @@ class PhysicalFields:
         pads = ribbon.PadKeepOut([],[])
         discs = ribbon.poi_standoff_discs(zones) if self.keepout_discs is None else list(self.keepout_discs)
         under_deck = deck_ground_mask(bank["xz"], other_bank["xz"])
+        edge = width / 2. + ribbon.SHOULDER_M
+        if mandatory_rim := self._mandatory_deck_rim(
+                bank["xz"], datum, points, fitted["y"], bridge, edge, patches, under_deck):
+            return dict(ok=False,stage="approach_writer",why={"mandatory_deck_rim": mandatory_rim})
 
         def deck_ground(x, z):
             return "unchanged deck ground" if under_deck(x, z) else None

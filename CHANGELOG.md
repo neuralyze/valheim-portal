@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Road grading and the decoded rim gate prevent writes from worsening an
+  already unsafe step without requiring unrelated terrain repairs. Native
+  road fitting also retains the self-join margin on its fast paths.
+- Bridge approach search skips a full stamp when the measured mandatory
+  bank vertex already fails against protected under-deck ground. Uncertain
+  edges still go through the complete writer.
+- Census retries queue three exact single-zone generation windows under
+  one verified start. The reader still requires a drained queue and the
+  actual zone controller; no runtime mod or wider survey is needed.
+
 ### Added
 
 - Production shore selection repeats the native terrain writer on genuine
