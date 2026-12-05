@@ -89,6 +89,28 @@ class CentredArrivalTests(unittest.TestCase):
         claim, = R.arrival_claims(seg, [step])
         self.assertGreater(claim['h'], 40.)
 
+    def test_berm_repair_can_raise_the_end_as_far_as_a_rim_repair_requires(self):
+        seg = self.segment([[-8., 0.], [-4., 0.], [0., 0.]])
+        seg['grade_limit'] = .12
+        R._selftest_native_profile(seg, generated_y=40., held=(0,))
+        # Ordered West Tower feedback had an uphill berm and a rim that
+        # required the terminal to rise farther than the berm's minimum.
+        berm = dict(end='B', check='terminus_berm', destination='destination',
+                    measured=.268, limit=.245, where=(1., 0.))
+        arrival, = R.arrival_claims(seg, [berm])
+        rim = dict(s=8., h=40.45, slack=.01)
+        fit = R.profilerefit.refit_native_profile(seg, [arrival, rim])
+        self.assertTrue(fit['feasible'], fit['why'])
+        self.assertGreaterEqual(fit['profile'][-1], 40.44 - 1e-9)
+        self.assertEqual(fit['profile'][0], 40.)
+        self.assertGreaterEqual(fit['profile'][-1], 40. + .268 - .9 * .245)
+
+        held = dict(seg)
+        R._selftest_native_profile(held, generated_y=40., held=(0, 2))
+        blocked = R.profilerefit.refit_native_profile(held, [arrival, rim])
+        self.assertFalse(blocked['feasible'])
+        self.assertEqual(blocked['refusal_kind'], 'NATIVE_PROFILE_CLAIMS_INFEASIBLE')
+
 
 if __name__ == '__main__':
     unittest.main()

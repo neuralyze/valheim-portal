@@ -1358,7 +1358,12 @@ def _exact_reading_profile(y0, lo, hi, chains, readings, lower, upper, *,
     options = {"primal_feasibility_tolerance": 1e-9,
                "dual_feasibility_tolerance": 1e-9}
 
+    # The missing side of a one-sided reading imposes no inequality.
+    bounded = problem_rhs != np.inf if rhs.max(initial=-np.inf) == np.inf else None
+
     def solve(rows=None):
+        if bounded is not None:
+            rows = bounded if rows is None else rows & bounded
         return linprog(
             objective, A_ub=problem if rows is None else problem[rows],
             b_ub=problem_rhs if rows is None else problem_rhs[rows],

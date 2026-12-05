@@ -9287,9 +9287,10 @@ def arrival_claims(seg: dict, arrivals: list[dict],
     (`PadKeepOut.arrivals`): the ground between a road's end and the pad it
     arrives at stands `measured` over the road's own last station against a
     `limit` of the walker's half-capsule, and the carriageway END is what the
-    berm is measured from.  The claim asks the end node `measured - margin *
-    limit` higher -- the hump the gate then reads is the berm over a higher
-    end. This is a measured reading, not authority to release a native held
+    berm is measured from. The claim sets a minimum at the end node
+    `measured - margin * limit` higher. Other terrain readings may require
+    raising the end farther, subject to rejudgment on emitted terrain.
+    This is a measured reading, not authority to release a native held
     end, bank bound or published joint datum. Berms and risers contribute
     readings; other arrival findings remain the gate's refusals.
     """
@@ -9321,8 +9322,8 @@ def arrival_claims(seg: dict, arrivals: list[dict],
         need = float(f["measured"]) - margin * float(f["limit"])
         if need <= 0.0 or seg["is_bridge"][idx]:
             continue
-        out.append({"s": arc[idx], "h": float(seg["profile_y"][idx]) + need,
-                    "slack": 0.0, "lat": 0.0,
+        out.append({"s": arc[idx], "min_h": float(seg["profile_y"][idx]) + need,
+                    "lat": 0.0,
                     "label": f"arrival berm at pad {f.get('destination')}",
                     "rim_xz": list(f.get("where") or ()), "taken_xz": [],
                     "step_m": f["measured"]})

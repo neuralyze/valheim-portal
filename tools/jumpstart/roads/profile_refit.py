@@ -22,16 +22,22 @@ def _readings(model: dict, claims: list[dict]):
     arcs = model["inputs"]["s"]
     columns, weights, lows, highs = [], [], [], []
     for claim in claims:
-        s, h, slack = (float(claim[k]) for k in ("s", "h", "slack"))
-        if (not all(math.isfinite(v) for v in (s, h, slack)) or slack < 0
-                or s < arcs[0] or s > arcs[-1]):
+        s = float(claim["s"])
+        if "min_h" in claim:
+            lo, hi = float(claim["min_h"]), math.inf
+        else:
+            h, slack = float(claim["h"]), float(claim["slack"])
+            if not math.isfinite(h) or not math.isfinite(slack) or slack < 0:
+                raise contract.NativeProfileModelError("invalid measured profile claim")
+            lo, hi = h - slack, h + slack
+        if not math.isfinite(s) or not math.isfinite(lo) or s < arcs[0] or s > arcs[-1]:
             raise contract.NativeProfileModelError(
                 "measured profile claim is outside the exact station geometry")
         k0, k1, t = route._feet(arcs, np.asarray([s]))
         columns.append([int(k0[0]), int(k1[0])])
         weights.append([float(1. - t[0]), float(t[0])])
-        lows.append(h - slack)
-        highs.append(h + slack)
+        lows.append(lo)
+        highs.append(hi)
     if columns:
         matrix = vstack((matrix, route._reading_matrix(
             columns, weights, len(arcs))), format="csr")
@@ -127,10 +133,11 @@ def refit_native_profile(seg: dict, claims: list[dict]) -> dict:
         matrix, lower, upper = _readings(model, claims)
         inputs = model["inputs"]
         arcs = inputs["s"]
-        for claim in claims:
-            value = float(np.interp(float(claim["s"]), arcs, profile))
-            base["claims_active"] += int(
-                abs(value - float(claim["h"])) > float(claim["slack"]) + 1e-9)
+        if claims:
+            start = len(lower) - len(claims)
+            values = matrix[start:] @ profile
+            base["claims_active"] = int(np.count_nonzero(
+                (values < lower[start:] - 1e-9) | (values > upper[start:] + 1e-9)))
         if not base["claims_active"]:
             return {**base, "feasible": True,
                     "native_profile_model": copy.deepcopy(seg["native_profile_model"]),

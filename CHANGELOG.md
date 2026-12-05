@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Roads grade against the measured surface of reserved pads, not a future
   foundation plane. Optional road earthwork leaves room for the planned
   foundation apron to be graded later in the normal build order.
+- Road berm feedback sets a minimum approach height rather than pinning
+  the road end. A profile can satisfy a stricter neighbouring rim reading
+  without moving owned ground or bypassing the final arrival check.
 
 ### Added
 
