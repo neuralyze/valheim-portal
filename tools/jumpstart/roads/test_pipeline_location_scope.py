@@ -44,6 +44,27 @@ class PipelineLocationScopeTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, 'another-seed'):
                 poi.load()
 
+    def test_batter_clearance_rechecks_the_dump_and_seed_after_reuse(self):
+        import ribbon
+
+        def dump(path, reach):
+            path.write_text(json.dumps({'seed': self.scope.seed,
+                'locationTypes': [{'prefab': 'fixture', 'znviewReachM': reach}],
+                'locations': [{'name': 'MeasuredKeepout', 'prefab': 'fixture',
+                               'x': 17., 'z': -25.}]}))
+
+        dump(self.dump, 4.)
+        with patch.dict(os.environ, self.scope.env(), clear=True):
+            self.assertEqual(ribbon.poi_standoff_discs([(0, 0)]), [(17., -25., 5.)])
+            self.assertEqual(ribbon.poi_standoff_discs([(0, 0)], 0.), [])
+            replacement = self.dump.with_suffix('.next')
+            dump(replacement, 8.)
+            replacement.replace(self.dump)
+            self.assertEqual(ribbon.poi_standoff_discs([(0, 0)]), [(17., -25., 9.)])
+            with patch.dict(os.environ, {'VH_SEED': 'another-seed'}):
+                with self.assertRaisesRegex(SystemExit, 'another-seed'):
+                    ribbon.poi_standoff_discs([(0, 0)])
+
 
 if __name__ == '__main__':
     unittest.main()

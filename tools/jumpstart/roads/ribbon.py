@@ -62,6 +62,7 @@ import re
 import shutil
 import struct
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -5800,6 +5801,35 @@ def _location_dump() -> str:
     return str(poimod.location_dump())
 
 
+@lru_cache(maxsize=1)
+def _scoped_location_clearance(path: Path, seed: str, _file_version: tuple[int, ...]):
+    """Reuse only a seed-checked, explicitly scoped dump of the same file version."""
+    sys.path.insert(0, str(JUMPSTART / "settlements"))
+    import clearance
+
+    resolved = poimod.location_dump(seed).absolute()
+    if resolved != path:
+        raise ValueError("Scoped location dump changed while loading clearance")
+    return clearance.load(resolved)
+
+
+def _location_clearance():
+    scope = os.environ.get(worldseed.ENV_LOCATIONS)
+    if scope:
+        path = Path(scope).absolute()
+        try:
+            st = path.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            pass  # The normal resolver reports the missing scoped dump.
+        else:
+            version = st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+            return _scoped_location_clearance(path, worldseed.seed(), version)
+    sys.path.insert(0, str(JUMPSTART / "settlements"))
+    import clearance
+
+    return clearance.load(_location_dump())
+
+
 def poi_standoff_discs(zones: list[tuple[int, int]], pad_m: float = 64.0
                        ) -> list[tuple[float, float, float]]:
     """Per-instance keep-out discs for the BATTER, in the canonical budget.
@@ -5835,10 +5865,7 @@ def poi_standoff_discs(zones: list[tuple[int, int]], pad_m: float = 64.0
     # on the Ulfsland regeneration #4.  The empty footprint has no keep-out.
     if not zones:
         return []
-    sys.path.insert(0, str(JUMPSTART / "settlements"))
-    import clearance
-
-    L = clearance.load(_location_dump())
+    L = _location_clearance()
     xs = [zx * tcdata.ZONE_SIZE for zx, _ in zones]
     zs = [zz * tcdata.ZONE_SIZE for _, zz in zones]
     return L.keepout_discs(min(xs) - pad_m, max(xs) + pad_m,
