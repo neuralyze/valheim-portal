@@ -691,38 +691,42 @@ class Corridor:
         cm = self.cell_m
         goal = gi * m + gj
         start = si * m + sj
-        g_score = {start: 0.0}
+        # None marks a closed cell; finite scores belong to open cells.
+        g_score: dict[int, float | None] = {start: 0.0}
         came: dict[int, int] = {}
         # Heuristic is plain euclidean distance times the cheapest possible
         # multiplier (1.0), so it never overestimates and A* stays admissible.
         h0 = math.hypot(gj - sj, gi - si) * cm
         pq = [(h0, 0.0, start)]
-        closed = set()
+        inf = math.inf
+        max_cost = sys.float_info.max
+        finite = math.isfinite
         while pq:
             _, gc, cur = heapq.heappop(pq)
-            if cur in closed:
+            if g_score[cur] is None:
                 continue
-            closed.add(cur)
+            g_score[cur] = None
             if cur == goal:
                 break
-            ci, cj = divmod(cur, m)
+            ci, cj = here = divmod(cur, m)
             for direction, di, dj, dd in nb:
                 ni, nj = ci + di, cj + dj
                 if not (0 <= ni < m and 0 <= nj < m):
                     continue
                 nk = ni * m + nj
-                if nk in closed:
+                old = g_score.get(nk, inf)
+                if old is None:
                     continue
                 if edge_cost is None:
-                    c = step_cost((ci, cj), (ni, nj), dd * cm)
+                    c = step_cost(here, (ni, nj), dd * cm)
                 else:
-                    c = edge_cost(cur, direction, (ci, cj), (ni, nj), dd * cm)
+                    c = edge_cost(cur, direction, here, (ni, nj), dd * cm)
                 if c is None:
                     continue
-                if not math.isfinite(c) or c > sys.float_info.max - gc:
+                if not finite(c) or c > max_cost - gc:
                     raise OverflowError("accumulated route cost exceeds finite range")
                 ng = gc + c
-                if ng < g_score.get(nk, math.inf):
+                if ng < old:
                     g_score[nk] = ng
                     came[nk] = cur
                     heapq.heappush(pq, (ng + math.hypot(gj - nj, gi - ni) * cm, ng, nk))
