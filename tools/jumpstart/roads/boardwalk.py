@@ -76,6 +76,7 @@ the design.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import hashlib
 import json
 import math
@@ -3058,6 +3059,101 @@ def terminal_landing_reach_m(record: dict) -> float:
                        int(L / 2.0) * LAND_TILE_STEP_M)
 
 
+_WET_CEILING_EPS_M = 1e-6
+
+
+def _seating_step_m(left: float, right: float) -> float:
+    return min(LAND_TILE_STEP_M, (right - left) * road_instruments.STEP_LIMIT_PER_M)
+
+
+def _seating_row(span, deck_y, ux, uz):
+    ax, az = span["bank_a"]["xz"]
+    yaw = bearing_of(span)
+    width = deck_tiles(span)
+    half_way = float(span["deck_width_m"]) / 2.0
+    floor_y = deck_y - asm.facts()["wood_floor"].hi[1]
+    lanes = [(i - (width - 1) / 2.0) * 2.0 for i in range(width)]
+    is_way = [abs(off) + 1.0 <= half_way + 1e-9 for off in lanes]
+    if not any(is_way):
+        is_way = [True] * width
+
+    def row(t):
+        for off, way in zip(lanes, is_way, strict=True):
+            yield asm.Placed("wood_floor", ax + ux * t + uz * off, floor_y,
+                             az + uz * t - ux * off, yaw, "profile/deck"), way
+
+    return row
+
+
+def immutable_deck_seating_refusal(
+    span: dict, deck_y: float, fixed_height: Callable[[float, float], float | None],
+) -> dict | None:
+    """Prove the initial wet-ceiling refusal using only unwritable ground.
+
+    A high tile lower-bounds the required seat only if all its bed probes are
+    fixed. A single fixed wet probe suffices to upper-bound a tile's minimum
+    ground. Uncertain reads cannot establish either missing bound.
+    """
+    ax, az = span["bank_a"]["xz"]
+    bx, bz = span["bank_b"]["xz"]
+    length = math.hypot(bx - ax, bz - az)
+    if length <= 0.0:
+        return None
+    row = _seating_row(span, deck_y, (bx - ax) / length, (bz - az) / length)
+    stations = asm._bridge_station_distances(length, 1)
+    water = float(span.get("water_surface_y", 30.0))
+    ceiling = float(span.get("legal_deck_y_interval", [deck_y, deck_y])[1])
+    lower = [deck_y] * len(stations)
+    raised = {}
+    wet = {}
+    reads = []
+    complete = False
+
+    def read(x, z):
+        nonlocal complete
+        y = fixed_height(x, z)
+        if y is None:
+            complete = False
+            # Omitting an unknown can only raise the tile minimum. Use
+            # that bound for wetness, never for forcing a higher seat.
+            return math.inf
+        reads.append((x, z, y))
+        return y
+
+    for i, t in enumerate(stations):
+        for piece, way in row(t):
+            if not way and _WET_TEST_MODE == "carriageway":
+                continue
+            reads.clear()
+            complete = True
+            low = asm.bed_under(piece, read)
+            if (way and complete and 0.0 <= t <= length
+                    and low > max(deck_y + BURIED_MAX_M, lower[i])):
+                lower[i] = low
+                raised[i] = tuple(reads)
+            if low < water and i not in wet:
+                wet[i] = min(reads, key=lambda value: value[2])
+
+    if not raised or not wet:
+        return None
+    origins = list(range(len(stations)))
+    for indexes, offset in ((range(len(stations) - 2, -1, -1), 1),
+                            (range(1, len(stations)), -1)):
+        for i in indexes:
+            j = i + offset
+            attainable = lower[j] - _seating_step_m(stations[min(i, j)], stations[max(i, j)])
+            if attainable > lower[i]:
+                lower[i], origins[i] = attainable, origins[j]
+
+    for i, (x, z, y) in wet.items():
+        source = origins[i]
+        if source in raised and lower[i] > ceiling + _WET_CEILING_EPS_M:
+            return dict(raised_station_m=stations[source], raised_probes=raised[source],
+                        wet_station_m=stations[i], wet_probe=dict(xz=(x, z), height_m=y),
+                        minimum_needed_m=lower[i], wet_ceiling_m=ceiling)
+    return None
+
+
 def land_seated_deck_stations(span: dict, surface, deck_y: float,
                               report: dict | None = None, *,
                               bent_spacing_m: float = 8.0,
@@ -3074,11 +3170,7 @@ def land_seated_deck_stations(span: dict, surface, deck_y: float,
     bx, bz = span["bank_b"]["xz"]
     length = math.hypot(bx - ax, bz - az)
     ux, uz = (bx - ax) / length, (bz - az) / length
-    yaw = bearing_of(span)
-    width = deck_tiles(span)
-    offsets = [(i - (width - 1) / 2.0) * 2.0 for i in range(width)]
-    half_way = float(span["deck_width_m"]) / 2.0
-    floor_top = asm.facts()["wood_floor"].hi[1]
+    row = _seating_row(span, deck_y, ux, uz)
     water_y = float(span.get("water_surface_y", 30.0))
     ceiling = float(span.get("legal_deck_y_interval", [deck_y, deck_y])[1])
     terrain = {}
@@ -3088,13 +3180,10 @@ def land_seated_deck_stations(span: dict, surface, deck_y: float,
         if t not in terrain:
             lows = []
             way = []
-            for off in offsets:
-                p = asm.Placed("wood_floor", ax + ux * t + uz * off,
-                               deck_y - floor_top, az + uz * t - ux * off,
-                               yaw, "profile/deck")
+            for p, on_way in row(t):
                 low = asm.bed_under(p, surface)
                 lows.append(low)
-                if abs(off) + 1.0 <= half_way + 1e-9:
+                if on_way:
                     way.append(low)
             terrain[t] = (min(lows), max(way or lows))
             # WET MEANS THE WALKED LANES ARE WET.  A margin tile outside the
@@ -3116,16 +3205,14 @@ def land_seated_deck_stations(span: dict, surface, deck_y: float,
         ts = sorted(wanted)
         hs = [wanted[t] for t in ts]
         for i in range(len(ts) - 2, -1, -1):
-            limit = min(LAND_TILE_STEP_M,
-                        (ts[i + 1] - ts[i]) * road_instruments.STEP_LIMIT_PER_M)
+            limit = _seating_step_m(ts[i], ts[i + 1])
             hs[i] = max(hs[i], hs[i + 1] - limit)
         for i in range(1, len(ts)):
-            limit = min(LAND_TILE_STEP_M,
-                        (ts[i] - ts[i - 1]) * road_instruments.STEP_LIMIT_PER_M)
+            limit = _seating_step_m(ts[i - 1], ts[i])
             hs[i] = max(hs[i], hs[i - 1] - limit)
         for t, h in zip(ts, hs):
             low, _way = ground(t)
-            if h > ceiling + 1e-6 and wet(t):
+            if h > ceiling + _WET_CEILING_EPS_M and wet(t):
                 raise SystemExit(
                     f"{span['crossing_id']}: land seating needs {h:.3f} m at "
                     f"station {t:.3f} m, but its footprint reaches wet ground "

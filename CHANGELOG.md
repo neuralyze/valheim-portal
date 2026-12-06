@@ -150,6 +150,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cannot fit its authored ground grade.
 - A crossing with a provably wet approach at either bank is rejected before
   routing either side. Missing required terrain still stops the check.
+- Crossing search also rejects a site before routing when protected deck
+  ground alone forces a wet row above its legal ceiling. It uses the deck
+  builder's floor probes and step limits. Mutable or unread ground cannot
+  establish the refusal; the normal gates still judge all other sites.
 - Crossing previews leave the ground under a proposed deck untouched, even
   when an angled road approach or its grading extends into the span.
 - Crossing planning tries a deck-aligned landing toward a nearby reachable

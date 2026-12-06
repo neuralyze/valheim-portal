@@ -148,7 +148,7 @@ class BankLevelRunTests(unittest.TestCase):
 
 class DeclaredWetCrossingTests(unittest.TestCase):
     @staticmethod
-    def fixture():
+    def fixture(*, shelf=None):
         import geography
         import route
         import worldseed
@@ -158,6 +158,8 @@ class DeclaredWetCrossingTests(unittest.TestCase):
         z = np.arange(n)[:, None] - n // 2
         heights = np.broadcast_to(np.where((z > 0) & (z < 24), 28., datum),
                                   (n, n)).astype(np.float32)
+        if shelf is not None:
+            heights[np.abs(z[:, 0] - shelf) <= 1, :] = 34.
         biomes = np.ones(heights.shape, dtype=np.uint8)
         water_field = geography.crossings_survey().W.Field
         near, far = (water_field(role, 0., 0., n / 2, 1., n, heights, biomes)
@@ -176,6 +178,23 @@ class DeclaredWetCrossingTests(unittest.TestCase):
         physical = OneHandoff({field.id: field}, {"constructed": True}, keepout_discs=[])
         physical.approach_graphs = (None, None)
         return near, far, physical, datum
+
+    def test_protected_inland_deck_shelf_cannot_raise_the_wet_deck(self):
+        _, _, physical, datum = self.fixture(shelf=10.)
+        result = physical.candidate({"id": "S1"}, {"xz": [0., 0.]},
+                                    {"xz": [0., 24.]}, datum)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["stage"], "canonical_land_seating")
+        self.assertEqual(result["routed_pairs_tested"], 0)
+        proof = result["immutable_seating"]
+        self.assertGreater(proof["minimum_needed_m"], datum)
+        self.assertLess(proof["wet_probe"]["height_m"], 30.)
+
+    def test_a_mutable_bank_shelf_is_not_an_immutable_refusal(self):
+        _, _, physical, datum = self.fixture(shelf=0.)
+        result = physical.candidate({"id": "S1"}, {"xz": [0., 0.]},
+                                    {"xz": [0., 24.]}, datum)
+        self.assertNotIn("immutable_seating", result)
 
     def test_wet_crossing_and_road_share_the_verified_datum(self):
         import geography

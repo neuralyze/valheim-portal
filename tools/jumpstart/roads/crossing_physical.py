@@ -635,6 +635,18 @@ class PhysicalFields:
                 counts[stage] = counts.get(stage,0)+1
                 stats.setdefault("representative_refusals",{}).setdefault(stage,plan)
 
+    def _immutable_deck_height(self, under_deck, x, z):
+        """Read only where both approach writers leave the interpolation intact."""
+        x0, z0 = math.floor(x), math.floor(z)
+        xs = (x0,) if x == x0 else (x0, x0 + 1)
+        zs = (z0,) if z == z0 else (z0, z0 + 1)
+        if all(under_deck(vx, vz) for vx in xs for vz in zs):
+            try:
+                return self.generated(x, z)
+            except CoverageError:
+                return None
+        return None
+
     def candidate(self, crossing, near_bank, far_bank, datum):
         import copy
         from itertools import chain
@@ -664,6 +676,15 @@ class PhysicalFields:
                          f"required probe at or below {upper:.6f} m "
                          f"(water {water:g} m)"],
                     banks=banks, routed_pairs_tested=0)
+        under_deck = deck_ground_mask(near_bank["xz"], far_bank["xz"])
+        if seating := boardwalk.immutable_deck_seating_refusal(
+                span, datum, lambda x, z: self._immutable_deck_height(under_deck, x, z)):
+            return dict(ok=False, status="refused", stage="canonical_land_seating",
+                        why=(f"{crossing['id']}: protected deck terrain needs at least "
+                             f"{seating['minimum_needed_m']:.3f} m at wet station "
+                             f"{seating['wet_station_m']:.3f} m, above the unchanged "
+                             f"{seating['wet_ceiling_m']:.3f} m ceiling"),
+                        immutable_seating=seating, routed_pairs_tested=0)
         memo = SeatingRefusals(span,datum)
         self._compiler_pool = {}
         self._bank_pin_failures = {}
