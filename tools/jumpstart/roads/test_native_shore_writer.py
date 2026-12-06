@@ -113,6 +113,33 @@ class NativeShoreWriterTests(unittest.TestCase):
             self.assertEqual(kernel.final_verdict(changed), 'REFUSED')
             self.assertEqual(changed, kernel.writer_water(record, field))
 
+    def test_repeated_writer_input_rechecks_declared_bridge_deck(self):
+        import ribbon
+
+        kernel = self.preview()._prepare()
+        kernel._PLAN_PATCHES = lambda _field, zones: {
+            f'z_{x}_{z}': ribbon._flat_patch(x, z, lambda *_: 32.)
+            for x, z in zones
+        }
+        kernel._PLAN_KEEPOUTS = kernel.writer_keepouts
+        road = dict(id='bank-approach', nodes=[[-20., 0.], [-10., 0.], [0., 0.]],
+                    profile_y=[33.8] * 3, is_bridge=[False] * 3, width_m=6.,
+                    terminal_caps=[False, True])
+        # The declared deck protects part of the approach without moving it.
+        bank = dict(crossing_id='crossing', bank_xz=[0., 0.], opposite_xz=[12., 16.])
+        angled = {**road, 'terminal_owners': {'B': bank}}
+        read = kernel._preview_water_reader()
+        self.assertEqual(kernel.final_verdict(read(road, None)), 'CLEAR')
+        expected = kernel.writer_water(angled, None)
+        self.assertEqual(kernel.final_verdict(expected), 'REFUSED')
+        self.assertEqual(expected['steps'], 2)
+        self.assertEqual(read(angled, None), expected)
+        mirrored = {**road, 'terminal_owners': {
+            'B': {**bank, 'opposite_xz': [12., -16.]}}}
+        other = kernel.writer_water(mirrored, None)
+        self.assertNotEqual(other['worst_at'], expected['worst_at'])
+        self.assertEqual(read(mirrored, None), other)
+
     def test_initial_native_build_restores_a_cold_import_path(self):
         graph, surface, source = mixed_channel_fixture(inland_channel=False)
         preview = NativeShorePreview()

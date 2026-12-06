@@ -98,6 +98,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rules; changed terrain or guidance is repriced.
 - Road A* tracks settled cells in the score map instead of a separate set.
   Route order, cached edge costs, and overflow refusals are unchanged.
+- Cached road-writer previews recheck terrain when declared bridge bank
+  geometry changes, even if the approach itself stays identical.
 - Road branch checks project each run only onto lattice vertices within
   reach, preserving exact station ties and terrain-join constraints.
 - A road solve reuses immutable branch measurements for identical geometry,

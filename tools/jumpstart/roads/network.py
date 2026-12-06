@@ -2094,11 +2094,16 @@ def _preview_water_reader():
                              patch.heights, dtype=np.float64)).digest())
                         for name, patch in patches.items())
         caps = seg.get("terminal_caps")
+        owners = seg.get("terminal_owners")
+        # stamp treats the ground between declared banks as foreign.
+        decks = tuple((tuple(owner["bank_xz"]), tuple(owner["opposite_xz"]))
+                      for owner in owners.values() if owner.get("crossing_id")
+                      ) if isinstance(owners, dict) else ()
         key = (seg["id"], exact_array(seg["nodes"], np.float64),
                exact_array(seg["profile_y"], np.float64),
                exact_array(seg["is_bridge"], np.bool_), seg["width_m"],
                seg.get("max_cf_m"), bool(seg.get("connection_collar", True)),
-               None if caps is None else tuple(caps), tuple(zones), terrain, tuple(discs))
+               None if caps is None else tuple(caps), decks, tuple(zones), terrain, tuple(discs))
         if key in results:
             results.move_to_end(key)
             return copy.deepcopy(results[key])
