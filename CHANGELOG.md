@@ -80,6 +80,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exclusions disconnect the endpoints, keeping the same refusal and checks.
 - Shore ray sampling deduplicates exact heightmap corners with less sorting
   work. Sampled heights, source precedence and unread refusals are unchanged.
+- Shore ray sampling resolves a batch against one patch when its corner
+  bounds prove that patch wins throughout. Overlapping or partly covered
+  batches still select the exact source of each corner.
 - Exhausted road-contact searches pass the first ranked recoverable refusal
   to route guidance instead of letting the last contact hide it. Contact order
   and physical acceptance checks are unchanged.

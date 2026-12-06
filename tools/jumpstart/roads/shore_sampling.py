@@ -98,8 +98,45 @@ class GeneratedSampler:
             result[index] = gen + 0.0
         return result
 
+    def _uniform_corner_rank(self, corners: np.ndarray) -> int | None:
+        """Use one owner only when no earlier patch can own any corner."""
+        x, z = corners.T
+        xmin, xmax, zmin, zmax = x.min(), x.max(), z.min(), z.max()
+        best = None
+        best_rank = len(self._entries)
+        root = self._index._root
+        stack = [root] if root is not None else []
+        while stack:
+            node = stack.pop()
+            if (node.rank >= best_rank
+                    or not (node.xmin <= xmax and xmin <= node.xmax
+                            and node.zmin <= zmax and zmin <= node.zmax)):
+                continue
+            if node.entries:
+                for entry in node.entries:
+                    if entry.rank >= best_rank:
+                        break
+                    if (entry.x0 <= xmax and xmin <= entry.xmax
+                            and entry.z0 <= zmax and zmin <= entry.zmax):
+                        best, best_rank = entry, entry.rank
+                        break
+            else:
+                stack.append(node.right)
+                stack.append(node.left)
+        # A partially intersecting earlier patch (even one touching a
+        # single boundary) needs the original per-corner ownership search.
+        if (best is not None and best.x0 <= xmin and xmax <= best.xmax
+                and best.z0 <= zmin and zmax <= best.zmax):
+            return best_rank
+        return None
+
     def _corner_ranks(self, corners: np.ndarray) -> np.ndarray:
         """Dispatch independent corners using the existing spatial metadata."""
+        # Small batches don't benefit from an extra rectangle check.
+        if len(corners) >= 16:
+            rank = self._uniform_corner_rank(corners)
+            if rank is not None:
+                return np.full(len(corners), rank, dtype=np.intp)
         ranks = np.full(len(corners), len(self._entries), dtype=np.intp)
         root = self._index._root
         stack = [(root, np.arange(len(corners)))] if root is not None else []

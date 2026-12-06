@@ -76,6 +76,17 @@ class GeneratedSamplerTests(unittest.TestCase):
         self.assertEqual(sampler.gen_sample(50, 50), surface(
             {"broad": broad, "inset": inset}).gen_sample(50, 50))
 
+    def test_bulk_sampling_keeps_a_higher_priority_inset_at_the_batch_edge(self):
+        fields = {"broad": field("broad", -20., -20., n=41, height=1000.),
+                  "inset": field("inset", 4., 4., n=3, height=-100.)}
+        reference = surface(fields)
+        sampler = GeneratedSampler(fields, reference.field_names)
+        broad_points = [(x + 0.25, 4.5) for x in range(-12, 3)]
+        for points in (broad_points, broad_points + [(3.75, 4.0), (4.0, 4.0)]):
+            with self.subTest(points=points[-2:]):
+                expected = [reference.at(x, z)[0] for x, z in points]
+                np.testing.assert_array_equal(sampler.sample_points(points), expected)
+
     def test_step_precedes_half_and_equal_priority_preserves_insertion(self):
         coarse = field("coarse", 0.0, 0.0, n=3, step=2.0)
         fine = field("fine", -4.0, -4.0, n=13)
