@@ -191,12 +191,13 @@ def header(path: str | Path) -> dict:
     fitted to the wrong planet.  PatchScan writes the seed NAME, not just the
     hash (`PatchScan.cs` line 283), so the check can be exact.
     """
-    data = memoryview(Path(path).read_bytes()[:4096])
-    if bytes(data[:8]) != MAGIC:
+    with Path(path).open("rb") as stream:
+        data = stream.read(4096)
+    if data[:8] != MAGIC:
         raise ValueError(f"{path} is not a VHPATCH1 file")
     (seed_hash,) = struct.unpack_from("<i", data, 8)
     (name_len,) = struct.unpack_from("<i", data, 12)
-    return {"seed": bytes(data[16:16 + name_len]).decode(),
+    return {"seed": data[16:16 + name_len].decode(),
             "seed_hash": seed_hash}
 
 

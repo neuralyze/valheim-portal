@@ -80,6 +80,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exclusions disconnect the endpoints, keeping the same refusal and checks.
 - Shore ray sampling deduplicates exact heightmap corners with less sorting
   work. Sampled heights, source precedence and unread refusals are unchanged.
+- Heightmap seed checks read at most 4 KiB instead of the full field.
+  Crossing verification still hashes the complete measured field.
 - Exhausted road-contact searches pass the first ranked recoverable refusal
   to route guidance instead of letting the last contact hide it. Contact order
   and physical acceptance checks are unchanged.
