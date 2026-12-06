@@ -234,6 +234,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the original NumPy rounding, coverage errors or custom sampler behavior.
 - Crossing terrain probes group vertex requests by tile once, preserving
   sample order and the first coverage or overlap error.
+- Crossing terrain fills verified tiles by intersecting measured field
+  rectangles, preserving overlap checks and the first unread query.
 - Crossing searches check longitudinal feasibility without constructing a
   profile that would be rejected. Candidates that may pass still get the
   full fit and unchanged writer checks.

@@ -16,9 +16,7 @@ TILE_PITCH_M = 64.0
 _QUERY_CHUNK = 8192
 _MAX_VERIFIED_TILES = 128
 _TILE_SIZE = int(TILE_PITCH_M)
-_LOCAL_Z, _LOCAL_X = np.indices((_TILE_SIZE, _TILE_SIZE), dtype=np.float64)
-_LOCAL_X = _LOCAL_X.ravel()
-_LOCAL_Z = _LOCAL_Z.ravel()
+_TILE_AXIS = np.arange(_TILE_SIZE, dtype=np.float64)
 
 
 def _raise_vertex(tiles, x, z, error_type):
@@ -85,6 +83,37 @@ def _vertices(tiles, xs, zs, error_type):
     return first
 
 
+def _full_tile(entries, x0, z0):
+    """Read an immutable tile by intersecting each owner's rectangle by axis."""
+    xs, zs = x0 + _TILE_AXIS, z0 + _TILE_AXIS
+    first = np.empty((_TILE_SIZE, _TILE_SIZE), dtype=np.float64)
+    low = np.full_like(first, np.inf)
+    high = np.full_like(first, -np.inf)
+    seen = np.zeros(first.shape, dtype=bool)
+    for f, left, right, bottom, top in entries:
+        xx = np.flatnonzero((left-1e-6 <= xs) & (xs <= right+1e-6))
+        zz = np.flatnonzero((bottom-1e-6 <= zs) & (zs <= top+1e-6))
+        if not xx.size or not zz.size:
+            continue
+        # Use the same ties-to-even index and tolerance as _vertices.
+        ix = np.rint((xs[xx]-f.x0)/f.step)
+        iz = np.rint((zs[zz]-f.z0)/f.step)
+        if np.any((ix < 0) | (ix >= f.n)) or np.any((iz < 0) | (iz >= f.n)):
+            return None
+        block = np.asarray(f.h[iz.astype(np.intp)[:, None], ix.astype(np.intp)[None, :]],
+                           dtype=np.float64)
+        if not np.isfinite(block).all():
+            return None
+        region = (slice(zz[0], zz[-1]+1), slice(xx[0], xx[-1]+1))
+        np.copyto(first[region], block, where=~seen[region])
+        seen[region] = True
+        np.minimum(low[region], block, out=low[region])
+        np.maximum(high[region], block, out=high[region])
+    if not seen.all() or ((high-low) > 1e-4).any():
+        return None
+    return first.ravel()
+
+
 class VerifiedVertices:
     """Bounded reuse of fully read tiles from an immutable measurement."""
 
@@ -93,7 +122,8 @@ class VerifiedVertices:
         self._values = OrderedDict()
 
     def bind(self, tiles):
-        policy = (_vertices, _vertices.__code__, _raise_vertex, _raise_vertex.__code__)
+        policy = (_full_tile, _full_tile.__code__, _vertices, _vertices.__code__,
+                  _raise_vertex, _raise_vertex.__code__)
         if policy != self._policy or tiles is not self._tiles:
             self._values.clear()
             self._policy, self._tiles = policy, tiles
@@ -122,7 +152,8 @@ def _verified_vertices(tiles, xs, zs, error_type, cache):
         x0, z0 = key[0] * _TILE_SIZE, key[1] * _TILE_SIZE
         # Recheck mutable frame references each query, but bind a shared
         # covering frame set only once within this query.
-        frames = tuple(entry[0] for entry in tiles.get(key, ()))
+        entries = tiles.get(key, ())
+        frames = tuple(entry[0] for entry in entries)
         identity = tuple(map(id, frames))
         if identity not in bindings:
             bindings[identity] = native_frame_binding(frames)
@@ -134,10 +165,7 @@ def _verified_vertices(tiles, xs, zs, error_type, cache):
             values = stored[1]
             cache.move_to_end(key)
         else:
-            try:
-                values = _vertices(tiles, x0 + _LOCAL_X, z0 + _LOCAL_Z, error_type)
-            except error_type:
-                values = None
+            values = _full_tile(entries, x0, z0)
             cache[key] = binding, values
             cache.move_to_end(key)
             if len(cache) > _MAX_VERIFIED_TILES:

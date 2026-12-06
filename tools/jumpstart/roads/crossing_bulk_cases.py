@@ -197,11 +197,24 @@ def _immutable_tiles():
     # A failed tile-wide probe is not a refusal for a valid request.
     partial = _physical(freeze(_field("partial", -65, 0, 3)))
     edge = partial.sample_many([-64.5, -63.], [0.5, 1.])[0]
+
+    # Neither frame covers the whole negative tile. The first owns its
+    # boundary only under the native origin tolerance.
+    a = _field("partial-a", -96+0.5e-6, -0.5e-6, 89, step=1+0.5e-9)
+    b = _field("partial-b", -60+0.5e-6, -0.5e-6, 89, step=1+0.5e-9)
+    i, j = np.mgrid[:a.n, :a.n]
+    for f in (a, b):
+        f.h[:] = 38 + (round(f.x0) + j)*0.125 + (round(f.z0) + i)*0.25
+    fractional = _physical(freeze(a), freeze(b))
+    qx, qz = [-63.25, -60.5, -48., -30.75, -2.75], [4.25, 8., 11.5, 31.25, 62.]
+    actual = fractional.sample_many(qx, qz)[0]
+    expected_fractional = _scalar(fractional, qx, qz)
     return {"case": "immutable_tile_parity_replacement_and_partial_fallback",
             "matches_expected": (np.array_equal(before.view("u8"), expected.view("u8"))
                                  and np.array_equal(warm.view("u8"), expected.view("u8"))
                                  and actual_error == scalar_error and scalar_error[0] == "CoverageError"
-                                 and np.array_equal(edge, _scalar(partial, [-64.5, -63.], [0.5, 1.])))}
+                                 and np.array_equal(edge, _scalar(partial, [-64.5, -63.], [0.5, 1.]))
+                                 and np.array_equal(actual.view("u8"), expected_fractional.view("u8")))}
 
 
 def _approach_heights(fractional, rng):
