@@ -102,6 +102,9 @@ class ProtectedFeedbackTests(unittest.TestCase):
     def test_water_alignment_reuses_self_adjacency_remedy_on_numeric_hairpin(self):
         self._check_water_hairpin(near_terminal=False)
 
+    def test_native_self_join_refusal_still_recovers_water_alignment(self):
+        self._check_water_hairpin(near_terminal=False, native_refusal=True)
+
     def test_end_near_hairpin_cannot_be_detached_by_adjacency_retry(self):
         self._check_water_hairpin(near_terminal=True)
 
@@ -348,7 +351,8 @@ class ProtectedFeedbackTests(unittest.TestCase):
         np.testing.assert_array_equal(corr.forbid, physical)
         self.assertIsNone(corr.guidance)
 
-    def _numeric_hairpin(self, *, near_terminal=False, outer_cost=0.):
+    def _numeric_hairpin(self, *, near_terminal=False, outer_cost=0.,
+                         native_refusal=False):
         corr = _corridor()
         ii, jj = np.mgrid[:corr.m, :corr.m]
         xx, zz = corr.x0 + jj * corr.cell_m, corr.z0 + ii * corr.cell_m
@@ -399,11 +403,23 @@ class ProtectedFeedbackTests(unittest.TestCase):
                        nodes=[list(p) for p in pts],
                        profile_y=list(fitted['y']), is_bridge=list(free),
                        crossings=[], self_adjacency=fitted['joined'])
+            if native_refusal:
+                model = dict(binding=dict(profile_y=rec['profile_y']),
+                             inputs=dict(s=s, lo=target, hi=target, rung=.25),
+                             self_lattice=fitted['cand'], readings=[],
+                             physical_basis=dict(self_join_margin_m=
+                                 net.routemod.SELF_ADJACENCY_JOIN_MARGIN_M))
+                try:
+                    net.profile_contract._check_profile(model)
+                except net.profile_contract._NativeProfileViolation as exc:
+                    rec['native_profile_status'] = dict(
+                        verdict='REFUSED', why=str(exc), constraint=exc.constraint)
             return rec, {}
         return corr, build, a, b
 
-    def _check_water_hairpin(self, *, near_terminal):
-        corr, build, a, b = self._numeric_hairpin(near_terminal=near_terminal)
+    def _check_water_hairpin(self, *, near_terminal, native_refusal=False):
+        corr, build, a, b = self._numeric_hairpin(
+            near_terminal=near_terminal, native_refusal=native_refusal)
         physical_forbid = corr.forbid.copy()
         grade, reach, _lattice = net.writer_batter()
 
@@ -424,6 +440,16 @@ class ProtectedFeedbackTests(unittest.TestCase):
             self.assertEqual(hairpin['self_adjacency']['verdict'], 'REFUSED')
             self.assertGreater(
                 hairpin['self_adjacency']['worst_before']['unabsorbable_m'], 0.)
+            if native_refusal:
+                self.assertEqual(hairpin['native_profile_status']['constraint']['kind'],
+                                 'self/owner')
+                self.assertEqual(net.plan_refusal(hairpin, [], '', fld=corr.fld),
+                                 'native_profile_refusal')
+
+            def refuse(rec):
+                if rec.get('native_profile_status', {}).get('verdict') == 'REFUSED':
+                    return net.plan_refusal(rec, [], '', fld=corr.fld)
+                return 'self_adjacency' if net.self_adjacency_rejection(rec) else None
             if near_terminal:
                 moved, _ = net.adjacency_reroute(
                     corr, lambda guidance: build(
@@ -432,11 +458,10 @@ class ProtectedFeedbackTests(unittest.TestCase):
                 self.assertIsNone(net.self_adjacency_rejection(moved))
                 self.assertEqual(tuple(moved['nodes'][-1]), b)
             out, _ = net.water_route(
-                corr.fld, corr, original, joint, build=build,
-                refusal=lambda rec: ('self_adjacency' if
-                    net.self_adjacency_rejection(rec) is not None else None))
+                corr.fld, corr, original, joint, build=build, refusal=refuse)
             self.assertEqual(out['writer_water']['verdict'], 'CLEAR')
             self.assertIsNone(net.self_adjacency_rejection(out))
+            self.assertNotIn('native_profile_status', out)
             self.assertEqual((tuple(out['nodes'][0]), tuple(out['nodes'][-1])),
                              (a, b))
             for point in out['nodes']:

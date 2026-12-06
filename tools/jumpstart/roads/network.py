@@ -5224,8 +5224,16 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
             if metadata["geometry_sha256"] == _bank_contact_geometry(cand):
                 cand["bank_contacts"] = copy.deepcopy(metadata)
         why = refusal(cand)
+        # A native profile refusal can carry the same measured self-join
+        # conflict. Keep its refusal label; use the witness only to re-search.
+        native_self_join = (
+            why == "native_profile_refusal"
+            and ((cand.get("native_profile_status") or {}).get("constraint") or {}).get("kind")
+            == "self/owner"
+            and (cand.get("self_adjacency") or {}).get("verdict") == "REFUSED")
         if fixed_pts is None and (
-                why == "self_adjacency" or _owned_profile_hint(cand) is not None):
+                why == "self_adjacency" or native_self_join
+                or _owned_profile_hint(cand) is not None):
             # A water stand-off can introduce a different branch conflict or
             # a rigid crossing beside a held bank. Re-search that measured
             # conflict without losing accumulated water/span guidance.
