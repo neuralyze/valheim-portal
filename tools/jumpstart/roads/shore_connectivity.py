@@ -29,13 +29,22 @@ class CompleteLand:
             zs2 = field.world_z(np.arange(first, last)) ** 2
             playable = xs2[None, :] + zs2[:, None] <= self.radius_m ** 2
             heights = field.heights[first:last]
-            if not np.isfinite(heights[playable]).all():
+            block = land[first:last]
+            np.isfinite(heights, out=block)
+            if not np.all(block, where=playable):
                 raise SystemExit("REFUSING rendered component identity: unread playable-domain heights")
-            land[first:last] = playable & (heights > 30.0)
+            np.greater(heights, 30.0, out=block)
+            np.logical_and(block, playable, out=block)
         # Conservative 8-connectivity never calls diagonally touching rendered
         # land two islands; actual road/capsule feasibility is measured separately.
-        self.labels, _ = ndimage.label(land, structure=np.ones((3, 3), dtype=bool))
-        self.area_m2 = np.bincount(self.labels.ravel()).astype(np.float64)
+        self.labels, count = ndimage.label(land, structure=np.ones((3, 3), dtype=bool))
+        del block, land
+        # bincount casts labels to native integers; bound that scratch to a
+        # row block rather than copying the entire rendered world at once.
+        counts = np.zeros(count + 1, dtype=np.int64)
+        for first in range(0, field.n, 256):
+            counts += np.bincount(self.labels[first:first+256].ravel(), minlength=count + 1)
+        self.area_m2 = counts.astype(np.float64)
         self.area_m2[0] = 0.0
         self._objects = None
         self._shorelines = {}
