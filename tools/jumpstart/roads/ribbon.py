@@ -388,10 +388,17 @@ def clamp_ends(nodes, br, k: int, *,
     """
     previous = _adjacent_ground_run(nodes, br, k, -1)
     following = _adjacent_ground_run(nodes, br, k, 1)
+    return _clamp_from_adjacency(br, previous, following, terminal_caps)
+
+
+def _clamp_from_adjacency(br, previous, following, terminal_caps):
     caps = (True, True) if terminal_caps is None else terminal_caps
     lo = bool(caps[0]) if previous is None else not (br[previous] or br[previous + 1])
     hi = bool(caps[1]) if following is None else not (br[following] or br[following + 1])
     return lo, hi
+
+
+_NATIVE_CLAMP_ENDS = clamp_ends
 
 
 def _projection_eligible(nodes, br, k: int, x, z, tt, *,
@@ -404,14 +411,21 @@ def _projection_eligible(nodes, br, k: int, x, z, tt, *,
     True termini keep full caps; bridge boundaries defer to `clamp_ends`, so
     replacing that policy still exercises the shipped projection arithmetic.
     """
-    lo_ok, hi_ok = clamp_ends(nodes, br, k, terminal_caps=terminal_caps)
+    if clamp_ends is _NATIVE_CLAMP_ENDS:
+        previous = _adjacent_ground_run(nodes, br, k, -1)
+        following = _adjacent_ground_run(nodes, br, k, 1)
+        lo_ok, hi_ok = _clamp_from_adjacency(br, previous, following, terminal_caps)
+    else:
+        lo_ok, hi_ok = clamp_ends(nodes, br, k, terminal_caps=terminal_caps)
+        previous = _adjacent_ground_run(nodes, br, k, -1) if lo_ok else None
+        following = _adjacent_ground_run(nodes, br, k, 1) if hi_ok else None
     ok = None
-    for step, permitted, endpoint in ((-1, lo_ok, k), (1, hi_ok, k + 1)):
+    for step, permitted, endpoint, adjacent in (
+            (-1, lo_ok, k, previous), (1, hi_ok, k + 1, following)):
         interior = None
         if not permitted:
             interior = tt >= 0.0 if step < 0 else tt <= 1.0
         else:
-            adjacent = _adjacent_ground_run(nodes, br, k, step)
             if (adjacent is not None
                     and not (br[adjacent] or br[adjacent + 1])):
                 dx = float(nodes[adjacent + 1][0]) - float(nodes[adjacent][0])

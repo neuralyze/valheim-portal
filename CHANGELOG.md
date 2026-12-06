@@ -148,6 +148,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cell boundary, so an unread edge cell cannot be skipped.
 - Crossing planning skips the branch solver when the approach already
   cannot fit its authored ground grade.
+- Road profile projection reuses adjacent-run lookups for both terminal
+  caps and corner eligibility without changing bridge or corner geometry.
 - A crossing with a provably wet approach at either bank is rejected before
   routing either side. Missing required terrain still stops the check.
 - Crossing previews leave the ground under a proposed deck untouched, even
