@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A north road can join a deck whose walking edge reaches inland beyond the
   road's half-width from the nominal bank. The rebuilt deck and actual road
   footprint still have to meet.
+- North planning withholds a walking leg when its required preceding road
+  is refused. A locally walkable footprint no longer hides a gap in the route.
 - Road grading and the decoded rim gate prevent writes from worsening an
   already unsafe step without requiring unrelated terrain repairs. Native
   road fitting also retains the self-join margin on its fast paths.

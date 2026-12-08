@@ -1038,10 +1038,16 @@ No ferry is inserted into the walking component graph as a pretend bridge.
         source_population = _source_crossing_population(
             source_segments, crossings, net)
         source_preview = _source_preview(fields, source_segments, net)
+        # A walking leg cannot restart from the nominal end of a rejected one.
+        # Root and ferry arrival nodes have no incoming road edge.
+        walking_predecessors = {e["b"]: e["id"] for e in doc["road_edges"]}
         connected = []
         connected_by_id = {}
         for source_index, sg in enumerate(segments, 1):
             try:
+                predecessor = walking_predecessors.get(sg["from"])
+                if predecessor is not None and predecessor not in connected_by_id:
+                    raise CandidateRefusal("source_predecessor", {"predecessor": predecessor})
                 # Source decks must see final joint profiles and survivors.
                 if (incoming_id := deck_sources.get(sg["id"])) is None:
                     _require_source_connection(
@@ -1056,6 +1062,9 @@ No ferry is inserted into the walking component graph as a pretend bridge.
                     _deck_landing(incoming, span, crossings, net, source_preview, successor=sg)
                 connected.append(sg)
                 connected_by_id[sg["id"]] = sg
+            except CandidateRefusal as exc:
+                refused.append({"id": sg["id"], "error": str(exc),
+                                "kind": exc.stage, "diagnostic": exc.reason})
             except ValueError as exc:
                 refused.append({"id": sg["id"], "error": str(exc)})
             print(f"north source complete {source_index}/{len(segments)} "
@@ -1811,7 +1820,7 @@ def _root_attachment_regression(kind):
     return doc["terminals"][doc["final_departure"]]["xz"] == [0.0, 70.0]
 
 
-def _joint_field_role_regression(source_xz=(0.0, 0.0)):
+def _joint_field_role_regression(source_xz=(0.0, 0.0), *, blocked=None):
     """A real joint/writer pass joins canonical north fields to a role-named base."""
     from unittest.mock import patch
     import network as net
@@ -1837,6 +1846,23 @@ def _joint_field_role_regression(source_xz=(0.0, 0.0)):
                             "cls": "trunk", "pri": 1}],
             "phase": {"allowed_biomes": ["meadows"]}, "frontier": {},
             "final_departure": "end", "transport": []}
+        fields = {f.id: f}
+        if blocked is not None:
+            for nid, x in (("numeric-c", 56.), ("numeric-d", 88.)):
+                doc["nodes"][nid] = {**nodes["numeric-b"], "xz": [x, 0.]}
+            gap_patch = f.id
+            if blocked:
+                gap_patch = "excluded-biome"
+                fields[gap_patch] = net.fieldmod.Field(
+                    gap_patch, f.cx, f.cz, f.half, f.step, f.n, f.h,
+                    np.full_like(f.biome, 2))
+            for sid, a, b, patch_id in (
+                    ("numeric-gap", "numeric-b", "numeric-c", gap_patch),
+                    ("numeric-tail", "numeric-c", "numeric-d", f.id)):
+                doc["road_edges"].append(
+                    {"id": sid, "a": a, "b": b, "patch": patch_id, "cls": "trunk", "pri": 1})
+            # Keep the terminal survey box inside the exact field.
+            doc["terminals"]["end"] = {"node_id": "numeric-c", "xz": [56., 0.]}
         base, _ = net._ww_leg(
             f, net._ww_corridor(f), (-32.0, 0.0), (0.0, 0.0))()
         base.update(id="numeric-base", patch="mainland", cls="trunk", pri=1,
@@ -1852,9 +1878,19 @@ def _joint_field_role_regression(source_xz=(0.0, 0.0)):
         with patch.object(poi, "load", return_value=[]), \
                 patch.object(net, "pad_claims", return_value=[]):
             result, _ = append_routes(
-                doc, {f.id: f}, {"segments": [base]}, {}, net, None,
+                doc, fields, {"segments": [base]}, {}, net, None,
                 plan_state=state)
         roads = {s["id"]: s for s in result["segments"]}
+        if blocked is not None:
+            prefix = {"numeric-base", "numeric-north"}
+            if not blocked:
+                return set(roads) == prefix | {"numeric-gap", "numeric-tail"} and not doc["route_refusals"]
+            misses = {row["id"]: row for row in doc["route_refusals"]}
+            if "numeric-gap" not in misses:
+                raise AssertionError("excluded biome failed to refuse the walking predecessor")
+            return (set(roads) == prefix and set(misses) == {"numeric-gap", "numeric-tail"}
+                    and misses["numeric-tail"]["kind"] == "source_predecessor"
+                    and misses["numeric-tail"]["diagnostic"] == {"predecessor": "numeric-gap"})
         return (set(roads) == {"numeric-base", "numeric-north"}
                 and doc["nodes"]["numeric-a"]["xz"] == list(source_xz)
                 and all(_require_source_footprint(s, source_xz) is None
@@ -2225,6 +2261,9 @@ def selftest():
          _joint_field_role_regression)
     case("fractional source joins through real routing, joint and writer gates",
          lambda: _joint_field_role_regression((0.38, 0.38)))
+    for blocked in (False, True):
+        case(f"north walking chain preserves its real predecessor (blocked={blocked})",
+             lambda blocked=blocked: _joint_field_role_regression(blocked=blocked))
     for kind in ("snap", "shift2", "diagonal", "cap_edge", "side_edge",
                  "interior", "outside_edge", "detached", "far_detached",
                  "all_bridge", "bridge_fan", "registered_deck",
