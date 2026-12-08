@@ -559,6 +559,16 @@ def _joint_routed_profiles(base, segments, joints, fields, net, plan_state,
     base_ids = {s["id"] for s in base["segments"]}
     combined = base["segments"] + segments
     all_joints = {**plan_state["joints"], **joints}
+    for seg in combined:
+        sid = seg["id"]
+        joint = all_joints[sid]
+        # Do not buy joint feasibility with a grade the road gate will
+        # reject. An already relaxed solo fit still faces the emitted-grade
+        # check below; never allow it to climb further.
+        ceiling = max(net.routemod.GRADE[seg["cls"]], joint["rung"])
+        ladder = joint["ladder"]
+        if any(rung > ceiling for rung in ladder):
+            all_joints[sid] = {**joint, "ladder": [rung for rung in ladder if rung <= ceiling]}
     judged = {s["id"]: list(s["profile_y"]) for s in combined}
     jd = net.water_after_joint(
         combined, all_joints, participants, fields, judged,
@@ -1983,7 +1993,7 @@ def _joint_phase_regression(kind, provisional):
             provisional=provisional)
         north_fails = kind == "north_writer"
         expected_id = "numeric-north" if north_fails else "numeric-base"
-        diagnostic_kind = {"base_joint": "joint", "base_grade": "authored_grade"}.get(
+        diagnostic_kind = {"base_joint": "joint", "base_grade": "joint"}.get(
             kind, "writer")
         records = debt if provisional and not north_fails else refused
         matching = [r for r in records
@@ -1994,9 +2004,11 @@ def _joint_phase_regression(kind, provisional):
         if kind == "base_grade":
             req = net.road_requirements
             measured = req.measure_ground_grade(base)
-            return (abs(measured - .12) < 1e-6
-                    and diagnostic == "emitted ground grade 12% > 11%"
-                    and base["writer_water"]["final_verdict"] == "CLEAR"
+            tried = diagnostic["junction_binding"]["rungs_tried"]
+            return (tried[base["id"]] == [net.routemod.GRADE["trunk"]]
+                    and req.ground_grade_refusal(measured, base["cls"]) is None
+                    and base["junction_datum"]["verdict"] == "REFUSED"
+                    and base["profile_y"] == [base_height] * 33
                     and bool(doc["segments"]) == provisional
                     and kept == [north]
                     and (not refused if provisional else not debt))
