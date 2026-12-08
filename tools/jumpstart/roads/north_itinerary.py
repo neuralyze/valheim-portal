@@ -847,12 +847,15 @@ def _deck_landing(incoming, raw, crossings, net, preview, *, successor=None):
     return tuple(lip["xz"])
 
 
-def _dry_deck_contacts(corr, bank, lip, half):
-    run = math.dist(bank, lip)
+def _dry_deck_contacts(corr, span, lip, half):
+    a = span["bank_a"]["xz"]
+    b = span["bank_b"]["xz"]
+    run = math.dist(a, b)
     if run == 0:
         raise ValueError("terminal deck has no measured dry-side direction")
-    outward = [(x - a) / run for a, x in zip(bank, lip, strict=True)]
-    i0, j0 = corr.cell_of(*bank)
+    ux, uz = (b[0] - a[0]) / run, (b[1] - a[1]) / run
+    x, z = lip
+    i0, j0 = corr.cell_of(x, z)
     radius = math.ceil(half / corr.cell_m)
     points = []
     for i in range(max(0, i0 - radius), min(corr.m, i0 + radius + 1)):
@@ -860,8 +863,8 @@ def _dry_deck_contacts(corr, bank, lip, half):
             if corr.wet[i, j] or corr.blocked(i, j):
                 continue
             point = tuple(map(float, corr.cell_world(i, j)))
-            advance = sum((x - a) * u for a, x, u in zip(bank, point, outward, strict=True))
-            if math.dist(point, bank) <= half and advance >= run:
+            dx, dz = point[0] - x, point[1] - z
+            if dx*dx + dz*dz <= half*half and dx*ux + dz*uz >= -1e-9:
                 points.append(point)
     return sorted(points, key=lambda point: (math.dist(point, lip), point))
 
@@ -877,10 +880,9 @@ def _route_deck_successor(incoming, span, prior, fields, crossings, net, corr, w
     lip = _deck_landing(incoming, span, crossings, net, _source_preview(fields, local, net))
     bank = span["bank_b"]["xz"]
     refusals = []
-    for contact in _dry_deck_contacts(corr, bank, lip, ribbon.footprint_half_m(width)):
+    for contact in _dry_deck_contacts(corr, span, lip, ribbon.footprint_half_m(width)):
         try:
             road, joint = fit(contact, lip)
-            _require_source_footprint(road, bank)
             _require_source_footprint(road, lip)
             reason = net.road_requirements.ground_grade_refusal(
                 net.road_requirements.measure_ground_grade(road), road["cls"])
@@ -1041,11 +1043,12 @@ No ferry is inserted into the walking component graph as a pretend bridge.
         for source_index, sg in enumerate(segments, 1):
             try:
                 # Source decks must see final joint profiles and survivors.
-                _require_source_connection(
-                    sg, required_sources[sg["id"]], fields=fields,
-                    segments=source_segments, crossings=crossings, net=net,
-                    population=source_population, preview=source_preview)
-                if (incoming_id := deck_sources.get(sg["id"])) is not None:
+                if (incoming_id := deck_sources.get(sg["id"])) is None:
+                    _require_source_connection(
+                        sg, required_sources[sg["id"]], fields=fields,
+                        segments=source_segments, crossings=crossings, net=net,
+                        population=source_population, preview=source_preview)
+                else:
                     incoming = connected_by_id.get(incoming_id)
                     span = _terminal_deck(incoming) if incoming is not None else None
                     if span is None:
@@ -2181,6 +2184,26 @@ def _source_connection_regression(kind):
             and (road["nodes"], road["profile_y"], road["is_bridge"]) == before)
 
 
+def _outboard_deck_contacts_regression():
+    """A usable deck can land farther inland than the road's half-width."""
+    import field
+    import route
+
+    f = field.Field("north-outboard", 0., 0., 16.5, 1., 33,
+                    np.full((33, 33), 40., np.float32),
+                    np.ones((33, 33), np.uint8))
+    corr = route.Corridor(f, cell_m=1.0)
+    ij = corr.cell_of(8., 0.)
+    x, z = lip = tuple(corr.cell_world(*ij))
+    corr.forbid = np.zeros_like(corr.wet)
+    corr.forbid[ij] = True
+    span = {"bank_a": {"xz": (x - 24., z)}, "bank_b": {"xz": (x - 8., z)}}
+    contacts = _dry_deck_contacts(corr, span, lip, 4.)
+    return ((x, z + 1.) in contacts and lip not in contacts
+            and all(px >= x and math.dist((px, pz), lip) <= 4.
+                    for px, pz in contacts))
+
+
 def selftest():
     """Deterministic known-bad cases; no scans, server, ledger or world writes."""
     import copy
@@ -2212,6 +2235,8 @@ def selftest():
                  "overlap_covered", "overlap_gap", "overlap_missing_handoff"):
         case(f"source physical connection {kind}",
              lambda kind=kind: _source_connection_regression(kind))
+    case("an outboard deck can hand off farther from the nominal bank",
+         _outboard_deck_contacts_regression)
     for kind in ("terminal", "interior", "dry"):
         case(f"north canonical drowned-footprint recovery {kind}",
              lambda kind=kind: _north_drowned_regression(kind))
