@@ -284,14 +284,27 @@ def _landing_point(fields, p, sea, permitted):
 
 
 def derive_itinerary(coarse: dict, fields: dict, base: dict, net) -> dict:
-    """Attach to an actual generated ROOTED station, never a standing N0b."""
-    rooted, _ = net.orphan_components(base.get("segments", []))
-    if not rooted:
-        raise ValueError("north itinerary: generated network has no connected root component")
+    """Attach to a rooted, physically eligible base road, never a standing N0b."""
+    from road_requirements import ground_grade_refusal, measure_ground_grade
+
+    segments = base.get("segments", [])
+    # Provisional RoadNet deliberately retains refused lines for Census.
+    # Remove them before computing connectivity, not just before picking a
+    # station: a refused connector must not root otherwise legal roads.
+    eligible = [s for s in segments
+                if not (s.get("rejected") or s.get("residual_infeasible"))
+                and (s.get("writer_water") or {}).get("final_verdict") == "CLEAR"
+                and (s.get("junction_datum") or {}).get("verdict") != "REFUSED"
+                and ground_grade_refusal(measure_ground_grade(s), s["cls"]) is None]
+    component, _ = net.orphan_components(eligible)
+    if not component:
+        raise ValueError("north itinerary: no connected root component among "
+                         f"{len(eligible)}/{len(segments)} physically eligible base roads")
+    rooted = set(component)
     path = coarse["path"]
     tree = cKDTree(np.asarray([p[:2] for p in path]))
     joins = []
-    for sg in base["segments"]:
+    for sg in eligible:
         if sg["id"] not in rooted:
             continue
         xy = np.asarray([p[:2] for p in sg["nodes"]])
@@ -1576,6 +1589,43 @@ def _measured_vessel_regression(kind):
                 and all(t["xz"] == roots[tid] for tid, t in terminals.items()))
 
 
+def _root_attachment_regression(kind):
+    """An unbuildable connector cannot root the next passable road."""
+    from unittest.mock import patch
+    import network as net
+    import poi
+
+    n = 401
+    heights = np.full((n, n), 40.0, np.float32)
+    heights[270:272] = 30.75
+    heights[272:] = 25.0
+    field = net.fieldmod.Field("north-root", 0, 0, 200.5, 1.0, n, heights,
+                               np.ones((n, n), np.uint8))
+
+    def road(sid, a, b, lo, hi):
+        return {"id": sid, "from": a, "to": b, "cls": "trunk", "width_m": 6.0,
+                "nodes": [[0.0, lo], [0.0, hi]], "profile_y": [40.0, 40.0],
+                "is_bridge": [False, False], "writer_water": {"final_verdict": "CLEAR"}}
+
+    source = road("source", net.ORPHAN_ROOT, "p1", -64.0, -32.0)
+    connector = road("connector", "p1", "p2", -32.0, 0.0)
+    farther = road("farther", "p2", "p3", 0.0, 32.0)
+    if kind == "writer":
+        connector["writer_water"]["final_verdict"] = "REFUSED"
+    elif kind == "grade":
+        connector["profile_y"][-1] = 44.0
+        farther["profile_y"] = [44.0, 44.0]
+    coarse = {"path": [[0.0, z, False] for z in (-64., -32., 0., 32., 70.)],
+              "phase": {"allowed_biomes": ["meadows"]}, "frontier": {}}
+    base = {"segments": [source, connector, farther], "connection_requirements": []}
+    with patch.object(poi, "load", return_value=[]), \
+            patch.object(net, "pad_claims", return_value=[]):
+        doc = derive_itinerary(coarse, {field.id: field}, base, net)
+    expected = "farther" if kind == "clear" else "source"
+    assert doc["attachment"]["segment_id"] == expected, doc["attachment"]
+    return doc["terminals"][doc["final_departure"]]["xz"] == [0.0, 70.0]
+
+
 def _joint_field_role_regression(source_xz=(0.0, 0.0)):
     """A real joint/writer pass joins canonical north fields to a role-named base."""
     from unittest.mock import patch
@@ -1937,6 +1987,9 @@ def selftest():
             return
         print(f"{'OK' if ok else 'BAD'} {name}")
         cases.append(ok)
+    for kind in ("writer", "grade", "clear"):
+        case(f"north root respects base road eligibility ({kind})",
+             lambda kind=kind: _root_attachment_regression(kind))
     case("joint north writer resolves the base road's field role",
          _joint_field_role_regression)
     case("fractional source joins through real routing, joint and writer gates",

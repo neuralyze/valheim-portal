@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- North itinerary attachment no longer treats writer-refused or over-grade
+  base roads as walking connections. Refused lines remain available to Census.
 - Road grading and the decoded rim gate prevent writes from worsening an
   already unsafe step without requiring unrelated terrain repairs. Native
   road fitting also retains the self-join margin on its fast paths.
