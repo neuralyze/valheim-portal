@@ -910,6 +910,71 @@ def _route_deck_successor(incoming, span, prior, fields, crossings, net, corr, w
         "crossing": span["crossing_id"], "bank": bank, "lip": lip, "refusals": refusals})
 
 
+def _north_corridor(doc, edge, fields, net, obstacles):
+    import field as fieldmod
+    import poi
+    import route
+
+    corr = route.Corridor(fields[edge["patch"]], cell_m=1.0, grade_max=route.GRADE_CEILING,
+                          bridge_entry_cost_m=300.0, bridge_per_m_cost=15.0)
+    width = net.WIDTH_M[edge["cls"]]
+    forbid, corr.soft, _ = poi.masks(obstacles, corr.x0, corr.z0, corr.cell_m, corr.m, width / 2.0)
+    pads = net.pad_forbid_mask(net.pad_claims(), corr.x0, corr.z0, corr.cell_m, corr.m,
+                               route.footprint_half_m(width))
+    permitted = [k for k, v in fieldmod.BIOME_NAMES.items()
+                 if v.replace(" ", "").lower() in doc["phase"]["allowed_biomes"]]
+    corr.forbid = forbid | pads | ~np.isin(corr.Bi, permitted + [8])
+    return corr
+
+
+def _retry_frozen_rims(doc, base, segments, original, refused, fields, net,
+                       census, state, pois, obstacles, deck_sources):
+    """Recover ordinary dry links without regrading any surviving road."""
+    from north_detour import recover
+
+    survivors = {road["id"]: road for road in segments}
+    incoming = {road["to"]: road for road in segments}
+    by_id = {}
+    for failure in refused:
+        by_id.setdefault(failure["id"], []).append(failure)
+    recovered = set()
+    for edge in doc["road_edges"]:
+        sid = edge["id"]
+        errors = by_id.get(sid)
+        predecessor = incoming.get(edge["a"])
+        if (not errors or len(errors) != 1 or errors[0]["kind"] != "writer"
+                or predecessor is None or sid in deck_sources or _terminal_deck(predecessor) is not None
+                or any(doc["nodes"][edge[end]]["kind"] != "waypoint" for end in ("a", "b"))):
+            continue
+        diagnostic = errors[0]["diagnostic"]
+        witness = diagnostic.get("worst_at")
+        if (not witness or not diagnostic.get("keepout_steps")
+                or diagnostic["steps"] != diagnostic["keepout_steps"]
+                or diagnostic["drained"] or diagnostic.get("arrival_failures")):
+            continue
+        fld = net._measurement_field(fields, edge)
+        corr = _north_corridor(doc, edge, fields, net, obstacles)
+
+        def check(road):
+            _require_source_footprint(road, predecessor["nodes"][-1])
+            return (not net.plan_refusal(road, pois, worldseed.seed(), fld=fld, coverage=False)
+                    and {edge["a"], edge["b"]} <= net._served_nodes(road))
+
+        road = recover(net, fld, corr, edge, obstacles, census, state["pads"],
+                       [*base["segments"], *survivors.values()], predecessor, original[sid],
+                       witness, check)
+        if road is None:
+            continue
+        road["write_gate"] = net.write_gate(road, pois, worldseed.seed())
+        road["zones_carriageway"] = sorted([list(z) for z in net.zones_of_segment(road)])
+        road["zdo_cost"] = len(road["zones_carriageway"])
+        road["protected_rim_retry"] = {"previous_steps": diagnostic["steps"], "worst_at": witness}
+        survivors[sid] = incoming[edge["b"]] = road
+        recovered.add(sid)
+    return ([survivors[e["id"]] for e in doc["road_edges"] if e["id"] in survivors],
+            [failure for failure in refused if failure["id"] not in recovered])
+
+
 def append_routes(doc: dict, fields: dict, base: dict, crossings: dict, net, census,
                   *, plan_state: dict) -> tuple[dict, dict]:
     """Measure every north road by the existing router/writer gates, then merge.
@@ -917,7 +982,6 @@ def append_routes(doc: dict, fields: dict, base: dict, crossings: dict, net, cen
 No ferry is inserted into the walking component graph as a pretend bridge.
 """
     import poi
-    import route
     pois = poi.load()
     obstacles = pois + ([] if census is None else census.pois())
     net.carriageway_from_disk(base)
@@ -934,22 +998,10 @@ No ferry is inserted into the walking component graph as a pretend bridge.
     for edge_index, edge in enumerate(doc["road_edges"], 1):
         print(f"north route start {edge_index}/{len(doc['road_edges'])} "
               f"{edge['id']}", flush=True)
-        search_field = fields[edge["patch"]]
         f = net._measurement_field(fields, edge)
         for nid in (edge["a"], edge["b"]):
             net.specmod.NODES[nid]["patch"] = f.id
-        corr = route.Corridor(search_field, cell_m=1.0, grade_max=route.GRADE_CEILING,
-                              bridge_entry_cost_m=300.0, bridge_per_m_cost=15.0)
-        forbid, soft, _ = poi.masks(obstacles, corr.x0, corr.z0, corr.cell_m,
-                                    corr.m, net.WIDTH_M[edge["cls"]]/2.0)
-        pads = net.pad_forbid_mask(net.pad_claims(), corr.x0, corr.z0, corr.cell_m,
-                                   corr.m, route.footprint_half_m(net.WIDTH_M[edge["cls"]]))
-        import field as fieldmod
-        permitted = [k for k, v in fieldmod.BIOME_NAMES.items()
-                     if v.replace(" ", "").lower() in doc["phase"]["allowed_biomes"]]
-        phase_forbid = ~np.isin(corr.Bi, permitted + [8])
-        corr.forbid = forbid | pads | phase_forbid
-        corr.soft = soft
+        corr = _north_corridor(doc, edge, fields, net, obstacles)
         searched = []
         try:
             def fit(contact=None, lip=None):
@@ -1037,9 +1089,14 @@ No ferry is inserted into the walking component graph as a pretend bridge.
     base_refused = []
     if segments:
         print(f"north joint start roads={len(segments)}", flush=True)
+        original = segments
         segments, joint_refused, base_refused = _joint_routed_profiles(
             base, segments, joints, fields, net, plan_state,
             provisional=census is None)
+        if joint_refused:
+            segments, joint_refused = _retry_frozen_rims(
+                doc, base, segments, {r["id"]: r for r in original}, joint_refused,
+                fields, net, census, plan_state, pois, obstacles, deck_sources)
         refused.extend(joint_refused)
         print(f"north joint complete roads={len(segments)} "
               f"north_refusals={len(joint_refused)} base_refusals={len(base_refused)}",

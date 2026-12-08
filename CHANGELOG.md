@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is refused. A locally walkable footprint no longer hides a gap in the route.
 - North junction fitting no longer steepens a grade-legal solo road beyond
   its authored limit. An infeasible join retains its measured conflict.
+- A dry north road that fails its final rim check against protected ground
+  can try a different alignment. The retry holds earlier road heights fixed
+  and keeps the original grade, coverage, and terrain writer checks.
 - Road grading and the decoded rim gate prevent writes from worsening an
   already unsafe step without requiring unrelated terrain repairs. Native
   road fitting also retains the self-join margin on its fast paths.
