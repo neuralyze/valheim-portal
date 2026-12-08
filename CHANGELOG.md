@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a north-road remedy loses the first walking junction and has no
   registered deck to serve it, the planner tries the next eligible base
   station before routing the rest of the itinerary.
+- North roads leaving a bridge now try dry contacts at the deck's measured
+  walking edge. The planner checks that the deck still connects after the
+  new road is fitted and after the joint road solve.
 - Road grading and the decoded rim gate prevent writes from worsening an
   already unsafe step without requiring unrelated terrain repairs. Native
   road fitting also retains the self-join margin on its fast paths.

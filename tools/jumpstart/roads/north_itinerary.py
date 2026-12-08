@@ -811,6 +811,93 @@ def _require_source_connection(seg: dict, source_xz, *, fields: dict,
     raise ValueError(ground_refusal + "; deck refused: " + "; ".join(failures))
 
 
+def _terminal_deck(road):
+    """A detected span can supply a later road's source only at its owned end."""
+    levels = {row["crossing_id"] for row in road.get("bank_level", ())}
+    for span in reversed(road.get("crossings", ())):
+        if ("bank_b" in span.get("terminal_banks", ())
+                and span["crossing_id"] in levels
+                and span["bank_b"]["xz"] == list(road["nodes"][-1][:2])):
+            return span
+    return None
+
+
+def _deck_landing(incoming, raw, crossings, net, preview, *, successor=None):
+    bw = net.boardwalk
+    span = {key: raw[src] for key, src in bw.SPAN_FROM_CROSSING.items()
+            if src != "segment_id"}
+    span.update(segment=incoming["id"], bank_a=raw["bank_a"], bank_b=raw["bank_b"],
+                terminal_banks=raw["terminal_banks"], bed_min_y=raw["gap_min_y"],
+                status=raw["status"], terrain_segments=[incoming["id"]])
+    if raw.get("segment_id") not in (None, incoming["id"]):
+        raise ValueError(f"{raw['crossing_id']}: predecessor deck has a different owner")
+    if any(c["crossing_id"] == raw["crossing_id"] for c in crossings.get("declared", ())):
+        raise ValueError(f"{raw['crossing_id']}: predecessor deck is not independently owned")
+    terrain, routes = preview()
+    surface = bw.asm.Bed.applied(lambda x, z: terrain.at(x, z)[0],
+                                "north terminal deck on planned terrain")
+    deck = bw.prepare_geometry(span, surface, routes=routes)
+    if not deck["verdict"] or not deck["verdict"]["ok"] or any(deck["guards"].values()):
+        raise ValueError(f"{raw['crossing_id']}: terminal deck refused: {deck['guards']}")
+    lip = bw.deck_landfall(span, deck["pieces"])["bank_b"]
+    if not lip["has_deck"]:
+        raise ValueError(f"{raw['crossing_id']}: no surviving terminal walking floor")
+    if successor is not None:
+        _require_source_footprint(successor, lip["xz"])
+    return tuple(lip["xz"])
+
+
+def _dry_deck_contacts(corr, bank, lip, half):
+    run = math.dist(bank, lip)
+    if run == 0:
+        raise ValueError("terminal deck has no measured dry-side direction")
+    outward = [(x - a) / run for a, x in zip(bank, lip, strict=True)]
+    i0, j0 = corr.cell_of(*bank)
+    radius = math.ceil(half / corr.cell_m)
+    points = []
+    for i in range(max(0, i0 - radius), min(corr.m, i0 + radius + 1)):
+        for j in range(max(0, j0 - radius), min(corr.m, j0 + radius + 1)):
+            if corr.wet[i, j] or corr.blocked(i, j):
+                continue
+            point = tuple(map(float, corr.cell_world(i, j)))
+            advance = sum((x - a) * u for a, x, u in zip(bank, point, outward, strict=True))
+            if math.dist(point, bank) <= half and advance >= run:
+                points.append(point)
+    return sorted(points, key=lambda point: (math.dist(point, lip), point))
+
+
+def _route_deck_successor(incoming, span, prior, fields, crossings, net, corr, width, fit):
+    import ribbon
+
+    zones = set(net.boardwalk.span_zones(span))
+    pads = net._PLAN_PAD_KEEPOUTS()
+    local = [road for road in prior if zones.intersection(
+        set(ribbon.segment_zones(road["nodes"], road["is_bridge"], road["width_m"]))
+        | pads.approach_zones(road))]
+    lip = _deck_landing(incoming, span, crossings, net, _source_preview(fields, local, net))
+    bank = span["bank_b"]["xz"]
+    refusals = []
+    for contact in _dry_deck_contacts(corr, bank, lip, ribbon.footprint_half_m(width)):
+        try:
+            road, joint = fit(contact, lip)
+            _require_source_footprint(road, bank)
+            _require_source_footprint(road, lip)
+            reason = net.road_requirements.ground_grade_refusal(
+                net.road_requirements.measure_ground_grade(road), road["cls"])
+            if reason:
+                raise ValueError(reason)
+            if road["writer_water"]["final_verdict"] != "CLEAR":
+                raise ValueError(str(road["writer_water"]["final_verdict"]))
+            _deck_landing(incoming, span, crossings, net,
+                          _source_preview(fields, [*local, road], net), successor=road)
+        except ValueError as exc:
+            refusals.append({"contact": contact, "why": str(exc)})
+        else:
+            return road, joint
+    raise CandidateRefusal("terminal_deck_handoff", {
+        "crossing": span["crossing_id"], "bank": bank, "lip": lip, "refusals": refusals})
+
+
 def append_routes(doc: dict, fields: dict, base: dict, crossings: dict, net, census,
                   *, plan_state: dict) -> tuple[dict, dict]:
     """Measure every north road by the existing router/writer gates, then merge.
@@ -830,6 +917,8 @@ No ferry is inserted into the walking component graph as a pretend bridge.
     segments = []; refused = []; lines = []
     joints = {}
     required_sources = {}
+    arrivals = {}
+    deck_sources = {}
     for edge_index, edge in enumerate(doc["road_edges"], 1):
         print(f"north route start {edge_index}/{len(doc['road_edges'])} "
               f"{edge['id']}", flush=True)
@@ -851,36 +940,57 @@ No ferry is inserted into the walking component graph as a pretend bridge.
         corr.soft = soft
         searched = []
         try:
-            def raw_north(_f=f, _edge=edge, _corr=corr, _obstacles=obstacles,
-                          _searched=searched, **kw):
-                j = {}
-                rec = net.build_segment(
-                    _f, _edge, _corr, _obstacles, census=census,
-                    joint=j, line_out=_searched, **kw)
-                rec["patch"] = _f.id
-                return rec, j
-            sg, joint, rebuild = _north_route_builders(net, corr, raw_north)
-            sg, joint = net.water_route(
-                f, corr, sg, joint, build=rebuild,
-                refusal=lambda rec: net.plan_refusal(
-                    rec, pois, worldseed.seed(), fld=f, coverage=False))
-            sg["patch"] = f.id
-            sg["write_gate"] = net.write_gate(sg, pois, worldseed.seed())
-            why = net.plan_refusal(sg, pois, worldseed.seed(), fld=f, coverage=False)
-            water = net.writer_water(sg, f)
-            public_water = {**net.water_public(water), **net.judged_public(water)}
-            sg["writer_water"] = {**sg.get("writer_water", {}), **public_water,
-                                   "final_verdict": net.final_verdict(public_water)}
-            if water.get("collar") is False:
-                sg["connection_collar"] = False
-            released = set((edge["a"], edge["b"])) - net._served_nodes(sg)
-            if why:
-                raise CandidateRefusal(
-                    why, _north_gate_diagnostic(net, sg, why, f, pois))
-            if released:
-                raise CandidateRefusal(
-                    "released_endpoints", {"nodes": sorted(released),
-                                           "water": public_water})
+            def fit(contact=None, lip=None):
+                def raw_north(**kw):
+                    if contact is not None and kw.get("fixed_pts") is None:
+                        i, j = corr.cell_of(*contact)
+                        forbidden = kw.get("extra_forbid")
+                        if forbidden is not None and forbidden[i, j]:
+                            raise ValueError("water remedy excludes the measured deck contact")
+                        kw["search_from"] = contact
+                    j = {}
+                    rec = net.build_segment(f, edge, corr, obstacles, census=census,
+                                            joint=j, line_out=searched, **kw)
+                    rec["patch"] = f.id
+                    return rec, j
+
+                def refusal(rec):
+                    reason = net.plan_refusal(rec, pois, worldseed.seed(), fld=f, coverage=False)
+                    if not reason and lip is not None:
+                        try:
+                            _require_source_footprint(rec, lip)
+                        except ValueError:
+                            return "detached_deck_lip"
+                    return reason
+
+                sg, joint, rebuild = _north_route_builders(net, corr, raw_north)
+                sg, joint = net.water_route(f, corr, sg, joint, build=rebuild, refusal=refusal)
+                sg["patch"] = f.id
+                sg["write_gate"] = net.write_gate(sg, pois, worldseed.seed())
+                why = net.plan_refusal(sg, pois, worldseed.seed(), fld=f, coverage=False)
+                water = net.writer_water(sg, f)
+                public_water = {**net.water_public(water), **net.judged_public(water)}
+                sg["writer_water"] = {**sg.get("writer_water", {}), **public_water,
+                                       "final_verdict": net.final_verdict(public_water)}
+                if water.get("collar") is False:
+                    sg["connection_collar"] = False
+                released = set((edge["a"], edge["b"])) - net._served_nodes(sg)
+                if why:
+                    raise CandidateRefusal(why, _north_gate_diagnostic(net, sg, why, f, pois))
+                if released:
+                    raise CandidateRefusal("released_endpoints", {
+                        "nodes": sorted(released), "water": public_water})
+                return sg, joint
+
+            incoming = arrivals.get(edge["a"])
+            span = _terminal_deck(incoming) if incoming is not None else None
+            if span is None:
+                sg, joint = fit()
+            else:
+                sg, joint = _route_deck_successor(
+                    incoming, span, [*base["segments"], *segments], fields,
+                    crossings, net, corr, net.WIDTH_M[edge["cls"]], fit)
+                deck_sources[sg["id"]] = incoming["id"]
             source = tuple(doc["nodes"][edge["a"]]["xz"])
             if edge["a"] == doc["attachment"]["node"]:
                 _require_root_candidate(sg, source, crossings)
@@ -895,6 +1005,7 @@ No ferry is inserted into the walking component graph as a pretend bridge.
             sg["zones_carriageway"] = sorted([list(z) for z in net.zones_of_segment(sg)])
             sg["zdo_cost"] = len(sg["zones_carriageway"])
             segments.append(sg)
+            arrivals[sg["to"]] = sg
             joints[sg["id"]] = joint
         except _DetachedNorthRoot:
             raise
@@ -926,6 +1037,7 @@ No ferry is inserted into the walking component graph as a pretend bridge.
             source_segments, crossings, net)
         source_preview = _source_preview(fields, source_segments, net)
         connected = []
+        connected_by_id = {}
         for source_index, sg in enumerate(segments, 1):
             try:
                 # Source decks must see final joint profiles and survivors.
@@ -933,7 +1045,14 @@ No ferry is inserted into the walking component graph as a pretend bridge.
                     sg, required_sources[sg["id"]], fields=fields,
                     segments=source_segments, crossings=crossings, net=net,
                     population=source_population, preview=source_preview)
+                if (incoming_id := deck_sources.get(sg["id"])) is not None:
+                    incoming = connected_by_id.get(incoming_id)
+                    span = _terminal_deck(incoming) if incoming is not None else None
+                    if span is None:
+                        raise ValueError(f"{sg['id']}: predecessor {incoming_id} lost its terminal deck")
+                    _deck_landing(incoming, span, crossings, net, source_preview, successor=sg)
                 connected.append(sg)
+                connected_by_id[sg["id"]] = sg
             except ValueError as exc:
                 refused.append({"id": sg["id"], "error": str(exc)})
             print(f"north source complete {source_index}/{len(segments)} "

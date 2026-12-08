@@ -2858,6 +2858,7 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                   trim: dict[str, int] | None = None,
                   trim_applied: bool = False,
                   bank_contacts_excluded: list[dict] | None = None,
+                  search_from: tuple[float, float] | None = None,
                   line_out: list | None = None,
                   _profile_fit=None, _terminal_search=None) -> dict:
     """Build/profile against owned terminals; retry another eligible contact.
@@ -2868,6 +2869,8 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
     `bank_contacts_excluded` is a solve-local list of exact bank attachment
     choices already refused by the plan or writer. It neither changes the native
     eligible catalog nor grants any new contact, geometry or physical bound.
+    `search_from` offers a checked dry approach cell without moving the shared
+    source node. A native owned-bank or pad contact still takes precedence.
     `_terminal_search` may carry base edge costs across retries of this contact.
     """
     land_only = land_only or bool(edge.get("requirement_approach"))
@@ -3006,7 +3009,8 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                 fld, edge, corr, pois, land_only, fixed_pts, census=census,
                 joint=state, extra_forbid=extra_forbid,
                 extra_guidance=extra_guidance, ceiling=ceiling, trim=trim,
-                trim_applied=trim_applied, line_out=line_out, _search_ends=ends,
+                trim_applied=trim_applied, line_out=line_out,
+                _search_ends=ends if search_from is None else {"a": search_from, **ends},
                 _profile_fit=_profile_fit, _route_search=route_search)
             # Recovery must not price a candidate that already lost its
             # owned landing: another profile cannot repair that geometry.
