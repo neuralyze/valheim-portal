@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   edges still go through the complete writer.
 - Road-writer rim checks reuse generated and finished heights at shared
   vertices without changing the complete writer verdict.
+- Road stamps reuse protected-pad membership during rim closure without
+  caching live terrain heights or changing emitted compiler data.
 - Census retries queue three exact single-zone generation windows under
   one verified start. The reader still requires a drained queue and the
   actual zone controller; no runtime mod or wider survey is needed.
