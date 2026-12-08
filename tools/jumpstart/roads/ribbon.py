@@ -570,6 +570,12 @@ def nearby_station_grid(nodes, br, arc, x, z, reach_m, *, terminal_caps):
     runs = np.flatnonzero(~(br[:-1] | br[1:])
                          & (hi[:, 0] >= limit_x0) & (lo[:, 0] <= limit_x1)
                          & (hi[:, 1] >= limit_z0) & (lo[:, 1] <= limit_z1))
+    native = (clamp_ends is _NATIVE_CLAMP_ENDS
+              and nodes.dtype == x.dtype == z.dtype == np.float64)
+    if native:
+        dx, dz = (end - start).T
+        length_sq = dx * dx + dz * dz
+        runs = runs[length_sq[runs] > 1e-12]
     if not len(runs):
         return lat, station
     lo, hi = lo[runs], hi[runs]
@@ -577,6 +583,12 @@ def nearby_station_grid(nodes, br, arc, x, z, reach_m, *, terminal_caps):
     xh = x.searchsorted(hi[:, 0] + extent, side="right")
     zl = z.searchsorted(lo[:, 1] - extent)
     zh = z.searchsorted(hi[:, 1] + extent, side="right")
+    if native:
+        _native_station_batches(nodes, br, arc, x, z, reach_m, terminal_caps, dx, dz,
+                                length_sq, runs, xl, xh, zl, zh, lat, station)
+        return lat, station
+    # Keep overridden clamp policies and alternative numeric types on the
+    # same scalar-derived projection path as the writer.
     for k, left, right, bottom, top in zip(runs, xl, xh, zl, zh):
         ax, az = map(float, nodes[k])
         bx, bz = map(float, nodes[k + 1])
@@ -595,6 +607,54 @@ def nearby_station_grid(nodes, br, arc, x, z, reach_m, *, terminal_caps):
         local[keep] = distance[keep]
         station[sub][keep] = arc[k] + math.sqrt(length_sq) * ts[keep]
     return lat, station
+
+
+def _native_station_batches(nodes, br, arc, x, z, reach, terminal_caps, dx, dz,
+                            length_sq, runs, xl, xh, zl, zh, lat, station):
+    """Project ordered runs in small batches without changing first-foot ties."""
+    caps = (True, True) if terminal_caps is None else terminal_caps
+    for first in range(0, len(runs), 8):
+        group = slice(first, first + 8)
+        k = runs[group]
+
+        # Any foot within reach is inside its own padded rectangle, so the
+        # wider group rectangle cannot admit an extra winner.
+        left, right = xl[group].min(), xh[group].max()
+        bottom, top = zl[group].min(), zh[group].max()
+        X, Z = x[None, None, left:right], z[None, bottom:top, None]
+        ax, az = nodes[k].T[:, :, None, None]
+        bx, bz = nodes[k + 1].T[:, :, None, None]
+        du, dv = dx[k, None, None], dz[k, None, None]
+        t = ((X - ax) * du + (Z - az) * dv) / length_sq[k, None, None]
+        eligible = np.ones(t.shape, dtype=bool)
+        for side, (ex, ez) in enumerate(((ax, az), (bx, bz))):
+            neighbors = [_adjacent_ground_run(nodes, br, j, 2 * side - 1) for j in k]
+            restricted = np.array([not caps[side] if a is None else br[a] or br[a + 1]
+                                   for a in neighbors])
+            inside = t >= 0.0 if side == 0 else t <= 1.0
+            eligible &= inside | ~restricted[:, None, None]
+            # A permitted cap on an internal ground run still owns only
+            # the neighboring run's wedge, as in _projection_eligible.
+            wedge = np.array([a is not None for a in neighbors]) & ~restricted
+            if wedge.any():
+                neighbor = np.array([a if a is not None else 0 for a in neighbors])
+                dot = (X - ex) * dx[neighbor, None, None] + (Z - ez) * dz[neighbor, None, None]
+                eligible &= inside | (dot >= 0.0 if side == 0 else dot <= 0.0) | ~wedge[:, None, None]
+
+        np.clip(t, 0.0, 1.0, out=t)
+        distance = np.hypot(X - (ax + du * t), Z - (az + dv * t))
+        distance[~(eligible & (distance <= reach))] = np.inf
+        winners = np.argmin(distance, axis=0)
+        best = np.take_along_axis(distance, winners[None], axis=0)[0]
+        local = lat[bottom:top, left:right]
+        keep = best < local
+        if not keep.any():
+            continue
+        rows, cols = np.nonzero(keep)
+        picked = winners[rows, cols]
+        local[rows, cols] = best[rows, cols]
+        station[bottom:top, left:right][rows, cols] = (
+            arc[k[picked]] + np.sqrt(length_sq[k[picked]]) * t[picked, rows, cols])
 
 
 def lateral_and_y_grid(nodes: np.ndarray, prof: np.ndarray, br: np.ndarray,
