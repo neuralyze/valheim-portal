@@ -3,6 +3,7 @@
 import math
 
 import numpy as np
+from field import Field
 import route as routemod
 
 # Moved verbatim from roads/network.py, not another set of eligibility defaults.
@@ -136,6 +137,32 @@ def straighten(pts, s, a: int, b: int):
         f = (s[k] - s[a]) / span if span > 0 else 0.0
         out[k] = (ax + (bx - ax) * f, az + (bz - az) * f)
     return out
+
+
+def _rectangular_samples(fld, xs, zs):
+    """Batch the native Field formula, including clamped but uncovered probes."""
+    fx, fz = (xs - fld.x0) / fld.step, (zs - fld.z0) / fld.step
+    if not (np.isfinite(fx).all() and np.isfinite(fz).all()):
+        return None  # Keep scalar refusal ordering for invalid probes.
+    j = np.clip(np.floor(fx), 0, fld.n - 2).astype(np.intp)
+    i = np.clip(np.floor(fz), 0, fld.n - 2).astype(np.intp)
+    tx, tz = fx - j, fz - i
+    for weight in (tx, tz):
+        weight[weight < 0.] = 0.
+        weight[weight > 1.] = 1.
+    h = fld.h
+    # NumPy 1.x and 2.x promote the scalar expression differently. Match
+    # Field.bilinear's weights and keep its multiplication and addition order.
+    dtype = (h[0, 0] * 1.).dtype
+    ux, uz = (1. - tx).astype(dtype, copy=False), (1. - tz).astype(dtype, copy=False)
+    tx, tz = tx.astype(dtype, copy=False), tz.astype(dtype, copy=False)
+    values = (h[i, j] * ux * uz + h[i, j + 1] * tx * uz
+              + h[i + 1, j] * ux * tz + h[i + 1, j + 1] * tx * tz)
+    covered = ((xs >= fld.cx - fld.half) & (xs <= fld.cx + fld.half)
+               & (zs >= fld.cz - fld.half) & (zs <= fld.cz + fld.half))
+    return values.astype(np.float64, copy=False), covered
+
+
 def transverse_window(fld, pts, width_m: float, lat_step_m: float = 0.5,
                       *, wet_at: list | None = None
                       ) -> tuple[np.ndarray, np.ndarray,
@@ -212,10 +239,20 @@ def transverse_window(fld, pts, width_m: float, lat_step_m: float = 0.5,
     # station and the offset rather than the whole segment.
     off = []
     bulk = getattr(fld, "sample_many", None)
-    if bulk is not None:
+    native = (bulk is None and type(fld) is Field and type(fld.h) is np.ndarray
+              and fld.h.dtype in (np.float32, np.float64)
+              and fld.n >= 2 and fld.step > 0 and (wet_at is None or type(wet_at) is list)
+              and "bilinear" not in vars(fld) and "contains" not in vars(fld))
+    sampled = bulk is not None
+    if sampled or native:
         all_xs = P[:, 0, None] + nx[:, None]*lats
         all_zs = P[:, 1, None] + nz[:, None]*lats
-        all_hs, covered = bulk(all_xs, all_zs)
+        if sampled:
+            all_hs, covered = bulk(all_xs, all_zs)
+        elif (batch := _rectangular_samples(fld, all_xs, all_zs)) is not None:
+            all_hs, covered = batch
+            sampled = True
+    if sampled:
         # Only native arrays and an ordinary collector have no observable
         # per-row dispatch.  Keep custom samplers/collections on the old loop.
         if (type(all_hs) is np.ndarray
@@ -239,7 +276,7 @@ def transverse_window(fld, pts, width_m: float, lat_step_m: float = 0.5,
                               for i, j in zip(stations, offsets))
             return lo, hi, off
     for i in range(len(P)):
-        if bulk is not None:
+        if sampled:
             xs, zs, hs = all_xs[i], all_zs[i], all_hs[i]
             off.extend((i, float(lats[j]), float(xs[j]), float(zs[j]))
                        for j in np.flatnonzero(~covered[i]))

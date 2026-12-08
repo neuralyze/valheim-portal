@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import route as routemod
 
+from field import Field
 from crossing_contract import footprint_offsets, transverse_window
 
 
@@ -246,6 +247,18 @@ def _refusal():
             "matches_expected": bool(same and len(calls) == 1)}
 
 
+def _rectangular_field():
+    grid = (28. + np.arange(49, dtype=np.float32).reshape(7, 7) * .19
+            + np.eye(7, dtype=np.float32))
+    native = Field("rectangular", 0., 0., 3.5, 1., 7, grid, np.zeros_like(grid, dtype=np.uint8))
+    scalar = SimpleNamespace(bilinear=native.bilinear, contains=native.contains)
+    wet_a, wet_b = [], []
+    a = (*transverse_window(scalar, _POINTS, 6., wet_at=wet_a), wet_a)
+    b = (*transverse_window(native, _POINTS, 6., wet_at=wet_b), wet_b)
+    return {"case": "transverse_native_border_keeps_clamped_uncovered_reads",
+            "matches_expected": bool(a[2] and wet_a and _same(a, b))}
+
+
 def transverse_cases():
     """Return deterministic case records for the parent's acceptance runner."""
     cases = [
@@ -254,6 +267,7 @@ def transverse_cases():
         _geometry("transverse_water_level_is_dry", _POINTS, all_dry=True),
         _geometry("transverse_all_wet", _POINTS, all_wet=True),
         _geometry("transverse_without_wet_collection", _POINTS, collect=False),
+        _rectangular_field(),
         _rows("transverse_nan_infinity_signed_zero_bits", _special, lat_step=0.125),
         _rows("transverse_custom_extend_batches", _arrays, observer=True),
         _rows("transverse_custom_extend_mutation_order", _arrays,
