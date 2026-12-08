@@ -283,7 +283,8 @@ def _landing_point(fields, p, sea, permitted):
     return [float(xx.flat[k]), float(zz.flat[k])]
 
 
-def derive_itinerary(coarse: dict, fields: dict, base: dict, net) -> dict:
+def derive_itinerary(coarse: dict, fields: dict, base: dict, net, *,
+                     excluded_attachments: set[tuple[str, int]] | None = None) -> dict:
     """Attach to a rooted, physically eligible base road, never a standing N0b."""
     from road_requirements import ground_grade_refusal, measure_ground_grade
 
@@ -324,6 +325,8 @@ def derive_itinerary(coarse: dict, fields: dict, base: dict, net) -> dict:
     source_pois = poi.load()
     source_width = net.WIDTH_M["trunk"]
     for k, _, _, root_sg, station in sorted(joins, key=lambda r: (r[0], r[1], r[2]), reverse=True):
+        if excluded_attachments and (root_sg["id"], station) in excluded_attachments:
+            continue
         root_xz = [float(round(v)) for v in root_sg["nodes"][station][:2]]
         forbidden, _, _ = poi.masks(source_pois, *root_xz, 1.0, 1, source_width/2.0)
         pads = net.pad_forbid_mask(net.pad_claims(), *root_xz, 1.0, 1,
@@ -331,8 +334,9 @@ def derive_itinerary(coarse: dict, fields: dict, base: dict, net) -> dict:
         if not forbidden[0, 0] and not pads[0, 0]:
             break
     else:
-        raise ValueError(f"north attachment: all {len(joins)} rooted station candidates "
-                         "are inside generator/pad keep-outs at the north road's width")
+        raise ValueError(f"north attachment: none of {len(joins)} rooted station "
+                         f"candidates remain after keep-outs and "
+                         f"{len(excluded_attachments or ())} physical refusals")
     root = "north-root-junction"
     points = [[*root_xz, False]] + [list(p) for p in path[k:]]
     allowed = set(coarse["phase"]["allowed_biomes"])
@@ -633,6 +637,29 @@ def _require_source_footprint(seg: dict, source_xz) -> None:
             f"distance {None if foot is None else foot[0]})")
 
 
+class _DetachedNorthRoot(ValueError):
+    """This first leg cannot reach its root on ground or a registered deck."""
+
+
+def _require_root_candidate(seg, source_xz, crossings):
+    try:
+        _require_source_footprint(seg, source_xz)
+    except ValueError as exc:
+        # Real deck candidates still need the full post-joint deck proof.
+        # A fixed profile datum alone also produces an abutment row, so
+        # that row by itself cannot stand in for a crossing.
+        if isinstance(crossings.get("contract"), dict):
+            if any(c.get("crossing_id") and c.get("segment_id") in (None, seg["id"])
+                   for c in seg.get("crossings", ())):
+                return
+            if (any(h.get("node") == seg["from"] for h in seg.get("abutments", ()))
+                    and any((c.get(end) or {}).get("node") == seg["from"]
+                            for c in crossings.get("declared", ())
+                            for end in ("bank_a", "bank_b"))):
+                return
+        raise _DetachedNorthRoot(str(exc)) from exc
+
+
 def _source_crossing_population(segments: list, crossings: dict, net) -> dict:
     """The detected population exported and used for source walking proof."""
     owners = {s["id"]: s for s in segments}
@@ -854,7 +881,10 @@ No ferry is inserted into the walking component graph as a pretend bridge.
                 raise CandidateRefusal(
                     "released_endpoints", {"nodes": sorted(released),
                                            "water": public_water})
-            required_sources[sg["id"]] = tuple(doc["nodes"][edge["a"]]["xz"])
+            source = tuple(doc["nodes"][edge["a"]]["xz"])
+            if edge["a"] == doc["attachment"]["node"]:
+                _require_root_candidate(sg, source, crossings)
+            required_sources[sg["id"]] = source
             actual_end = list(sg["nodes"][-1][:2])
             # Endpoints are solver output, not frozen coarse wishes. Carry the
             # measured legal arrival into the next road and every dock contract.
@@ -866,6 +896,8 @@ No ferry is inserted into the walking component graph as a pretend bridge.
             sg["zdo_cost"] = len(sg["zones_carriageway"])
             segments.append(sg)
             joints[sg["id"]] = joint
+        except _DetachedNorthRoot:
+            raise
         except ValueError as exc:
             rec = {"id": edge["id"], "error": str(exc)}
             if isinstance(exc, CandidateRefusal):
@@ -1171,20 +1203,48 @@ def select_transport_vessels(doc, fields, *, surface):
     return ordered, passages
 
 
+def _route_from_rooted_attachment(candidate, fields, base, crossings, net, census, state):
+    """Retry a proven detached first leg before routing any of its successors."""
+    refused = []
+    excluded = set()
+    original_nodes = net.specmod.NODES.copy()
+    while True:
+        try:
+            doc = derive_itinerary(candidate, fields, base, net,
+                                   excluded_attachments=excluded)
+        except ValueError as exc:
+            if not refused:
+                raise CandidateRefusal("landing", exc) from exc
+            raise CandidateRefusal("road", json.dumps({
+                "attachment_refusals": refused, "exhausted": str(exc)},
+                sort_keys=True)) from exc
+        try:
+            base, crossings = append_routes(doc, fields, base, crossings, net, census,
+                                            plan_state=state)
+        except _DetachedNorthRoot as exc:
+            attachment = doc["attachment"]
+            excluded.add((attachment["segment_id"], attachment["station"]))
+            refused.append({**attachment, "reason": str(exc)})
+            net.specmod.NODES.clear()
+            net.specmod.NODES.update(original_nodes)
+            continue
+        except ValueError as exc:
+            raise CandidateRefusal("road", exc) from exc
+        if refused:
+            doc["attachment_refusals"] = refused
+        if doc["route_refusals"]:
+            raise CandidateRefusal("road", json.dumps(doc["route_refusals"], sort_keys=True))
+        return doc, base, crossings
+
+
 def _evaluate_candidate(coarse, candidate_id, fields, base, crossings, net, census, state):
     """Candidate transaction: rejected roads never enter the selected plan."""
     try:
         candidate = {**coarse, **route_for_candidate(coarse, candidate_id)}
-        doc = derive_itinerary(candidate, fields, base, net)
     except ValueError as exc:
         raise CandidateRefusal("landing", exc) from exc
-    try:
-        base, crossings = append_routes(doc, fields, base, crossings, net, census,
-                                        plan_state=state)
-        if doc["route_refusals"]:
-            raise ValueError(json.dumps(doc["route_refusals"], sort_keys=True))
-    except ValueError as exc:
-        raise CandidateRefusal("road", exc) from exc
+    doc, base, crossings = _route_from_rooted_attachment(
+        candidate, fields, base, crossings, net, census, state)
     import north_transport as NT
     try:
         surface, scoped = planned_surface(fields, base["segments"], net)
@@ -1620,9 +1680,12 @@ def _root_attachment_regression(kind):
     base = {"segments": [source, connector, farther], "connection_requirements": []}
     with patch.object(poi, "load", return_value=[]), \
             patch.object(net, "pad_claims", return_value=[]):
-        doc = derive_itinerary(coarse, {field.id: field}, base, net)
-    expected = "farther" if kind == "clear" else "source"
-    assert doc["attachment"]["segment_id"] == expected, doc["attachment"]
+        excluded = {("farther", 1)} if kind == "withheld" else None
+        doc = derive_itinerary(coarse, {field.id: field}, base, net,
+                               excluded_attachments=excluded)
+    expected = ("farther", 0 if kind == "withheld" else 1) \
+        if kind in ("clear", "withheld") else ("source", 1)
+    assert (doc["attachment"]["segment_id"], doc["attachment"]["station"]) == expected, doc["attachment"]
     return doc["terminals"][doc["final_departure"]]["xz"] == [0.0, 70.0]
 
 
@@ -1966,6 +2029,19 @@ def _source_connection_regression(kind):
         segments.insert(0, earlier)
     population_matches = True
     before = copy.deepcopy((road["nodes"], road["profile_y"], road["is_bridge"]))
+    if kind in ("snap", "detached", "registered_deck", "declared_deck"):
+        # A held root datum is not deck ownership. Conversely, a genuine
+        # crossing must reach the post-joint structure/footprint judge.
+        precheck = road if kind != "detached" else {
+            **road, "abutments": [{"node": road["from"]}]}
+        try:
+            _require_root_candidate(precheck, source, crossing_doc)
+        except _DetachedNorthRoot:
+            if kind != "detached":
+                return False
+        else:
+            if kind == "detached":
+                return False
     try:
         population = _source_crossing_population(segments, crossing_doc, net)
         if kind.startswith("overlap_"):
@@ -2000,7 +2076,7 @@ def selftest():
             return
         print(f"{'OK' if ok else 'BAD'} {name}")
         cases.append(ok)
-    for kind in ("writer", "grade", "clear"):
+    for kind in ("writer", "grade", "clear", "withheld"):
         case(f"north root respects base road eligibility ({kind})",
              lambda kind=kind: _root_attachment_regression(kind))
     case("joint north writer resolves the base road's field role",

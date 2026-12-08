@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   base roads as walking connections. Refused lines remain available to Census.
 - After fitting a north junction, the planner rechecks the grade of existing
   base roads as well as new roads before accepting the combined plan.
+- When a north-road remedy loses the first walking junction and has no
+  registered deck to serve it, the planner tries the next eligible base
+  station before routing the rest of the itinerary.
 - Road grading and the decoded rim gate prevent writes from worsening an
   already unsafe step without requiring unrelated terrain repairs. Native
   road fitting also retains the self-join margin on its fast paths.
