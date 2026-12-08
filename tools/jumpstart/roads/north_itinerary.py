@@ -595,11 +595,11 @@ def _joint_routed_profiles(base, segments, joints, fields, net, plan_state,
             sg.pop("connection_collar", None)
         if water["final_verdict"] == "REFUSED":
             record(sid, "writer", public)
-        if sid not in base_ids:
-            grade = net.road_requirements.measure_ground_grade(sg)
-            reason = net.road_requirements.ground_grade_refusal(grade, sg["cls"])
-            if reason is not None:
-                record(sid, "authored_grade", reason)
+        # A north junction can steepen an existing base road, too.
+        grade = net.road_requirements.measure_ground_grade(sg)
+        reason = net.road_requirements.ground_grade_refusal(grade, sg["cls"])
+        if reason is not None:
+            record(sid, "authored_grade", reason)
     base["segments"] = [s for s in base["segments"]
                         if s["id"] not in rejected_ids]
     base["north_junction_datum"] = {
@@ -1727,22 +1727,25 @@ def _north_drowned_regression(kind):
 
 
 def _joint_phase_regression(kind, provisional):
-    """Real protected-disc and incompatible-datum failures across both phases."""
+    """Measure protected-disc, datum and grade failures across both phases."""
     import network as net
     f = net.fieldmod.Field(
         "trunk-primary", 0.0, 0.0, 64.5, 1.0, 129,
         np.full((129, 129), 40.0, np.float32),
         np.ones((129, 129), np.uint8))
     base_height = 42.0 if kind == "base_writer" else 40.0
-    north_height = 42.0 if kind in ("north_writer", "base_joint") else 40.0
+    north_height = (43.8 if kind == "base_grade" else
+                    42.0 if kind in ("north_writer", "base_joint") else 40.0)
     base, bj = net._jd_fixture(
         "numeric-base", [(float(x), 0.0) for x in range(-32, 1)],
         [base_height] * 33, t=[40.0] * 33, pri=3,
-        pin=(32, 32, base_height) if kind == "base_joint" else None)
+        rung=net.routemod.GRADE["trunk"] if kind == "base_grade" else 0.08,
+        pin=(0, 0, base_height) if kind == "base_grade" else
+        (32, 32, base_height) if kind == "base_joint" else None)
     north, nj = net._jd_fixture(
         "numeric-north", [(float(x), 0.0) for x in range(33)],
         [north_height] * 33, t=[40.0] * 33, pri=1,
-        pin=(0, 0, north_height) if kind == "base_joint" else None)
+        pin=(0, 0, north_height) if kind in ("base_joint", "base_grade") else None)
     base.update(patch="mainland", **{"from": "numeric-source", "to": "numeric-split"})
     north.update(patch=f.id, **{"from": "numeric-split", "to": "numeric-end"})
     state = {"pads": [], "pads_missing": [], "joints": {base["id"]: bj},
@@ -1759,13 +1762,23 @@ def _joint_phase_regression(kind, provisional):
             provisional=provisional)
         north_fails = kind == "north_writer"
         expected_id = "numeric-north" if north_fails else "numeric-base"
-        diagnostic_kind = "joint" if kind == "base_joint" else "writer"
+        diagnostic_kind = {"base_joint": "joint", "base_grade": "authored_grade"}.get(
+            kind, "writer")
         records = debt if provisional and not north_fails else refused
         matching = [r for r in records
                     if r["id"] == expected_id and r["kind"] == diagnostic_kind]
         if not matching:
             return False
         diagnostic = matching[0]["diagnostic"]
+        if kind == "base_grade":
+            req = net.road_requirements
+            measured = req.measure_ground_grade(base)
+            return (abs(measured - .12) < 1e-6
+                    and diagnostic == "emitted ground grade 12% > 11%"
+                    and base["writer_water"]["final_verdict"] == "CLEAR"
+                    and bool(doc["segments"]) == provisional
+                    and kept == [north]
+                    and (not refused if provisional else not debt))
         measured_failure = (diagnostic["junction_spread_m"] > 1.0
                             if diagnostic_kind == "joint"
                             else diagnostic["steps"] > 0
@@ -2007,7 +2020,7 @@ def selftest():
     for kind in ("terminal", "interior", "dry"):
         case(f"north canonical drowned-footprint recovery {kind}",
              lambda kind=kind: _north_drowned_regression(kind))
-    for kind in ("base_writer", "base_joint", "north_writer"):
+    for kind in ("base_writer", "base_joint", "base_grade", "north_writer"):
         for provisional in (True, False):
             case(f"{kind} keeps measured refusal with provisional={provisional}",
                  lambda kind=kind, provisional=provisional:

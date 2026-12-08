@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - North itinerary attachment no longer treats writer-refused or over-grade
   base roads as walking connections. Refused lines remain available to Census.
+- After fitting a north junction, the planner rechecks the grade of existing
+  base roads as well as new roads before accepting the combined plan.
 - Road grading and the decoded rim gate prevent writes from worsening an
   already unsafe step without requiring unrelated terrain repairs. Native
   road fitting also retains the self-join margin on its fast paths.
