@@ -101,7 +101,7 @@ def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, fail
             model = require_native_profile(road)
             y = np.asarray(road['profile_y'], dtype=np.float64)
             held_joints[road['id']] = dict(model['inputs'], cand=model['self_lattice'],
-                native_basis=model['physical_basis'], y0=y, lo=y.copy(), hi=y.copy(), held=np.ones(y.shape, dtype=bool),
+                native_basis=model['physical_basis'], y0=y, pinned=True,
                 ladder=[model['inputs']['rung']])
             held_roads.append(road)
     except ValueError:

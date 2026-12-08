@@ -6594,6 +6594,8 @@ def junction_legs(segments: list[dict], joints: dict[str, dict]) -> list[dict]:
              "s": joints[sg["id"]]["s"], "lo": joints[sg["id"]]["lo"],
              "hi": joints[sg["id"]]["hi"],
              "held": joints[sg["id"]].get("held"),
+             # Solver pins are not physical bank or deck ownership.
+             "pinned": joints[sg["id"]].get("pinned", False),
              "terminal_caps": sg.get("terminal_caps"),
              "terminal_owners": sg.get("terminal_owners", {}),
              "spans": joints[sg["id"]]["spans"],
@@ -6662,6 +6664,13 @@ def apply_junction_datums(segments: list[dict], joints: dict[str, dict],
     refused = {r["id"] for r in res["refused"]}
     for sg in segments:
         sid = sg["id"]
+        j = joints[sid]
+        if j.get("pinned"):
+            # These roads constrain the trial but are not being republished.
+            # Keep their original model even when there are no new readings.
+            if sid in res["y"] and not np.array_equal(res["y"][sid], sg["profile_y"]):
+                raise ValueError(f"joint solve moved pinned road {sid}")
+            continue
         if sid in refused or sid not in res["legs"]:
             sg.pop("native_profile_model", None)
             sg["native_profile_status"] = {
@@ -6669,7 +6678,6 @@ def apply_junction_datums(segments: list[dict], joints: dict[str, dict],
                 "why": "native joint closure refused this segment; replan required"}
             continue
         v = res["legs"][sid]
-        j = joints[sid]
         if not np.array_equal(res["y"][sid], sg["profile_y"]):
             y = np.asarray(res["y"][sid], dtype=np.float64)
             sg.update(profile_stats(y, j["s"], j["t"], j["tw_lo"],

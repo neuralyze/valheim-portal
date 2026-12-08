@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A dry north road that fails its final rim check against protected ground
   can try a different alignment. The retry holds earlier road heights fixed
   and keeps the original grade, coverage, and terrain writer checks.
+- North road retries preserve the original road profiles and their bank and
+  deck ownership records when holding earlier roads fixed.
 - Road grading and the decoded rim gate prevent writes from worsening an
   already unsafe step without requiring unrelated terrain repairs. Native
   road fitting also retains the self-join margin on its fast paths.
