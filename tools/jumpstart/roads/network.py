@@ -30,7 +30,7 @@ import argparse
 import hashlib
 import json
 from collections import OrderedDict
-from functools import partial
+from functools import cache, partial
 import copy
 import math
 import sys
@@ -1906,11 +1906,6 @@ def _measure_writer_water(seg, patches, zones, pads, discs, placed):
     def unchanged(_x, _z):
         return 0.0
 
-    def finished(sx, sz):
-        pad_y = pads.finished_y(sx, sz)
-        if pad_y is not None:
-            return pad_y
-        return ribbonmod.rim_height_after(sx, sz, ground(sx, sz), comps, unchanged)
     tol = ribbonmod.appliedmod.AUTHOR_TOLERANCE_M
     taken_after: dict[tuple[int, int], float] = {}
     taken_gen: dict[tuple[int, int], float] = {}
@@ -1924,11 +1919,25 @@ def _measure_writer_water(seg, patches, zones, pads, discs, placed):
             taken_after[sx, sz], taken_gen[sx, sz] = after, g
         elif after != g:
             minor_after[sx, sz] = after
+
+    # Owned compiler samples, the generated field and the pad surface are
+    # immutable for this rim judgement. Adjacent edges reuse their vertices.
+    rim_ground = cache(ground)
+
+    @cache
+    def finished(sx, sz):
+        pad_y = pads.finished_y(sx, sz)
+        if pad_y is not None:
+            return pad_y
+        return ribbonmod.rim_height_after(sx, sz, rim_ground(sx, sz), comps, unchanged)
+
     rim = J.rim_transfer(
-        taken_after, lambda sx, sz: ground(float(sx), float(sz)), None,
+        taken_after, rim_ground, None,
         top=1_000_000,
         minor_after=minor_after,
         height_after=finished)
+    finished.cache_clear()
+    rim_ground.cache_clear()
     refused_at = ribbonmod.refused_at_of(st)
     plane_at: dict[tuple[int, int], float] = {}
     for wx, wz, cause, h in st["clip_at"] + st["closure_refused_at"]:
