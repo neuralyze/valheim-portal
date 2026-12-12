@@ -933,8 +933,8 @@ def _north_corridor(doc, edge, fields, net, obstacles):
     return corr
 
 
-def _retry_frozen_rims(doc, base, segments, original, refused, fields, net,
-                       census, state, pois, obstacles, deck_sources):
+def _retry_frozen_links(doc, base, segments, original, refused, fields, net,
+                        census, state, pois, obstacles, deck_sources):
     """Recover ordinary dry links without regrading any surviving road."""
     from north_detour import recover
 
@@ -947,16 +947,31 @@ def _retry_frozen_rims(doc, base, segments, original, refused, fields, net,
     for edge in doc["road_edges"]:
         sid = edge["id"]
         errors = by_id.get(sid)
-        predecessor = incoming.get(edge["a"])
-        if (not errors or len(errors) != 1 or errors[0]["kind"] != "writer"
-                or predecessor is None or sid in deck_sources or _terminal_deck(predecessor) is not None
+        if (not errors or len(errors) != 1 or sid in deck_sources
                 or any(doc["nodes"][edge[end]]["kind"] != "waypoint" for end in ("a", "b"))):
             continue
-        diagnostic = errors[0]["diagnostic"]
-        witness = diagnostic.get("worst_at")
-        if (not witness or not diagnostic.get("keepout_steps")
-                or diagnostic["steps"] != diagnostic["keepout_steps"]
-                or diagnostic["drained"] or diagnostic.get("arrival_failures")):
+        failure, = errors
+        diagnostic = failure["diagnostic"]
+        if failure["kind"] == "joint" and census is not None:
+            binding = diagnostic.get("junction_binding")
+            if not binding or binding.get("exact_interpolation") != "INFEASIBLE":
+                continue
+            blocker = binding["with"]
+            predecessor = survivors.get(blocker)
+            if predecessor is None:
+                predecessor = next((road for road in base["segments"] if road["id"] == blocker), None)
+            witness = binding["xz"]
+        elif failure["kind"] == "writer":
+            witness = diagnostic.get("worst_at")
+            if (not witness or not diagnostic.get("keepout_steps")
+                    or diagnostic["steps"] != diagnostic["keepout_steps"]
+                    or diagnostic["drained"] or diagnostic.get("arrival_failures")):
+                continue
+            predecessor = incoming.get(edge["a"])
+        else:
+            continue
+        if (predecessor is None or predecessor["to"] != edge["a"]
+                or _terminal_deck(predecessor) is not None):
             continue
         fld = net._measurement_field(fields, edge)
         corr = _north_corridor(doc, edge, fields, net, obstacles)
@@ -974,7 +989,10 @@ def _retry_frozen_rims(doc, base, segments, original, refused, fields, net,
         road["write_gate"] = net.write_gate(road, pois, worldseed.seed())
         road["zones_carriageway"] = sorted([list(z) for z in net.zones_of_segment(road)])
         road["zdo_cost"] = len(road["zones_carriageway"])
-        road["protected_rim_retry"] = {"previous_steps": diagnostic["steps"], "worst_at": witness}
+        if failure["kind"] == "joint":
+            road["junction_retry"] = binding
+        else:
+            road["protected_rim_retry"] = {"previous_steps": diagnostic["steps"], "worst_at": witness}
         survivors[sid] = incoming[edge["b"]] = road
         recovered.add(sid)
     return ([survivors[e["id"]] for e in doc["road_edges"] if e["id"] in survivors],
@@ -1100,7 +1118,7 @@ No ferry is inserted into the walking component graph as a pretend bridge.
             base, segments, joints, fields, net, plan_state,
             provisional=census is None)
         if joint_refused:
-            segments, joint_refused = _retry_frozen_rims(
+            segments, joint_refused = _retry_frozen_links(
                 doc, base, segments, {r["id"]: r for r in original}, joint_refused,
                 fields, net, census, plan_state, pois, obstacles, deck_sources)
         refused.extend(joint_refused)

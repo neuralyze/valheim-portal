@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and keeps the original grade, coverage, and terrain writer checks.
 - If a whole-leg reroute cannot clear a north road's rim refusal, the
   planner can also bend the existing alignment near the measured step.
+- A dry north road can also reroute around a measured junction conflict
+  with its predecessor without changing the earlier road's profile.
 - North road retries preserve the original road profiles and their bank and
   deck ownership records when holding earlier roads fixed.
 - North planning keeps the original reason a required native road profile
