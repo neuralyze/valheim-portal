@@ -32,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A dry north road can reroute around a measured junction conflict with any
   earlier road, while still connecting to its actual predecessor and keeping
   earlier profiles fixed.
+- Disconnected north-road proposals no longer block recovery of their
+  missing predecessor. Once it is recovered, their junctions must pass
+  again against the roads that actually connect.
 - North road retries preserve the original road profiles and their bank and
   deck ownership records when holding earlier roads fixed.
 - North planning keeps the original reason a required native road profile

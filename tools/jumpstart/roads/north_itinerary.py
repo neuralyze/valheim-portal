@@ -939,26 +939,59 @@ def _north_corridor(doc, edge, fields, net, obstacles):
 
 def _retry_frozen_links(doc, base, segments, original, refused, fields, net,
                         census, state, pois, obstacles, deck_sources):
-    """Recover ordinary dry links without regrading any surviving road."""
-    from north_detour import recover
+    """Recover dry links without treating cut-off proposals as fixed ground."""
+    from north_detour import frozen_joints, recover
 
-    survivors = {road["id"]: road for road in segments}
-    incoming = {road["to"]: road for road in segments}
+    candidates = {road["id"]: road for road in segments}
+    predecessors = {e["b"]: e["id"] for e in doc["road_edges"]}
+    survivors = {}
+    for edge in doc["road_edges"]:
+        sid, prior = edge["id"], predecessors.get(edge["a"])
+        if sid in candidates and (prior is None or prior in survivors):
+            survivors[sid] = candidates[sid]
+    incoming = {road["to"]: road for road in survivors.values()}
     by_id = {}
     for failure in refused:
         by_id.setdefault(failure["id"], []).append(failure)
+    suffix_refusals = []
     recovered = set()
     for edge in doc["road_edges"]:
         sid = edge["id"]
+        prior = predecessors.get(edge["a"])
+        if sid in candidates and sid not in survivors:
+            if prior not in survivors:
+                diagnostic = {"predecessor": prior}
+                suffix_refusals.append({"id": sid, "kind": "source_predecessor",
+                                        "error": str(diagnostic), "diagnostic": diagnostic})
+                continue
+            # The missing source was recovered. The old suffix was judged
+            # without that road, so it must earn its joint again.
+            road = candidates[sid]
+            combined = [*base["segments"], *survivors.values(), road]
+            try:
+                joint = net.apply_junction_datums(combined, frozen_joints(combined), state["pads"])
+            except ValueError as exc:
+                suffix_refusals.append({"id": sid, "kind": "joint_retry_prerequisite",
+                                        "error": str(exc), "diagnostic": {"why": str(exc)}})
+                continue
+            if not joint["refused"]:
+                survivors[sid] = incoming[edge["b"]] = road
+                continue
+            diagnostics = [net.junction_rejection(r) for r in joint["refused"]]
+            failures = [{"id": sid, "kind": "joint", "error": str(d), "diagnostic": d}
+                        for d in diagnostics]
+            suffix_refusals.extend(failures)
+            by_id[sid] = failures
         errors = by_id.get(sid)
         if (not errors or len(errors) != 1 or sid in deck_sources
+                or (prior is not None and prior not in survivors)
                 or any(doc["nodes"][edge[end]]["kind"] != "waypoint" for end in ("a", "b"))):
             continue
         failure, = errors
         diagnostic = failure["diagnostic"]
         if failure["kind"] == "joint" and census is not None:
             binding = diagnostic.get("junction_binding")
-            if not binding or binding.get("exact_interpolation") != "INFEASIBLE":
+            if not binding or not binding.get("xz") or binding.get("exact_interpolation") != "INFEASIBLE":
                 continue
             blocker = binding["with"]
             if blocker not in survivors and not any(road["id"] == blocker for road in base["segments"]):
@@ -1004,7 +1037,7 @@ def _retry_frozen_links(doc, base, segments, original, refused, fields, net,
         survivors[sid] = incoming[edge["b"]] = road
         recovered.add(sid)
     return ([survivors[e["id"]] for e in doc["road_edges"] if e["id"] in survivors],
-            [failure for failure in refused if failure["id"] not in recovered])
+            [failure for failure in (*refused, *suffix_refusals) if failure["id"] not in recovered])
 
 
 def append_routes(doc: dict, fields: dict, base: dict, crossings: dict, net, census,

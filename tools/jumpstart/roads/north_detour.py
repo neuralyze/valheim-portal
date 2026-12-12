@@ -98,6 +98,18 @@ def _local_detours(net, fld, corr, nodes, width, grade, datum, witness):
             yield stations
 
 
+def frozen_joints(roads):
+    """Bind accepted profiles without taking ownership of their road records."""
+    joints = {}
+    for road in roads:
+        model = require_native_profile(road)
+        joints[road['id']] = dict(model['inputs'], cand=model['self_lattice'],
+            native_basis=model['physical_basis'],
+            y0=np.asarray(road['profile_y'], dtype=np.float64), pinned=True,
+            ladder=[model['inputs']['rung']])
+    return joints
+
+
 def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, failed, witness, check):
     """Return a fully joint- and writer-judged replacement, or retain refusal."""
     if any(failed['is_bridge']) or failed.get('abutments') or failed.get('arrival_contracts'):
@@ -120,16 +132,8 @@ def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, fail
         return route.fit_ladder(t, s, lo, hi, free, [grade], **{**opts, 'held': held})
 
     # Trial records are private: the solver cannot change the present plan.
-    held_roads = []
-    held_joints = {}
     try:
-        for road in fixed:
-            model = require_native_profile(road)
-            y = np.asarray(road['profile_y'], dtype=np.float64)
-            held_joints[road['id']] = dict(model['inputs'], cand=model['self_lattice'],
-                native_basis=model['physical_basis'], y0=y, pinned=True,
-                ladder=[model['inputs']['rung']])
-            held_roads.append(road)
+        held_joints = frozen_joints(fixed)
     except ValueError:
         return None
     nodes = failed['nodes']
@@ -148,9 +152,9 @@ def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, fail
             joint['ladder'] = [g for g in joint['ladder'] if g <= grade]
             if not joint['ladder'] or joint['rung'] not in joint['ladder']:
                 continue
-            trials = copy.deepcopy(held_roads)
+            trials = copy.deepcopy(fixed)
             result = net.apply_junction_datums([*trials, candidate], {**held_joints, candidate['id']: joint}, pads)
-            if result['refused'] or any(a['profile_y'] != b['profile_y'] for a, b in zip(trials, held_roads, strict=True)):
+            if result['refused'] or any(a['profile_y'] != b['profile_y'] for a, b in zip(trials, fixed, strict=True)):
                 continue
             require_native_profile(candidate)
             measured = net.road_requirements.measure_ground_grade(candidate)
