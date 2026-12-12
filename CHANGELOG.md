@@ -37,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   again against the roads that actually connect.
 - North road water retries reject alignments that no longer walk into the
   source junction on levelled ground or a valid deck.
+- North route checks skip terrain previews for decks whose floor cannot
+  reach the source, while still fully judging possible ground and deck joins.
 - North road retries preserve the original road profiles and their bank and
   deck ownership records when holding earlier roads fixed.
 - North planning keeps the original reason a required native road profile

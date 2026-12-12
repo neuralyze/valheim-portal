@@ -4207,6 +4207,26 @@ def tile_covers(p, px: float, pz: float,
     return abs(along) <= half + TILE_SEAM_M and abs(lat) <= half + TILE_SEAM_M
 
 
+def floor_envelope_contains(span: dict, px: float, pz: float) -> bool:
+    """Could any full-width floor row reach this point, before terrain trims?"""
+    ax, az = span["bank_a"]["xz"]
+    bx, bz = span["bank_b"]["xz"]
+    length = math.hypot(bx - ax, bz - az)
+    if not math.isfinite(length) or length == 0.0:
+        return True  # Let the constructor diagnose invalid span geometry.
+    ux, uz = (bx - ax) / length, (bz - az) / length
+    dx, dz = px - ax, pz - az
+    along = dx * ux + dz * uz
+    lateral = dx * uz - dz * ux
+    # land_seated_deck_stations starts with one outboard row at tile
+    # pitch. A ramp may add more rows, but does not move the span sideways.
+    reach = max(2.0 * TILE_HALF_M,
+                max(LAND_RAMP_MAX_TILES, LAND_DESCENT_MAX_TILES) * LAND_RAMP_PITCH_M)
+    reach += TILE_HALF_M + TILE_SEAM_M
+    return (-reach <= along <= length + reach
+            and abs(lateral) <= deck_tiles(span) * TILE_HALF_M + TILE_SEAM_M)
+
+
 def span_coverage_guard(span: dict, pieces: list,
                         sample_m: float = COVERAGE_SAMPLE_M, *,
                         existing: tuple = (),

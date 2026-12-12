@@ -777,13 +777,7 @@ def _require_source_connection(seg: dict, source_xz, *, fields: dict,
     if not isinstance(crossings.get("contract"), dict):
         raise ValueError(ground_refusal + "; registered source deck needs "
                          "the canonical crossing contract")
-    if preview is None:
-        preview = _source_preview(fields, segments, net)
-    planned, routes = preview()
-    surface = bw.asm.Bed.applied(
-        lambda x, z: planned.at(x, z)[0],
-        "north planning model: measured Heightmap plus ribbon.stamp planned "
-        "terrain; not saved-world evidence")
+    surface = None
     failures = []
     for raw, source_handoff in candidates:
         c, _ = bw.fill_from_the_contract(raw, corpus)
@@ -805,6 +799,17 @@ def _require_source_connection(seg: dict, source_xz, *, fields: dict,
                     bank_a=dict(c["bank_a"]),
                     bank_b=dict(c["bank_b"]),
                     terminal_banks=list(c.get("terminal_banks") or []))
+        if not bw.floor_envelope_contains(span, *source_xz):
+            failures.append(f"{span['crossing_id']}: source is outside the possible deck floor envelope")
+            continue
+        if surface is None:
+            if preview is None:
+                preview = _source_preview(fields, segments, net)
+            planned, routes = preview()
+            surface = bw.asm.Bed.applied(
+                lambda x, z: planned.at(x, z)[0],
+                "north planning model: measured Heightmap plus ribbon.stamp planned "
+                "terrain; not saved-world evidence")
         H = float(span["deck_y_REQUIRED"])
         for spacing in bw.BENT_SPACINGS_M:
             try:
