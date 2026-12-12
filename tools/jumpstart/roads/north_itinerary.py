@@ -545,6 +545,12 @@ def _north_gate_diagnostic(net, rec, gate, fld, pois):
         return net.terminal_landing_rejection(rec, fld)
     if gate == "uncensused":
         return rec["census"]
+    if gate == "native_profile_prerequisite":
+        # plan_refusal has already removed the invalid model. Rechecking it
+        # here would replace the original validation error with "missing".
+        status = rec["native_profile_status"]
+        return {"id": rec["id"], "verdict": "PREREQUISITE",
+                "why": status["why"], "native_profile_status": status}
     if gate == "span":
         return {"worst_span_m": net.span_worst(rec),
                 "ceiling_m": net.MAX_BRIDGE_SPAN_M,
@@ -2309,6 +2315,23 @@ def _outboard_deck_contacts_regression():
                     for px, pz in contacts))
 
 
+def _north_native_prerequisite_regression():
+    """Keep the canonical reason when a measured road lost its native model."""
+    import network as net
+
+    road = dict(id="north-profile-prerequisite", nodes=[(0., 0.), (2., 0.)],
+                profile_y=[35., 35.], crossings=[], width_m=6.,
+                **{"from": "north-test-a", "to": "north-test-b"})
+    gate = net.plan_refusal(road, [], worldseed.seed(), fld=None, coverage=False)
+    if gate != "native_profile_prerequisite":
+        return False
+    refusal = CandidateRefusal(gate, _north_gate_diagnostic(net, road, gate, None, []))
+    return (refusal.stage == "native_profile_prerequisite"
+            and refusal.reason["verdict"] == "PREREQUISITE"
+            and refusal.reason["native_profile_status"]["verdict"] == "UNPROVEN"
+            and "model" in refusal.reason["why"].lower())
+
+
 def selftest():
     """Deterministic known-bad cases; no scans, server, ledger or world writes."""
     import copy
@@ -2323,6 +2346,8 @@ def selftest():
             return
         print(f"{'OK' if ok else 'BAD'} {name}")
         cases.append(ok)
+    case("north refusal retains the missing native model prerequisite",
+         _north_native_prerequisite_regression)
     for kind in ("writer", "grade", "clear", "withheld"):
         case(f"north root respects base road eligibility ({kind})",
              lambda kind=kind: _root_attachment_regression(kind))
