@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cells, not the old raw-pad ring hidden inside the installation batter.
   Their contact witness still belongs to the original rooted writer
   rectangle, and other planned pads remain excluded.
+- Repeated bridge approach searches reuse the same native edge costs and
+  tie order while avoiding redundant grid-bound checks on interior cells.
 - Known Census bodies now constrain native shore selection as protected POIs,
   rather than supplying only individual ground-freezing positions. An obstructed
   fixed landing is rejected before publication; existing site search continues

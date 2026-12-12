@@ -451,29 +451,36 @@ class ApproachTree:
             # trees, callers must create a fresh tree after changing inputs.
             edge_costs = None
         target = goal[0]*m+goal[1]
-        neighbours = _APPROACH_NEIGHBOURS
-        cell_m, forbid = corr.cell_m, corr.forbid
+        closed, queue = self.closed, self.queue
+        scores, parent = self.cost, self.parent
+        forbid = corr.forbid
+        neighbours = tuple((di, dj, di*m+dj, scale*corr.cell_m)
+                           for di, dj, scale in _APPROACH_NEIGHBOURS)
         pages = None if edge_costs is None else edge_costs._pages
-        while target not in self.closed and self.queue:
-            cost, current = heapq.heappop(self.queue)
-            if current in self.closed:
+        settled = target in closed
+        while not settled and queue:
+            cost, current = heapq.heappop(queue)
+            if current in closed:
                 continue
-            self.closed.add(current)
+            closed.add(current)
+            # Finish relaxing the goal's neighbours for later queries.
+            settled = current == target
             self.expanded += 1
             i, j = divmod(current, m)
+            interior = 0 < i < m-1 and 0 < j < m-1
             if pages is not None:
                 page_id, local = divmod(current, 256)
                 states, costs = pages.get(page_id) or edge_costs._new_page(page_id)
                 first = local*8
-            for direction, (di, dj, scale) in enumerate(neighbours):
+            for direction, (di, dj, offset, distance) in enumerate(neighbours):
                 ni, nj = i+di, j+dj
-                if not (0 <= ni < m and 0 <= nj < m):
+                if not interior and not (0 <= ni < m and 0 <= nj < m):
                     continue
-                node = ni*m+nj
-                if node in self.closed:
+                node = current+offset
+                if node in closed:
                     continue
                 if edge_costs is None:
-                    edge = corr._step_cost((i,j), (ni,nj), scale*cell_m)
+                    edge = corr._step_cost((i,j), (ni,nj), distance)
                 elif forbid is not None and bool(forbid[ni, nj]):
                     continue
                 else:
@@ -483,19 +490,19 @@ class ApproachTree:
                         continue
                     edge = (costs[slot] if state else
                             edge_costs._fill(states, costs, slot, (i,j), (ni,nj),
-                                             scale*cell_m))
+                                             distance))
                 if edge is None:
                     continue
                 proposed = cost+edge
-                if proposed < self.cost.get(node, math.inf):
-                    self.cost[node] = proposed
-                    self.parent[node] = current
-                    heapq.heappush(self.queue, (proposed, node))
-        if target not in self.closed:
+                if proposed < scores.get(node, math.inf):
+                    scores[node] = proposed
+                    parent[node] = current
+                    heapq.heappush(queue, (proposed, node))
+        if not settled:
             return None
         path = [target]
         while path[-1] != self.start:
-            path.append(self.parent[path[-1]])
+            path.append(parent[path[-1]])
         return [corr.cell_world(*divmod(node, m)) for node in reversed(path)]
 
 
