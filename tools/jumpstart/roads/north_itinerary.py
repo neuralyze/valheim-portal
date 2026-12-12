@@ -961,9 +961,13 @@ def _retry_frozen_links(doc, base, segments, original, refused, fields, net,
             if not binding or binding.get("exact_interpolation") != "INFEASIBLE":
                 continue
             blocker = binding["with"]
-            predecessor = survivors.get(blocker)
+            if blocker not in survivors and not any(road["id"] == blocker for road in base["segments"]):
+                continue
+            # Avoid the measured conflict, but join at the actual source road.
+            predecessor = incoming.get(edge["a"])
             if predecessor is None:
-                predecessor = next((road for road in base["segments"] if road["id"] == blocker), None)
+                predecessor = next((road for road in reversed(base["segments"])
+                                    if road["to"] == edge["a"]), None)
             witness = binding["xz"]
         elif failure["kind"] == "writer":
             witness = diagnostic.get("worst_at")
