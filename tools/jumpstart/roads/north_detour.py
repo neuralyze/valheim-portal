@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import copy
-from itertools import product
+from itertools import chain, islice, product
 
 import numpy as np
 
@@ -72,6 +72,32 @@ def _detours(net, fld, corr, start, end, width, grade, datum, witness):
             yield stations
 
 
+def _local_detours(net, fld, corr, nodes, width, grade, datum, witness):
+    """Keep the existing run and turn only the part near the refused face."""
+    points = np.asarray(nodes, dtype=np.float64)
+    arc = np.r_[0., np.linalg.norm(np.diff(points, axis=0), axis=1).cumsum()]
+    closest = np.linalg.norm(points - witness, axis=1).argmin()
+    nearby = arc[closest] + np.array([-6., -2., 0., 2., 6.])
+    centres = np.unique(arc[np.abs(arc[:, None] - nearby).argmin(axis=0)])
+    tangent = np.vstack((points[1] - points[0], points[2:] - points[:-2],
+                         points[-1] - points[-2]))
+    length = np.linalg.norm(tangent, axis=1)
+    if not length.all():
+        return
+    normal = tangent[:, [1, 0]] * [1., -1.] / length[:, None]
+    for shift, span, centre in product((-3., 3., -5., 5., -8., 8., -12., 12.),
+                                       (24., 42., 64.), centres):
+        weight = .5 * (1. + np.cos(np.pi * np.minimum(abs(arc - centre) / span, 1.)))
+        weight[[0, -1]] = 0.
+        stations, _ = route.resample((points + (shift * weight[:, None]) * normal).tolist(),
+                                     net.STATION_M)
+        if not net._bank_path_allowed(corr, stations, None):
+            continue
+        lo, hi, unread = transverse_window(fld, stations, width)
+        if not unread and _grade_gap(np.asarray(stations)[None], lo[None], hi[None], grade, datum)[0] <= 1e-9:
+            yield stations
+
+
 def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, failed, witness, check):
     """Return a fully joint- and writer-judged replacement, or retain refusal."""
     if any(failed['is_bridge']) or failed.get('abutments') or failed.get('arrival_contracts'):
@@ -106,9 +132,10 @@ def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, fail
             held_roads.append(road)
     except ValueError:
         return None
-    for ordinal, points in enumerate(_detours(net, fld, corr, failed['nodes'][0], failed['nodes'][-1], width, grade, datum, witness)):
-        if ordinal == 32:
-            break
+    nodes = failed['nodes']
+    whole = _detours(net, fld, corr, nodes[0], nodes[-1], width, grade, datum, witness)
+    local = _local_detours(net, fld, corr, nodes, width, grade, datum, witness)
+    for points in chain(islice(whole, 32), islice(local, 24)):
         try:
             joint = {}
             candidate = net.build_segment(fld, edge, corr, obstacles, land_only=True, fixed_pts=points,

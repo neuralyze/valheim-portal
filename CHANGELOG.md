@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A dry north road that fails its final rim check against protected ground
   can try a different alignment. The retry holds earlier road heights fixed
   and keeps the original grade, coverage, and terrain writer checks.
+- If a whole-leg reroute cannot clear a north road's rim refusal, the
+  planner can also bend the existing alignment near the measured step.
 - North road retries preserve the original road profiles and their bank and
   deck ownership records when holding earlier roads fixed.
 - North planning keeps the original reason a required native road profile
