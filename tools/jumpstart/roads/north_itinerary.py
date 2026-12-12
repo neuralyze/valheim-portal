@@ -534,6 +534,10 @@ def _north_route_builders(net, corr, raw):
 
 def _north_gate_diagnostic(net, rec, gate, fld, pois):
     """Return the failing instrument's binding, not an unrelated CLEAR reading."""
+    if gate == "residual_infeasible":
+        spans = rec["residual_infeasible"]
+        return {"id": rec["id"], "verdict": "REFUSED",
+                "why": spans[0]["why"], "residual_infeasible": spans}
     if gate == "write_gate":
         rec["write_gate"] = net.write_gate(rec, pois, worldseed.seed())
         return net.write_gate_rejection(rec)
@@ -2350,6 +2354,24 @@ def _north_native_prerequisite_regression():
             and "model" in refusal.reason["why"].lower())
 
 
+def _north_residual_regression():
+    """A physically impossible interval remains a structured road refusal."""
+    import network as net
+
+    spans = net.routemod.profile_residual_spans(
+        np.array([0., 2.]), .11, lo=np.array([35., 36.]), hi=np.array([35., 36.]))
+    if spans != [(0, 1)]:
+        return False
+    witness = {"stations": [0, 1], "xz_from": [0., 0.], "xz_to": [2., 0.],
+               "length_m": 2., "why": "no slope-limited profile exists"}
+    road = {"id": "north-residual", "residual_infeasible": [witness]}
+    gate = net.plan_refusal(road, [], worldseed.seed(), fld=None, coverage=False)
+    refusal = CandidateRefusal(gate, _north_gate_diagnostic(net, road, gate, None, []))
+    return (refusal.stage == "residual_infeasible"
+            and refusal.reason["verdict"] == "REFUSED"
+            and refusal.reason["residual_infeasible"] == [witness])
+
+
 def selftest():
     """Deterministic known-bad cases; no scans, server, ledger or world writes."""
     import copy
@@ -2366,6 +2388,7 @@ def selftest():
         cases.append(ok)
     case("north refusal retains the missing native model prerequisite",
          _north_native_prerequisite_regression)
+    case("north refusal retains the infeasible terrain interval", _north_residual_regression)
     for kind in ("writer", "grade", "clear", "withheld"):
         case(f"north root respects base road eligibility ({kind})",
              lambda kind=kind: _root_attachment_regression(kind))
