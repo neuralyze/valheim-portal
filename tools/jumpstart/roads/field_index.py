@@ -102,3 +102,25 @@ class FieldIndex:
                 stack.append(node.right)
                 stack.append(node.left)
         return best
+
+    def first_overlap(self, xmin: float, zmin: float,
+                      xmax: float, zmax: float) -> FieldEntry | None:
+        """Return the highest-priority entry touching a closed rectangle."""
+        best = None
+        stack = [self._root] if self._root is not None else []
+        while stack:
+            node = stack.pop()
+            if best is not None and node.rank >= best.rank:
+                continue
+            if xmax < node.xmin or xmin > node.xmax or zmax < node.zmin or zmin > node.zmax:
+                continue
+            if not node.entries:
+                stack.extend((node.right, node.left))
+                continue
+            for entry in node.entries:
+                if best is not None and entry.rank >= best.rank:
+                    break
+                if xmax >= entry.x0 and xmin <= entry.xmax and zmax >= entry.z0 and zmin <= entry.zmax:
+                    best = entry
+                    break
+        return best

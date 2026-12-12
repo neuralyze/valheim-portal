@@ -6324,18 +6324,21 @@ def selftest_water_sign(verbose: bool = True) -> dict:
 # has stopped flipping because the rule moved.
 
 
-def _flat_patch(zx: int, zz: int, height_at) -> "object":
-    """One zone's 65x65 GENERATED heights from a callable, in memory."""
+def _flat_patch(zx: int, zz: int, height_at, *, height_grid=None) -> "object":
+    """One generated zone; the optional exact bulk reader may decline."""
     sys.path.insert(0, str(JUMPSTART / "terraform"))
     import heights as heightsmod                             # noqa: PLC0415
     cx, cz = tcdata.zone_centre(zx, zz)
     half = (tcdata.PITCH // 2) * tcdata.SCALE
-    hs = []
-    for i in range(tcdata.PITCH):
-        wz = cz + (i - tcdata.PITCH // 2) * tcdata.SCALE
-        for j in range(tcdata.PITCH):
-            wx = cx + (j - tcdata.PITCH // 2) * tcdata.SCALE
-            hs.append(float(height_at(wx, wz)))
+    hs = None if height_grid is None else height_grid(
+        cx - half, cz - half, tcdata.PITCH, tcdata.SCALE)
+    if hs is None:
+        hs = []
+        for i in range(tcdata.PITCH):
+            wz = cz + (i - tcdata.PITCH // 2) * tcdata.SCALE
+            for j in range(tcdata.PITCH):
+                wx = cx + (j - tcdata.PITCH // 2) * tcdata.SCALE
+                hs.append(float(height_at(wx, wz)))
     return heightsmod.Patch(id=f"z_{zx}_{zz}", cx=cx, cz=cz, half=half + 0.5,
                             step=tcdata.SCALE, n=tcdata.PITCH, heights=hs,
                             biomes=[1] * (tcdata.PITCH * tcdata.PITCH))

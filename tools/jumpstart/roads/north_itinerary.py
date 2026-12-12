@@ -1409,13 +1409,39 @@ def scoped_writer_patches(fields, zones, *, index=None):
 
     Field geometry is fixed for this preview, but no source height is cached.
     """
+    from field import Field
+    from roads.field import Field as PackageField
     import ribbon
     if index is None:
         index = _aligned_field_index(fields)
     def generated(x, z):
         f = _field_for(fields, [x, z], [x, z], margin=0.0, index=index)
         return f.at(x, z)
-    return {f"z_{x}_{z}": ribbon._flat_patch(x, z, generated) for x, z in zones}
+
+    def whole_zone(x0, z0, size, step):
+        if step != 1.0 or x0 != round(x0) or z0 != round(z0):
+            return None
+        x1, z1 = x0 + size - 1, z0 + size - 1
+        entry = index.first_overlap(x0, z0, x1, z1)
+        if entry is None or not (entry.x0 <= x0 <= x1 <= entry.xmax
+                                 and entry.z0 <= z0 <= z1 <= entry.zmax):
+            # A small overlay can win an interior sample even when a broad
+            # field wins every corner. Keep exact point priority in that case.
+            return None
+        f = entry.field
+        if (type(f) not in (Field, PackageField) or f.step != 1.0
+                or f.x0 != round(f.x0) or f.z0 != round(f.z0)
+                or "at" in vars(f) or "index" in vars(f)
+                or type(f.h) is not np.ndarray or f.h.shape != (f.n, f.n)
+                or f.h.dtype.kind != "f" or f.h.itemsize not in (4, 8)):
+            return None
+        i, j = int(z0 - f.z0), int(x0 - f.x0)
+        if 0 <= i <= f.n - size and 0 <= j <= f.n - size:
+            return f.h[i:i + size, j:j + size].ravel().tolist()
+        return None
+
+    return {f"z_{x}_{z}": ribbon._flat_patch(x, z, generated, height_grid=whole_zone)
+            for x, z in zones}
 
 
 class CandidateRefusal(ValueError):
