@@ -278,7 +278,7 @@ class TerminalSearch:
 
 
 def approach_tree(trees, corr, start, *, base):
-    """Select a bank-owned exact-mask tree, retaining eight masked searches.
+    """Select a bank-owned exact-mask tree with a bounded masked-search cache.
 
     ``trees["edge_costs"]`` is the optional immutable EdgeCosts owner. Its
     compatible base tree stays in ``trees["base"] = (key, tree)`` for exhaustion
@@ -326,7 +326,8 @@ def approach_tree(trees, corr, start, *, base):
         trees["base"] = (key, tree)
     else:
         masked[key] = tree
-        while len(masked) > 8:
+        # Water feedback can cycle through distinct masks before reusing one.
+        while len(masked) > 12:
             masked.popitem(last=False)
     return tree
 

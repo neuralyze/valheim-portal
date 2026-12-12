@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rectangle, and other planned pads remain excluded.
 - Repeated bridge approach searches reuse the same native edge costs and
   tie order while avoiding redundant grid-bound checks on interior cells.
+- Keep more exact-mask bridge trees to avoid rebuilding searches when water
+  feedback revisits earlier masks.
 - Known Census bodies now constrain native shore selection as protected POIs,
   rather than supplying only individual ground-freezing positions. An obstructed
   fixed landing is rejected before publication; existing site search continues
