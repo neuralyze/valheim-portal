@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Disconnected north-road proposals no longer block recovery of their
   missing predecessor. Once it is recovered, their junctions must pass
   again against the roads that actually connect.
+- North road water retries reject alignments that no longer walk into the
+  source junction on levelled ground or a valid deck.
 - North road retries preserve the original road profiles and their bank and
   deck ownership records when holding earlier roads fixed.
 - North planning keeps the original reason a required native road profile

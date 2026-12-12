@@ -1068,6 +1068,7 @@ No ferry is inserted into the walking component graph as a pretend bridge.
             net.specmod.NODES[nid]["patch"] = f.id
         corr = _north_corridor(doc, edge, fields, net, obstacles)
         searched = []
+        source = tuple(doc["nodes"][edge["a"]]["xz"])
         try:
             def fit(contact=None, lip=None):
                 def raw_north(**kw):
@@ -1085,12 +1086,27 @@ No ferry is inserted into the walking component graph as a pretend bridge.
 
                 def refusal(rec):
                     reason = net.plan_refusal(rec, pois, worldseed.seed(), fld=f, coverage=False)
-                    if not reason and lip is not None:
-                        try:
-                            _require_source_footprint(rec, lip)
-                        except ValueError:
+                    if reason:
+                        return reason
+                    try:
+                        _require_source_footprint(rec, source if lip is None else lip)
+                    except ValueError as exc:
+                        if lip is not None:
                             return "detached_deck_lip"
-                    return reason
+                        if not (rec.get("crossings") or rec.get("abutments")):
+                            return str(exc)
+                        # Water feedback can resnap to dry terrain that no
+                        # longer joins the source. Only an actual walking
+                        # deck can serve a candidate without ground contact.
+                        proposed = [*base["segments"], *segments, rec]
+                        try:
+                            _require_source_connection(
+                                rec, source, fields=fields, segments=proposed,
+                                crossings=crossings, net=net,
+                                population=_source_crossing_population(proposed, crossings, net))
+                        except ValueError as detached:
+                            return str(detached)
+                    return None
 
                 sg, joint, rebuild = _north_route_builders(net, corr, raw_north)
                 sg, joint = net.water_route(f, corr, sg, joint, build=rebuild, refusal=refusal)
@@ -1120,7 +1136,6 @@ No ferry is inserted into the walking component graph as a pretend bridge.
                     incoming, span, [*base["segments"], *segments], fields,
                     crossings, net, corr, net.WIDTH_M[edge["cls"]], fit)
                 deck_sources[sg["id"]] = incoming["id"]
-            source = tuple(doc["nodes"][edge["a"]]["xz"])
             if edge["a"] == doc["attachment"]["node"]:
                 _require_root_candidate(sg, source, crossings)
             required_sources[sg["id"]] = source
