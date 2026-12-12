@@ -12,6 +12,8 @@ from contextvars import ContextVar
 from sys import float_info
 from types import MappingProxyType
 
+import numpy as np
+
 import route as _route
 
 
@@ -455,6 +457,11 @@ class ApproachTree:
         closed, queue = self.closed, self.queue
         scores, parent = self.cost, self.parent
         forbid = corr.forbid
+        # A native row-major mask can use the same flat index as the heap.
+        # Keep the original lookup for any other mask layout or type.
+        flat_forbid = (memoryview(forbid).cast("B") if edge_costs is not None
+                       and type(forbid) is np.ndarray and forbid.dtype == np.dtype("bool")
+                       and forbid.shape == (m, m) and forbid.flags.c_contiguous else None)
         neighbours = tuple((di, dj, di*m+dj, scale*corr.cell_m)
                            for di, dj, scale in _APPROACH_NEIGHBOURS)
         pages = None if edge_costs is None else edge_costs._pages
@@ -482,7 +489,8 @@ class ApproachTree:
                     continue
                 if edge_costs is None:
                     edge = corr._step_cost((i,j), (ni,nj), distance)
-                elif forbid is not None and bool(forbid[ni, nj]):
+                elif (flat_forbid[node] if flat_forbid is not None
+                      else forbid is not None and bool(forbid[ni, nj])):
                     continue
                 else:
                     slot = first+direction
