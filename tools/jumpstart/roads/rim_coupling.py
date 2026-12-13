@@ -5,6 +5,7 @@ module only solves interval/difference constraints and expands an implicated
 mutable boundary. It never treats a sequential solver's visited set as a pin.
 """
 from collections import deque
+from functools import cache
 import math
 
 
@@ -19,6 +20,7 @@ def continue_component(seed, *, height, band, edge_limit, validate,
 
     ``band(c)`` is None for a real pin, otherwise the exact allowed interval.
     ``edge_limit(c, n)`` returns the maximum step, or None for no constraint.
+    Both readings are stable for this attempt, including as the domain grows.
     A boundary is initially fixed at its current height. Only a mutable
     boundary responsible for a contradictory bound is admitted next. Every
     constraint is an actual binding cardinal edge incident to the component.
@@ -37,10 +39,13 @@ def continue_component(seed, *, height, band, edge_limit, validate,
 
     if bounds(seed) is None:
         return {"status": "pinned", "cells": (), "assignment": {}}
+    # The boundary grows, but its measured edge constraints do not change.
+    # Keep direction and cache absence as well as a numeric limit.
+    limit_between = cache(edge_limit)
     while len(component) <= max_cells:
         domain = set(component)
         for c in sorted(component):
-            domain.update(n for n in neighbours(c) if edge_limit(c, n) is not None)
+            domain.update(n for n in neighbours(c) if limit_between(c, n) is not None)
         lower, upper, lower_from, upper_from = {}, {}, {}, {}
         for c in sorted(domain):
             interval = bounds(c) if c in component else None
@@ -54,7 +59,7 @@ def continue_component(seed, *, height, band, edge_limit, validate,
             lower_from[c] = upper_from[c] = c
         adjacency = {c: tuple((n, limit) for n in neighbours(c) if n in domain
                              and (c in component or n in component)
-                             and (limit := edge_limit(c, n)) is not None)
+                             and (limit := limit_between(c, n)) is not None)
                      for c in sorted(domain)}
 
         def propagate(starts):
