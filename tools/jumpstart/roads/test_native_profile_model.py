@@ -13,6 +13,7 @@ from scipy.sparse import csr_matrix, vstack
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 import north_detour
+import north_itinerary
 import profile_contract as C
 import route as R
 from shore_road_preview import NativeShorePreview
@@ -88,6 +89,47 @@ class NativeProfileModelTests(unittest.TestCase):
             self.assertEqual(recovered["writer_water"]["final_verdict"], "CLEAR")
             self.assertIsNone(recover({**failed, "nodes": [(snapped + [1., 0.]).tolist(),
                                                           target.tolist()]}))
+        self.assertEqual(net.plain(incoming), net.plain(held))
+
+    def test_protected_rim_retry_rejoins_a_checkpointed_dry_road(self):
+        net = self.native
+        field = net._ww_field(lambda x, z: np.full_like(x, 42.))
+        corridor = R.Corridor(field, cell_m=1., grade_max=.11)
+        source = np.asarray(corridor.cell_world(corridor.m // 2, corridor.m // 2))
+        target = source + [28., 0.]
+        incoming, _ = self.produce(source + np.column_stack((np.arange(-28., 1., 2.),
+                                                            np.zeros(15))),
+                                   identifier="incoming", height=42.)
+        held = copy.deepcopy(incoming)
+        failed = dict(nodes=[source.tolist(), target.tolist()],
+                      width_m=4., is_bridge=[False, False])
+        edge = dict(id="onward", a="b", b="c", cls="spur", pri=2)
+        nodes = {name: dict(xz=point.tolist(), kind="waypoint", island="q", patch=field.id)
+                 for name, point in (("b", source), ("c", target))}
+        witness = [source[0] + 12., source[1] + 4.]
+        diagnostic = dict(worst_at=witness, keepout_steps=2, steps=2, drained=0)
+        refusal = dict(id=edge["id"], kind="writer", diagnostic=diagnostic)
+
+        def straight_candidate(net, fld, corr, start, end, width, grade, datum, witness):
+            yield R.resample([start, end], net.STATION_M)[0]
+
+        with ExitStack() as stack:
+            for name, value in (("_PAD_CLAIMS", []), ("_PAD_DATUMS", {}),
+                                ("_PLAN_PAD_KEEPOUTS", None)):
+                stack.enter_context(patch.object(net, name, value))
+            stack.enter_context(patch.object(net.specmod, "NODES", nodes))
+            stack.enter_context(patch.object(net, "_measurement_field", return_value=field))
+            stack.enter_context(patch.object(north_itinerary, "_north_corridor", return_value=corridor))
+            stack.enter_context(patch.object(north_detour, "_detours", straight_candidate))
+            roads, refusals = north_itinerary._retry_frozen_links(
+                dict(road_edges=[edge], nodes=nodes), dict(segments=[incoming]), [],
+                {edge["id"]: failed}, [refusal], {}, net, None, dict(pads=[]), [], [], {})
+
+        self.assertEqual(refusals, [])
+        recovered, = roads
+        self.assertEqual(recovered["nodes"][0], incoming["nodes"][-1])
+        self.assertEqual(recovered["profile_y"][0], incoming["profile_y"][-1])
+        self.assertEqual(recovered["writer_water"]["final_verdict"], "CLEAR")
         self.assertEqual(net.plain(incoming), net.plain(held))
 
     def solve(self, model, y0, extra_column=None, extra_lower=None):

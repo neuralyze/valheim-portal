@@ -996,11 +996,6 @@ def _retry_frozen_links(doc, base, segments, original, refused, fields, net,
             blocker = binding["with"]
             if blocker not in survivors and not any(road["id"] == blocker for road in base["segments"]):
                 continue
-            # Avoid the measured conflict, but join at the actual source road.
-            predecessor = incoming.get(edge["a"])
-            if predecessor is None:
-                predecessor = next((road for road in reversed(base["segments"])
-                                    if road["to"] == edge["a"]), None)
             witness = binding["xz"]
         elif failure["kind"] == "writer":
             witness = diagnostic.get("worst_at")
@@ -1008,9 +1003,14 @@ def _retry_frozen_links(doc, base, segments, original, refused, fields, net,
                     or diagnostic["steps"] != diagnostic["keepout_steps"]
                     or diagnostic["drained"] or diagnostic.get("arrival_failures")):
                 continue
-            predecessor = incoming.get(edge["a"])
         else:
             continue
+        # Both failures must rejoin the actual source road, including a
+        # checkpointed predecessor outside this batch.
+        predecessor = incoming.get(edge["a"])
+        if predecessor is None:
+            predecessor = next((road for road in reversed(base["segments"])
+                                if road["to"] == edge["a"]), None)
         if (predecessor is None or predecessor["to"] != edge["a"]
                 or _terminal_deck(predecessor) is not None):
             continue

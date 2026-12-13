@@ -47,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   junction solve. The solver still refuses any change to a pinned profile.
 - Dry north-road recovery rejoins the exact predecessor endpoint and height
   when routing snapped the first station to the same grid cell.
+- Protected-rim retries use the last verified approach when north-road
+  planning resumes from a checkpoint, with the same terrain and join checks.
 - Searched roads keep enough of their original bends to avoid protected cells
   when smoothing or station spacing would cut across the routing mask.
 - Road grading and the decoded rim gate prevent writes from worsening an
