@@ -628,6 +628,13 @@ class PhysicalFields:
             return fresh_dry_approach_path(corr, start, goal) is not None
 
         def routed(prefix, goal):
+            # A local proposal may extend beyond this measured graph.
+            # Its absence must not abort the ordinary in-graph search.
+            try:
+                for point in prefix:
+                    corr.cell_of(*point)
+            except ValueError:
+                return None
             try:
                 return self.routed_approach(graph, bank, goal, datum,
                                             fixed_prefix=prefix, _base=corr)
@@ -659,7 +666,10 @@ class PhysicalFields:
             eligible = np.flatnonzero(ahead & (distances >= length) & (distances <= radius))
             if not eligible.size:
                 continue
-            anchor = corr.cell_of(*entry)
+            try:
+                anchor = corr.cell_of(*entry)
+            except ValueError:
+                continue
             if (corr.blocked(*anchor) or graph.land_lab[anchor] != label
                     or not reachable(anchor)):
                 continue

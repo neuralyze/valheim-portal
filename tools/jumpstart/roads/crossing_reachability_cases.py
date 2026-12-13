@@ -133,6 +133,17 @@ def reachability_cases():
     rows.append(dict(case='bent_landing_connects_without_grading_the_deck',
         matches_expected=plan is not None))
 
+    physical, _, _ = fixture(513)
+    _, graph, _ = fixture(257)
+    bank = {'xz': [124., 0.], 'level_y': 40.}
+    goal = (125.5, 13.5)
+    graph.lab = np.full_like(graph.lab, -1)
+    graph.lab[graph.corr.cell_of(*goal)] = graph.network_id
+    optional = list(physical._landing_paths(graph, bank, {'xz': [104., 0.]}, 40., {}))
+    ordinary = first_path(physical, graph, bank)
+    rows.append(dict(case='out_of_graph_landing_leaves_the_inland_handoff_available',
+        matches_expected=not optional and ordinary is not None and ordinary['goal_xz'] == list(goal)))
+
     from contextlib import closing
     from crossing_parallel import ordered_candidates
     physical,graph,bank = fixture(257)
