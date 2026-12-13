@@ -4430,6 +4430,26 @@ def native_profile_prerequisite(seg: dict) -> dict | None:
     return None
 
 
+def native_profile_rejection(seg: dict) -> dict | None:
+    """Preserve the constructor's refusal and any measured constraint."""
+    status = seg.get("native_profile_status")
+    terminal = seg.get("terminal_profile_refusal")
+    refused_profile = status and status.get("verdict") == "REFUSED"
+    refused_terminal = terminal and terminal.get("verdict") == "REFUSED"
+    if not (refused_profile or refused_terminal or
+            seg.get("verdict") == "REFUSED" or seg.get("status") == "REFUSED"):
+        return None
+    why = ((status.get("why") if refused_profile else None)
+           or (terminal.get("why") if refused_terminal else None)
+           or seg.get("why") or "Native road candidate reports a refused profile")
+    result = {"id": seg.get("id"), "verdict": "REFUSED", "why": why}
+    if refused_profile:
+        result["native_profile_status"] = status
+    if refused_terminal:
+        result["terminal_profile_refusal"] = terminal
+    return result
+
+
 def plan_refusal(seg: dict, gen_pois: list, seed: str, *, fld,
                  coverage: bool = True) -> str | None:
     """Which of `main`'s per-leg plan-time refusals this leg would earn, by
@@ -4438,9 +4458,7 @@ def plan_refusal(seg: dict, gen_pois: list, seed: str, *, fld,
     question (CENSUS_BAND_DEPENDS_ON): every refusal EXCEPT unread ground."""
     if seg.get("residual_infeasible"):
         return "residual_infeasible"
-    if ((seg.get("terminal_profile_refusal") or {}).get("verdict") == "REFUSED"
-            or (seg.get("native_profile_status") or {}).get("verdict") == "REFUSED"
-            or seg.get("verdict") == "REFUSED" or seg.get("status") == "REFUSED"):
+    if native_profile_rejection(seg) is not None:
         return "native_profile_refusal"
     if profile_constraint_rejection(seg) is not None:
         return "profile_constraints"

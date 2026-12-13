@@ -538,6 +538,8 @@ def _north_gate_diagnostic(net, rec, gate, fld, pois):
         spans = rec["residual_infeasible"]
         return {"id": rec["id"], "verdict": "REFUSED",
                 "why": spans[0]["why"], "residual_infeasible": spans}
+    if gate == "native_profile_refusal":
+        return net.native_profile_rejection(rec)
     if gate == "write_gate":
         rec["write_gate"] = net.write_gate(rec, pois, worldseed.seed())
         return net.write_gate_rejection(rec)

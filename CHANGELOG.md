@@ -45,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deck ownership records when holding earlier roads fixed.
 - North planning keeps the original reason a required native road profile
   is missing or invalid, without treating that road as buildable.
+- North planning preserves the measured constraint when a proposed road
+  profile is refused, including conflicts where a route doubles back.
 - North planning reports the measured span of an infeasible terrain profile
   instead of losing it to an unclassified refusal.
 - Road grading and the decoded rim gate prevent writes from worsening an

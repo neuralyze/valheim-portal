@@ -136,6 +136,8 @@ class NativeProfileModelTests(unittest.TestCase):
         C.read_native_profile_model(record)
 
     def test_complete_illegal_profile_is_physical_refusal_not_missing_inputs(self):
+        import north_itinerary as north
+
         points, _ = R.resample(
             np.array([[0., 0.], [40., 0.], [40., 8.], [0., 8.]]), 2.)
         record, joint = self.produce(points)
@@ -147,9 +149,12 @@ class NativeProfileModelTests(unittest.TestCase):
         self.assertEqual(status["verdict"], "REFUSED")
         self.assertGreater(status["constraint"]["excess_m"], 0.)
         self.assertNotIn("native_profile_model", record)
-        self.assertEqual(self.native.plan_refusal(
-            record, [], "fixture", fld=None, coverage=False),
-            "native_profile_refusal")
+        gate = self.native.plan_refusal(record, [], "fixture", fld=None, coverage=False)
+        self.assertEqual(gate, "native_profile_refusal")
+        reason = north._north_gate_diagnostic(self.native, record, gate, None, [])
+        self.assertEqual(reason["verdict"], "REFUSED")
+        self.assertEqual(reason["why"], status["why"])
+        self.assertEqual(reason["native_profile_status"]["constraint"], status["constraint"])
 
     def test_a_water_clear_retry_cannot_lose_the_authored_grade(self):
         native = self.native
