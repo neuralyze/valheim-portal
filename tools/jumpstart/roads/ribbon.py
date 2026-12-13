@@ -2506,7 +2506,7 @@ class PadKeepOut:
         return flattenmod.stamps(x - cx, hw) and flattenmod.stamps(z - cz, hd)
 
     __slots__ = ("rects", "unlaid", "discs", "by_id", "levelled",
-                 "undecodable", "routing_claims")
+                 "undecodable", "routing_claims", "_unlaid_tiles")
 
     def __init__(self, rects: list[tuple[str, float, float, float, float]],
                  discs: list[tuple[str, float, float, float]],
@@ -2550,6 +2550,36 @@ class PadKeepOut:
         laid = set(laid_sites) if laid_sites is not None \
             else set(self.levelled.values())
         self.unlaid = [r for r in rects if r[0] not in laid]
+        tiles = {}
+        size = tcdata.ZONE_SIZE
+        # The tile index only narrows the ordered list. Include the writer's
+        # edge tolerance and a lattice cell of rounding headroom; pad_stamps
+        # remains the sole decision for samples on either side of the edge.
+        margin = flattenmod.EDGE_EPS_M + tcdata.SCALE
+        for row in self.unlaid:
+            _, x, z, hw, hd = row
+            bounds = (x - hw - margin, x + hw + margin,
+                      z - hd - margin, z + hd + margin)
+            if not all(math.isfinite(value) for value in bounds):
+                tiles = None
+                break
+            x0, x1, z0, z1 = (math.floor(value / size) for value in bounds)
+            if (x1 - x0 + 1) * (z1 - z0 + 1) > 256:
+                tiles = None
+                break
+            for ix in range(x0, x1 + 1):
+                for iz in range(z0, z1 + 1):
+                    tiles.setdefault((ix, iz), []).append(row)
+        self._unlaid_tiles = tiles
+
+    def _unlaid_near(self, x: float, z: float):
+        tiles = self._unlaid_tiles
+        if tiles is None:
+            return self.unlaid
+        if not tiles or not (math.isfinite(x) and math.isfinite(z)):
+            return ()
+        size = tcdata.ZONE_SIZE
+        return tiles.get((math.floor(x / size), math.floor(z / size)), ())
 
     def contains(self, x: float, z: float) -> str | None:
         """The site whose foundation covers `(x, z)`, or None.
@@ -2586,7 +2616,7 @@ class PadKeepOut:
                         break
             if sid is not None:
                 return sid
-        for sid, cx, cz, hw, hd in self.unlaid:
+        for sid, cx, cz, hw, hd in self._unlaid_near(x, z):
             if self.pad_stamps(x, z, cx, cz, hw, hd):
                 return sid
         for sid, cx, cz, r in self.discs:
@@ -2602,7 +2632,9 @@ class PadKeepOut:
         `only` limits it to those pads (ARRIVAL_PADS_DEPENDS_ON): a road's
         earthwork is pinned to the pads it ARRIVES at, never to a pad it
         merely passes -- that pad shapes its own surroundings when built."""
-        for sid, cx, cz, hw, hd in self.unlaid:
+        if only is not None and not only:
+            return None
+        for sid, cx, cz, hw, hd in self._unlaid_near(x, z):
             if only is not None and sid not in only:
                 continue
             info = self.by_id.get(sid) or {}

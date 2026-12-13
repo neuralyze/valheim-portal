@@ -80,6 +80,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exclusions disconnect the endpoints, keeping the same refusal and checks.
 - Shore ray sampling deduplicates exact heightmap corners with less sorting
   work. Sampled heights, source precedence and unread refusals are unchanged.
+- Road terrain writes narrow unlaid-foundation lookups to nearby pads.
+  Compiler bytes, pad boundary tolerance and ownership order are unchanged.
 - Exhausted road-contact searches pass the first ranked recoverable refusal
   to route guidance instead of letting the last contact hide it. Contact order
   and physical acceptance checks are unchanged.
