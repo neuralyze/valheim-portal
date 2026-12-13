@@ -12,6 +12,7 @@ from scipy.sparse import csr_matrix, vstack
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
+import north_detour
 import profile_contract as C
 import route as R
 from shore_road_preview import NativeShorePreview
@@ -47,6 +48,47 @@ class NativeProfileModelTests(unittest.TestCase):
     def straight(self):
         return np.column_stack((np.arange(0., 62., 2.) + .3141592653589793,
                                 np.full(31, .1234567890123456)))
+
+    def test_dry_recovery_joins_exact_predecessor_after_same_cell_snap(self):
+        net = self.native
+        field = net._ww_field(lambda x, z: np.full_like(x, 42.))
+        corridor = R.Corridor(field, cell_m=1., grade_max=.11)
+        snapped = np.asarray(corridor.cell_world(corridor.m // 2, corridor.m // 2))
+        source = snapped + [.13, .065]
+        target = source + [28., 0.]
+        incoming, _ = self.produce(source + np.column_stack((np.arange(-28., 1., 2.),
+                                                            np.zeros(15))),
+                                   identifier="incoming", height=42.)
+        held = copy.deepcopy(incoming)
+        failed = dict(nodes=[snapped.tolist(), target.tolist()],
+                      width_m=4., is_bridge=[False, False])
+        edge = dict(id="onward", a="b", b="c", cls="spur", pri=2)
+        nodes = {name: dict(xz=point.tolist(), kind="waypoint", island="q", patch=field.id)
+                 for name, point in (("b", source), ("c", target))}
+
+        def straight_candidate(net, fld, corr, start, end, width, grade, datum, witness):
+            yield R.resample([start, end], net.STATION_M)[0]
+
+        with ExitStack() as stack:
+            for name, value in (("_PAD_CLAIMS", []), ("_PAD_DATUMS", {}),
+                                ("_PLAN_PAD_KEEPOUTS", None)):
+                stack.enter_context(patch.object(net, name, value))
+            stack.enter_context(patch.object(net.specmod, "NODES", nodes))
+            stack.enter_context(patch.object(north_detour, "_detours", straight_candidate))
+
+            def recover(road):
+                return north_detour.recover(
+                    net, field, corridor, edge, [], None, [], [incoming], incoming,
+                    road, snapped, lambda road: {"b", "c"} <= net._served_nodes(road))
+
+            recovered = recover(failed)
+            self.assertIsNotNone(recovered)
+            self.assertEqual(recovered["nodes"][0], source.tolist())
+            self.assertEqual(recovered["profile_y"][0], incoming["profile_y"][-1])
+            self.assertEqual(recovered["writer_water"]["final_verdict"], "CLEAR")
+            self.assertIsNone(recover({**failed, "nodes": [(snapped + [1., 0.]).tolist(),
+                                                          target.tolist()]}))
+        self.assertEqual(net.plain(incoming), net.plain(held))
 
     def solve(self, model, y0, extra_column=None, extra_lower=None):
         inputs = model["inputs"]

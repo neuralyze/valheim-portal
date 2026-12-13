@@ -113,12 +113,23 @@ def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, fail
     """Return a fully joint- and writer-judged replacement, or retain refusal."""
     if any(failed['is_bridge']) or failed.get('abutments') or failed.get('arrival_contracts'):
         return None
-    if type(fld) is not field.Field or incoming['nodes'][-1] != failed['nodes'][0]:
+    if type(fld) is not field.Field:
         return None
+    nodes = failed['nodes']
+    source = incoming['nodes'][-1]
+    if source != nodes[0]:
+        # A grid snap inside the same cell is not a detached approach.
+        # Measure both portfolios from the exact held endpoint and datum.
+        try:
+            if corr.cell_of(*source) != corr.cell_of(*nodes[0]):
+                return None
+        except ValueError:
+            return None
+        nodes = [source, *nodes[1:]]
     datum = incoming['profile_y'][-1]
     grade = route.GRADE[edge['cls']]
     width = failed['width_m']
-    if not 0 < np.linalg.norm(np.subtract(failed['nodes'][-1], failed['nodes'][0])) <= 96:
+    if not 0 < np.linalg.norm(np.subtract(nodes[-1], source)) <= 96:
         return None
 
     def fit(t, s, lo, hi, free, ladder, **opts):
@@ -136,7 +147,6 @@ def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, fail
         held_joints = frozen_joints(fixed)
     except ValueError:
         return None
-    nodes = failed['nodes']
     whole = _detours(net, fld, corr, nodes[0], nodes[-1], width, grade, datum, witness)
     local = _local_detours(net, fld, corr, nodes, width, grade, datum, witness)
     for points in chain(islice(whole, 32), islice(local, 24)):
