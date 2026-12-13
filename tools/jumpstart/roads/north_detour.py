@@ -71,6 +71,15 @@ def _detours(net, fld, corr, start, end, width, grade, datum, witness):
             yield stations
 
 
+def _local_bend_stations(net, corr, vertices):
+    stations, _ = route.resample(vertices, net.STATION_M)
+    if net._bank_path_allowed(corr, stations, None):
+        return stations
+    # Uniform stationing can cut across an otherwise legal corner.
+    stations = net._owned_approach_stations(vertices)
+    return stations if net._bank_path_allowed(corr, stations, None) else None
+
+
 def _local_detours(net, fld, corr, nodes, width, grade, datum, witness):
     """Keep the existing run and turn only the part near the refused face."""
     points = np.asarray(nodes, dtype=np.float64)
@@ -88,9 +97,9 @@ def _local_detours(net, fld, corr, nodes, width, grade, datum, witness):
                                        (24., 42., 64.), centres):
         weight = .5 * (1. + np.cos(np.pi * np.minimum(abs(arc - centre) / span, 1.)))
         weight[[0, -1]] = 0.
-        stations, _ = route.resample((points + (shift * weight[:, None]) * normal).tolist(),
-                                     net.STATION_M)
-        if not net._bank_path_allowed(corr, stations, None):
+        vertices = (points + (shift * weight[:, None]) * normal).tolist()
+        stations = _local_bend_stations(net, corr, vertices)
+        if stations is None:
             continue
         lo, hi, unread = transverse_window(fld, stations, width)
         if not unread and _grade_gap(np.asarray(stations)[None], lo[None], hi[None], grade, datum)[0] <= 1e-9:

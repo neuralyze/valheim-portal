@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and keeps the original grade, coverage, and terrain writer checks.
 - If a whole-leg reroute cannot clear a north road's rim refusal, the
   planner can also bend the existing alignment near the measured step.
+  It retains the bend vertices when uniform stationing would cross a
+  protected cell, and checks the retained route against the same limits.
 - A dry north road can reroute around a measured junction conflict with any
   earlier road, while still connecting to its actual predecessor and keeping
   earlier profiles fixed.
