@@ -2707,6 +2707,38 @@ def _owned_approach_stations(path):
     return out
 
 
+def _route_crosses_forbid(corr, points, extra_forbid):
+    """Walk the cells entered by each chord in the search grid.
+
+    A diagonal through a cell corner enters the diagonal cell, as A* does.
+    Water and bridge clearance are judged separately by the native fitter.
+    """
+    base = corr.forbid
+    if base is None and extra_forbid is None:
+        return False
+    cell_m = corr.cell_m
+    vertices = iter(points)
+    x, z = next(vertices)
+    i, j = corr.cell_of(x, z)
+    if (base is not None and base[i, j]) or (extra_forbid is not None and extra_forbid[i, j]):
+        return True
+    for end_x, end_z in vertices:
+        end_i, end_j = corr.cell_of(end_x, end_z)
+        di = (end_i > i) - (end_i < i)
+        dj = (end_j > j) - (end_j < j)
+        while i != end_i or j != end_j:
+            ti = ((corr.z0 + (i + .5 * di) * cell_m - z) / (end_z - z)
+                  if i != end_i else math.inf)
+            tj = ((corr.x0 + (j + .5 * dj) * cell_m - x) / (end_x - x)
+                  if j != end_j else math.inf)
+            if ti <= tj:
+                i += di
+            if tj <= ti:
+                j += dj
+            if (base is not None and base[i, j]) or (extra_forbid is not None and extra_forbid[i, j]):
+                return True
+        x, z = end_x, end_z
+    return False
 
 
 def _bank_path_allowed(corr, path, extra_forbid, *, shore=False, base_forbid=None):
@@ -3563,6 +3595,16 @@ def _build_segment_once(fld, edge: dict, corr: routemod.Corridor, pois: list,
         if not owned_paths and not (land_only and len(dry_shore) == 1):
             poly = routemod.simplify(raw, tol_m=SIMPLIFY_TOL_M)
             pts, s = routemod.resample(poly, STATION_M)
+            # A clear search can still cut a protected corner when its
+            # chords are simplified or uniformly stationed. Keep the least
+            # detailed legal line; every fallback is fitted on its own arc.
+            if _route_crosses_forbid(corr, pts, extra_forbid):
+                pts = _owned_approach_stations(poly)
+                if _route_crosses_forbid(corr, pts, extra_forbid):
+                    pts = _owned_approach_stations(raw)
+                    if _route_crosses_forbid(corr, pts, extra_forbid):
+                        raise ValueError(f"{edge['id']}: road stations cross the routing mask")
+                s = np.r_[0., np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))]
         else:
             first = len(owned_paths["a"]) - 1 if "a" in owned_paths else 0
             last = len(raw) - len(owned_paths["b"]) + 1 if "b" in owned_paths else len(raw)

@@ -45,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   within the road's own bounds and grade can meet a pinned neighbour.
 - North road reroutes reuse the fixed predecessor records during each
   junction solve. The solver still refuses any change to a pinned profile.
+- Searched roads keep enough of their original bends to avoid protected cells
+  when smoothing or station spacing would cut across the routing mask.
 - Road grading and the decoded rim gate prevent writes from worsening an
   already unsafe step without requiring unrelated terrain repairs. Native
   road fitting also retains the self-join margin on its fast paths.

@@ -92,6 +92,24 @@ class MeasurementRoleTests(unittest.TestCase):
         self.assertEqual((corr.x0, corr.z0), (self.crop.x0, self.crop.z0))
         self.assertTrue(np.shares_memory(corr.fld.h, self.source.h))
 
+    def test_searched_road_cannot_smooth_across_a_protected_strip(self):
+        corr = self.corr
+        protected = np.zeros_like(corr.forbid)
+        protected[25:33, 28:36] = True
+        for land_only, extra in ((True, False), (True, True), (False, False), (False, True)):
+            with self.subTest(land_only=land_only, extra_mask=extra):
+                corr.forbid = np.zeros_like(protected) if extra else protected
+                road = network.build_segment(
+                    self.source, self.edge, corr, [], land_only=land_only, census=None,
+                    extra_forbid=protected if extra else None)
+                samples, _ = network.routemod.resample(road["nodes"], .125)
+                hits = {corr.cell_of(*p) for p in samples
+                        if protected[corr.cell_of(*p)]}
+                self.assertFalse(hits)
+                np.testing.assert_equal(road["nodes"][0], self.start)
+                np.testing.assert_equal(road["nodes"][-1], self.end)
+                self.assertFalse(road["residual_infeasible"])
+
     def test_true_measurement_exhaustion_still_refuses(self):
         measured = network._measurement_field({self.source.id: self.source}, self.record)
         pts = [(-20., -62.), (0., -62.), (20., -62.)]
