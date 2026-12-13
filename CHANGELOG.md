@@ -54,6 +54,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   swept-hull gate are unchanged.
 - Ferry passage retries reuse measured hull and sea masks for the same
   endpoint pair. Each route still runs the full swept-hull check.
+- Cached ferry road retries reuse the edge-price page across all outgoing
+  directions of an expanded cell. Masks, guidance, and route order are unchanged.
 - Nearby ferry searches reuse measured clearance tiles across crop offsets.
   Each crop keeps its own boundary, sampling phase, and swept-hull checks.
 - Shore and ferry searches using verified immutable writer maps can resume

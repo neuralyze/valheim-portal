@@ -233,14 +233,30 @@ class TerminalSearch:
                 return search(start, goal)
 
         forbid = corr.forbid
-        cost = pool._cost
+        pages = pool._pages
+        new_page = pool._new_page
+        fill = pool._fill
+        last_cell = -1
+        states = costs = None
+        first_slot = 0
         guide = corr.guidance
         max_cost = float_info.max
 
         def step(current, direction, a, b, distance):
+            nonlocal last_cell, states, costs, first_slot
             if forbid is not None and forbid[b]:
                 return None
-            base = cost(current, direction, a, b, distance)
+            # A* prices all outgoing directions of this cell consecutively.
+            if current != last_cell:
+                page_id, local = divmod(current, 256)
+                states, costs = pages.get(page_id) or new_page(page_id)
+                first_slot = local * 8
+                last_cell = current
+            slot = first_slot + direction
+            state = states[slot]
+            if state == 1:
+                return None
+            base = costs[slot] if state == 2 else fill(states, costs, slot, a, b, distance)
             if base is None or guide is None:
                 return base
             # Same operation order and overflow contract as Corridor._step_cost.
