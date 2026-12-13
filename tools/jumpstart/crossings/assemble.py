@@ -90,7 +90,7 @@ DECK_Y = 30.6
 
 # Ordered waterfront foundation choices. Bounds and structural properties are
 # loaded from the measured corpus, never inferred from a prefab's name.
-JETTY_PILE_PREFABS = ("wood_pole_log_4", "stone_pillar")
+JETTY_PILE_PREFABS = ("wood_pole_log_4", "stone_pillar", "woodiron_pole")
 
 # MEASURED table, see module docstring. (maxSupport, minSupport, hLoss, vLoss)
 MATERIAL_PROPS = {

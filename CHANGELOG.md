@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Waterfront planners can fall back to measured iron-reinforced poles when
+  timber and stone cannot support the same deck. Construction rebuilds the
+  selected foundation and rechecks seating, structural support, and berth
+  clearance without moving the deck or changing the seabed.
 - Production shore selection repeats the native terrain writer on genuine
   integer Heightmap patches with the writer's POI discs. A profile-clear
   candidate uses the existing native alignment/trim/ceiling continuation
