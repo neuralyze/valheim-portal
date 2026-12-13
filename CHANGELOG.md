@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   foundation apron to be graded later in the normal build order.
 - Road planning rejects a step between a road-owned terrain sample and a
   fixed future foundation stamp when the foundation cannot repair it.
+- Road shoulder grading leaves optional terrain unclaimed when relaxing it
+  would prevent a later foundation from grading its apron.
 
 ### Added
 

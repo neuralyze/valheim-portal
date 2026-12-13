@@ -1665,7 +1665,7 @@ def feather_toe(comps: dict, patches: dict, batter_at: dict,
                 before_at=None, fixed_at=None,
                 resolves_toward_ground: bool = True,
                 pins_hold: bool = True,
-                binds_on_preexisting: bool = False) -> dict:
+                binds_on_preexisting: bool = False, *, release_at=None) -> dict:
     """Lay the batter's outermost samples back down until every 1 m lattice
     edge out of this write is one a walker can take.
 
@@ -1696,6 +1696,10 @@ def feather_toe(comps: dict, patches: dict, batter_at: dict,
     ground where somebody has.  Absent, it is `natural_at` -- the rule that
     shipped, which judged a toe beside another road's batter against ground
     that road had already moved.  See FOREIGN_BATTER_DEPENDS_ON.
+
+    `release_at` returns the actual predecessor height when relaxed optional
+    earthwork would freeze a sample needed by a later foundation. Release
+    removes the compiler bit instead of writing a zero delta over it.
     """
     import junction as _junction                          # noqa: PLC0415
 
@@ -1814,7 +1818,17 @@ def feather_toe(comps: dict, patches: dict, batter_at: dict,
         new = min(max(new, min(h, g)), max(h, g))
         if abs(new - h) <= EDGE_EPS_M:
             continue
-        height[c] = new
+        released_y = None
+        if release_at is not None:
+            zx, zz, gx, gy, gen = batter_at[c]
+            released_y = release_at(*c, gen, new - gen)
+        if released_y is None:
+            height[c] = new
+        else:
+            comps[zx, zz].modified_height[gy * tcdata.PITCH + gx] = False
+            del batter_at[c], height[c]
+            fixed[c] = new = released_y
+            out["released_for_future_pad"] = out.get("released_for_future_pad", 0) + 1
         moved_total += abs(new - h)
         out["feathered"] += 1
         if abs(new - h) > out["worst_m"]:
@@ -5395,13 +5409,23 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
                 g = appliedmod.generated_at(patches, float(sx), float(sz))
                 return None if g is None else g + live_delta_at(float(sx),
                                                                 float(sz))
+        released_to_pad = set()
+
+        def release_pad_toe(x, z, generated, delta):
+            if (tcdata.zone_of(x, z) not in future_pad_zones
+                    or not freezes_future_pad(x, z, generated, delta)):
+                return None
+            released_to_pad.add((x, z))
+            return generated if live_delta_at is None else generated + live_delta_at(x, z)
+
         def _feather():
             feather_toe(comps, patches, batter_at, road_cells, st,
                         _junction.SLIDE_PER_M, before_at=_before,
                         fixed_at=protected_surface_y,
                         resolves_toward_ground=feather_toward_ground,
                         pins_hold=feather_pins_hold,
-                        binds_on_preexisting=feather_binds_on_preexisting)
+                        binds_on_preexisting=feather_binds_on_preexisting,
+                        release_at=release_pad_toe if future_pad_zones else None)
         _feather()
         st["rim_closure"] = {"cells": 0, "rounds": 0, "unclosable": 0,
                              "worst_move_m": 0.0, "worst_at": None,
@@ -5446,6 +5470,11 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
                     written.append((float(c[0]), float(c[1])))
                     written_set.add(c)
                     st["samples_batter"] += 1
+        if released_to_pad:
+            released = (released_to_pad & written_set) - batter_at.keys() - road_cells
+            if released:
+                written = [p for p in written if p not in released]
+                st["samples_batter"] -= len(released)
     else:
         st["toe_feather"] = {"feathered": 0, "worst_m": 0.0, "worst_at": None,
                              "earth_given_back_m": 0.0, "passes": 0}
