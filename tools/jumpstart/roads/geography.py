@@ -1404,11 +1404,10 @@ def derive(field_path: str | Path,
     # which survived its own audit only because the audit was run by hand.
     seed_varying: set[str] = set()
 
-    fields = fieldmod.load(field_path)
     if crossing_physical is None:
         from crossing_physical import PhysicalFields, CoverageError
         try:
-            crossing_physical = PhysicalFields.from_field(field_path, fields)
+            crossing_physical = PhysicalFields.from_field(field_path)
         except CoverageError as error:
             raise SystemExit(f"REFUSING crossing prerequisites: {error}") from error
     else:
@@ -1417,6 +1416,7 @@ def derive(field_path: str | Path,
             crossing_physical.require_field(field_path)
         except CoverageError as error:
             raise SystemExit(f"REFUSING crossing prerequisites: {error}") from error
+    fields = crossing_physical.source_fields
     nomination = crossing_physical.provenance.get("trunk_nomination")
     if not isinstance(nomination, dict):
         raise SystemExit(
@@ -1451,8 +1451,10 @@ def derive(field_path: str | Path,
             island=island))
 
     near_id = _patch_id(fields, worldseed.TRUNK_PRIMARY)
-    windows = {near_id: cs.load_field(field_path, near_id),
-               far_id: cs.load_field(field_path, far_id)}
+    windows = {}
+    for field_id in (near_id, far_id):
+        f = fields[field_id]
+        windows[field_id] = cs.W.Field(f.id, f.cx, f.cz, f.half, f.step, f.n, f.h, f.biome)
     reach_near, _sn = traversable_reach(
         worldseed.resolve(fields, worldseed.TRUNK_PRIMARY), root=roots.get(near_id))
     reach_far, _sf = traversable_reach(

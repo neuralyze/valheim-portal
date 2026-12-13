@@ -193,6 +193,10 @@ def header(path: str | Path) -> dict:
     """
     with Path(path).open("rb") as stream:
         data = memoryview(stream.read(4096))
+    return parse_header(data, path)
+
+
+def parse_header(data: bytes | memoryview, path: str | Path) -> dict:
     if bytes(data[:8]) != MAGIC:
         raise ValueError(f"{path} is not a VHPATCH1 file")
     (seed_hash,) = struct.unpack_from("<i", data, 8)
@@ -258,7 +262,12 @@ def require_seed(path: str | Path, seed: str) -> dict:
 
 def load(path: str | Path) -> dict[str, Field]:
     """Parse VHPATCH1 with zero-copy numpy views over the file bytes."""
-    data = memoryview(Path(path).read_bytes())
+    return parse(Path(path).read_bytes(), path)
+
+
+def parse(raw: bytes, path: str | Path) -> dict[str, Field]:
+    """View immutable, optionally already authenticated archive bytes."""
+    data = memoryview(raw)
     if bytes(data[:8]) != MAGIC:
         raise ValueError(f"{path} is not a VHPATCH1 file")
     off = 8

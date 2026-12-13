@@ -28,6 +28,8 @@ class CoverageError(ValueError):
 
 
 class PhysicalFields:
+    source_fields = None
+
     def __init__(self, fields, provenance, *, keepout_discs=None):
         self.fields = tuple(sorted((f for f in fields.values()
             if abs(f.step - 1.0) < 1e-9
@@ -68,7 +70,7 @@ class PhysicalFields:
                 and z0-tolerance <= z <= z1+tolerance)
 
     @classmethod
-    def from_field(cls, path, fields=None):
+    def from_field(cls, path):
         path = Path(path)
         fieldmod.require_seed(path, worldseed.seed())
         manifest = path.with_suffix(path.suffix + ".source.json")
@@ -77,18 +79,23 @@ class PhysicalFields:
                 f"at {manifest}; rerun roads/field.py request for this seed. "
                 "A lattice alone cannot prove Heightmap rather than GetHeight.")
         source = json.loads(manifest.read_text())
-        with path.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        archive = path.read_bytes()
+        digest = hashlib.sha256(archive).hexdigest()
         if (source.get("surface") != "heightmap"
                 or source.get("seed") != worldseed.seed()
                 or source.get("sha256") != digest
+                or fieldmod.parse_header(archive, path)["seed"] != source["seed"]
                 or source.get("producer") != "roads.field.request"):
             raise CoverageError(f"{manifest}: source/seed/content mismatch; "
                                 "rerun roads/field.py request, never relabel an old field")
-        return cls(fieldmod.load(path) if fields is None else fields,
-                   dict(source, path=str(path.resolve())))
+        fields = fieldmod.parse(archive, path)
+        physical = cls(fields, dict(source, path=str(path.resolve())))
+        physical.source_fields = MappingProxyType(fields)
+        return physical
 
     def require_field(self, path):
+        if self.source_fields is None:
+            raise CoverageError("physical context has no authenticated Heightmap snapshot")
         path = Path(path).resolve()
         with path.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()

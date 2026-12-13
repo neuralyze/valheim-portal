@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Heightmap seed checks read only the header instead of loading the full
   terrain archive. Content-hash verification is unchanged.
+- Crossing geography hashes, routes and surveys the same Heightmap snapshot
+  without reading the full archive twice.
 
 - Coupled road rim grading reads each immutable directed edge once per
   repair attempt, without changing the terrain or protection limits.
