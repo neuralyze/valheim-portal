@@ -1944,7 +1944,7 @@ def _measure_writer_water(seg, patches, zones, pads, discs, placed):
     # leg's FINAL verdict also takes the pad's own cliff
     # (PLANNED_PAD_CLIFF_DEPENDS_ON, `judged` below).
     rim_kept, _owed = ribbonmod.planned_pad_owed(rim["caused_rows"], pads,
-                                                 J.SLIDE_PER_M, cliff=False)
+                                                 J.SLIDE_PER_M, taken_after=taken_after, cliff=False)
     labels = [(r, ribbonmod.rim_step_owner(r, refused_at, None, J.SLIDE_PER_M))
               for r in rim_kept]
     keep_rows = [r for r, lab in labels if "poi" in lab]
@@ -2000,7 +2000,7 @@ def _measure_writer_water(seg, patches, zones, pads, discs, placed):
     # the planned pads' own cliffs are owed to them.  Never fewer than the
     # search's reading would leave on a leg with no planned pad at its rim.
     j_kept, _j_owed = ribbonmod.planned_pad_owed(rim["caused_rows"], pads,
-                                                 J.SLIDE_PER_M)
+                                                 J.SLIDE_PER_M, taken_after=taken_after)
     j_labels = [(r, ribbonmod.rim_step_owner(r, refused_at, None,
                                              J.SLIDE_PER_M))
                 for r in j_kept]

@@ -3107,9 +3107,10 @@ _PLANNED_PAD_RIM_MODE = "datum"   # datum | ground (the shipped reading)
 # 1.88 m after) and S8-wtsouth-treesth (3 rows against `wt-south` 82.3 and
 # `tree-sth-2` 75.61: 1.39 -> 0.97 m, 1.28 -> 0.89 m): the writer's own rim gate
 # refuses both at step 4 on a cliff no road could close and the pad owns.
-# THE RULE, two terms, both from the row:
+# THE CLIFF EXCEPTION REQUIRES ALL THREE:
 #   the_taken_sample_was_already_over_the_limit_from_the_datum   before > limit;
-#   the_write_did_not_deepen_it                                  after <= before.
+#   the_write_did_not_deepen_it                                  after <= before;
+#   the_road_did_not_freeze_a_cardinal_step_the_pad_cannot_repair.
 # A write that CUTS a sample from within the limit of the datum to outside it,
 # or deepens a step already over it, stays CAUSED (T8's 1.30 m under 56.0).
 # NEUTER `_PLANNED_PAD_CLIFF_MODE = "caused"`: only the rows within one slide
@@ -3296,20 +3297,23 @@ def built_road_lines(plans_by_write: dict, road_claim_at, my_name: str) -> list:
 
 
 def planned_pad_owed(rows: list[dict], pad_keepouts: "PadKeepOut",
-                     limit_m: float, *, cliff: bool | None = None
+                     limit_m: float, *, taken_after: dict[tuple[int, int], float],
+                     cliff: bool | None = None
                      ) -> tuple[list[dict], list[dict]]:
     """Split caused rim rows into (still caused, owed to a planned pad).
 
     A row is owed when its rim sample lies inside a pad the plan declares and
     nothing has laid (`PadKeepOut.unlaid`, `levelled: False` in `by_id`) and
     either the height this write leaves on the taken side is within `limit_m`
-    of that pad's datum, or the taken sample already stood MORE than `limit_m`
-    from that datum before this write and the write left it no further from it
-    (PLANNED_PAD_CLIFF_DEPENDS_ON): the cliff is the pad's own.  `cliff`
-    None takes that rule from `_PLANNED_PAD_CLIFF_MODE`; False asks only the
-    first term (the reading the plan's remedy search scores on)."""
+    of that pad's datum, or the write did not deepen an existing pad cliff
+    and did not claim the taken side of its cardinal edge. A later apron
+    cannot regrade a road-owned vertex next to its fixed pad stamp. `cliff`
+    None takes the cliff rule from `_PLANNED_PAD_CLIFF_MODE`; False scores the
+    remedy search without the cliff exception.
+    """
     if _PLANNED_PAD_RIM_MODE != "datum":
         return list(rows), []
+    from junction import step_over_limit
     planned = []
     for sid, rx, rz, hw, hd in pad_keepouts.unlaid:
         info = pad_keepouts.by_id.get(sid) or {}
@@ -3324,9 +3328,18 @@ def planned_pad_owed(rows: list[dict], pad_keepouts: "PadKeepOut",
         if hit is None:
             kept.append(r)
             continue
-        step = abs(float(r["taken_height_after_m"]) - hit[5])
+        tx, tz = r["taken_xz"]
+        owned = taken_after.get((tx, tz)) if abs(x - tx) + abs(z - tz) == tcdata.SCALE else None
+        step = abs((float(r["taken_height_after_m"]) if owned is None else owned) - hit[5])
         row = {**r, "planned_pad": hit[0], "pad_y": hit[5],
                "step_after_pad_m": round(step, 4)}
+        if owned is not None:
+            if step_over_limit(step, limit_m):
+                row["immutable_pad_edge"] = True
+                kept.append(row)
+            else:
+                owed.append(row)
+            continue
         if step <= limit_m + 1e-9:
             owed.append(row)
             continue
@@ -5642,6 +5655,8 @@ def rim_step_owner(row: dict, refused_at: dict, plan_step=None,
     the rim sample, or None where either side is not a planned carriageway.
     Over the limit is `junction.step_over_limit`, the rim gate's own rule.
     """
+    if row.get("immutable_pad_edge"):
+        return "refused pad_immutable_edge"
     if row.get("rim_authored_by"):
         step = plan_step(row) if plan_step is not None else None
         if step is not None:
@@ -5738,9 +5753,9 @@ def judge_rim(seg: dict, comps: dict, st: dict, patches: dict, live,
                                    top=max(40, 8 * (len(taken_after) + len(minor_after))),
                                    minor_after=minor_after)
     _rim_kept, rim_owed = (planned_pad_owed(rim["caused_rows"], pad_keepouts,
-                                           junctionmod.SLIDE_PER_M)
+                                           junctionmod.SLIDE_PER_M, taken_after=taken_after)
                           if pad_keepouts is not None else (rim["caused_rows"], []))
-    if rim_owed:
+    if pad_keepouts is not None and rim["caused"]:
         _left = rim["caused"] - len(rim_owed)
         rim = {**rim, "caused_rows": _rim_kept, "caused": _left,
                "verdict": "REFUSED" if _left else "CLEAR",
@@ -11665,7 +11680,7 @@ def selftest_planned_pad_rim(verbose: bool = True) -> dict:
     try:
         for arm, mode in (("survivor", "datum"), ("shipped", "ground")):
             _PLANNED_PAD_RIM_MODE = mode
-            kept, owed = planned_pad_owed(rows, pk, 0.78128562650672)
+            kept, owed = planned_pad_owed(rows, pk, 0.78128562650672, taken_after={})
             v[arm] = {"caused": [r["rim_xz"] for r in kept],
                       "owed": [(r["planned_pad"], r["step_after_pad_m"])
                                for r in owed]}
@@ -11704,7 +11719,7 @@ def selftest_planned_pad_rim(verbose: bool = True) -> dict:
     try:
         for arm, mode in (("survivor", "owed"), ("neuter", "caused")):
             _PLANNED_PAD_CLIFF_MODE = mode
-            kept, owed = planned_pad_owed(crow, pk2, 0.78128562650672)
+            kept, owed = planned_pad_owed(crow, pk2, 0.78128562650672, taken_after={})
             v["cliff_" + arm] = {"caused": [r["tag"] for r in kept],
                                  "owed": [r["tag"] for r in owed]}
     finally:
