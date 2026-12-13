@@ -215,6 +215,36 @@ class CoupledRimTests(unittest.TestCase):
                                      J.SLIDE_PER_M + 1e-8)
 
 
+    def test_blocked_chain_retargets_the_road_core_not_the_rim(self):
+        # The untouched shoulder cannot sit within one step of both the
+        # hillside and the lowered carriageway. Move the owning profile,
+        # then let the same compiler close and judge the shoulder again.
+        core = (2, 0)
+        ground = lambda x, z: 42. - .7 * min(2., max(0., x))
+
+        def surface(y, *, hold=False):
+            return self.setup_surface(
+                ground, {core: y}, {(1, 0): (4., 40.7), core: (0., y)},
+                road=(core,), fixed=(lambda x, z: y if (x, z) == core
+                                    else None) if hold else None, max_rounds=0)
+
+        after, judge, close, stats, _, _ = surface(40.)
+        close()
+        self.assertGreater(judge()['caused'], 0)
+        target, = stats['rim_closure'].get('profile_targets', ())
+        self.assertEqual(target['xz'], core)
+        self.assertAlmostEqual(target['delta_m'], 2. - 2. * J.SLIDE_PER_M)
+        self.assertEqual(after(0, 0), 42.)
+        _, rerender, reclose, _, _, _ = surface(40. + target['delta_m'] + .001)
+        reclose()
+        self.assertEqual(rerender()['caused'], 0)
+
+        _, judge, close, stats, _, _ = surface(40., hold=True)
+        close()
+        self.assertGreater(judge()['caused'], 0)
+        self.assertFalse(stats['rim_closure'].get('profile_targets'))
+
+
 class EmittedRimTests(unittest.TestCase):
     class Predecessor:
         def __init__(self, delta):
