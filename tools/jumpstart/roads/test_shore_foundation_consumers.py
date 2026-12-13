@@ -134,8 +134,32 @@ class ShoreFoundationConsumerTests(unittest.TestCase):
         self.assertEqual(non_piles(pieces), non_piles(timber))
         self.assertTrue(all(p.yaw == 37. for p in pieces if p.prefab == "stone_pillar"))
 
-    def test_both_designs_refuse_with_ordered_numeric_support_evidence(self):
-        bed = S.A.Bed.applied(lambda x, z: 0., "too deep for either measured foundation")
+    def test_deep_jetty_tries_iron_without_moving_the_deck(self):
+        spec = geometry(bearing=335., length_m=12.)
+        bed = S.A.Bed.applied(lambda x, z: 16., "deep applied bed")
+        originals = [S.waterfront_pieces(dict(spec, pile_prefab=prefab), bed)
+                     for prefab in ("wood_pole_log_4", "stone_pillar")]
+        for original in originals:
+            self.assertFalse(S.A.verify(original, bed)["ok"])
+
+        prefab, pieces, verdict = S.select_foundation(spec, bed)
+        self.assertEqual(prefab, "woodiron_pole")
+        self.assertTrue(verdict["ok"], verdict)
+        self.assertEqual(verdict["safety_factor"], 2.)
+        self.assertEqual(verdict["no_in_water_violations"], [])
+        piles = [p for p in pieces if p.role.endswith("/pile")]
+        self.assertTrue(any(p.on_terrain for p in piles))
+        self.assertTrue(all(p.prefab == prefab and p.support >= 40. for p in piles))
+        self.assertEqual(
+            [S.A.command(p) for p in pieces if not p.role.endswith("/pile")],
+            [S.A.command(p) for p in originals[0] if not p.role.endswith("/pile")])
+
+        recorded = yaml.safe_load(yaml.safe_dump(dict(spec, pile_prefab=prefab)))
+        self.assertEqual([S.A.command(p) for p in S.waterfront_pieces(recorded, bed)],
+                         [S.A.command(p) for p in pieces])
+
+    def test_all_designs_refuse_with_ordered_numeric_support_evidence(self):
+        bed = S.A.Bed.applied(lambda x, z: -25., "too deep for every measured foundation")
         with self.assertRaises(S.FoundationRefusal) as caught:
             S.select_foundation(geometry(), bed)
         attempts = caught.exception.attempts

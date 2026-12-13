@@ -34,6 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Waterfront planners can fall back to measured iron-reinforced poles when
+  timber and stone cannot support the same deck. Construction rebuilds the
+  selected foundation and rechecks seating, structural support, and berth
+  clearance without moving the deck or changing the seabed.
 - Production shore selection repeats the native terrain writer on genuine
   integer Heightmap patches with the writer's POI discs. A profile-clear
   candidate uses the existing native alignment/trim/ceiling continuation
@@ -116,6 +120,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not override a known body conflict.
 - Named crossing retries reuse the approach records prepared before anchor
   selection, preserving their measured routing domains and field refusals.
+- Crossing approaches can start in line with the deck and turn inland toward
+  a nearby reachable handoff. Both bank datums and the protected deck strip
+  remain fixed; each approach must pass the existing terrain writer.
+  Landings that leave the local survey window do not block the inland search.
 - Road terminal retries reuse unchanged edge prices across distinct
   contacts. Each search still applies its current hard mask and terminal
   rules; changed terrain or guidance is repriced.

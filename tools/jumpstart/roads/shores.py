@@ -417,7 +417,7 @@ class FoundationRefusal(ValueError):
 
 
 def select_foundation(spec, bed, *, level_y=DECK_Y):
-    """Timber first; only an actual seating/support refusal permits stone.
+    """Try timber, then stone, then iron only after seating or support refusal.
 
     A persisted choice is binding, never authority for skipping physical checks
     or silently substituting another foundation on changed applied ground.
