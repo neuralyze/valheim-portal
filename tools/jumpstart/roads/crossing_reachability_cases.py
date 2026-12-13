@@ -110,6 +110,29 @@ def reachability_cases():
             rooted.lab[rooted.corr.cell_of(*path["goal_xz"])] == rooted.network_id
             for path in (ordinary, local))))
 
+    # A single nearby network handoff requires a turn away from the
+    # deck's own axis. The straight approaches clip protected deck ground.
+    from crossing_contract import deck_ground_mask
+    from ribbon import encoded_height_vertices
+    physical, graph, bank = fixture(257)
+    other = {'xz': [-15.0, 12.0]}
+    goal = (9.5, 9.5)
+    graph.lab = np.full_like(graph.lab, -1)
+    graph.lab[graph.corr.cell_of(*goal)] = graph.network_id
+    protected = deck_ground_mask(bank['xz'], other['xz'])
+    for path in physical._landing_paths(graph, bank, other, 40.0, {}):
+        plan = physical._compile_side({'id': 'bent-landing'}, bank, other, 40.0, path, 0)
+        if plan['ok']:
+            segment = plan['segment']
+            holds = segment['nodes'][-2:] == [bank['xz'], other['xz']] and segment['profile_y'][-2:] == [40., 40.]
+            deck_untouched = not any(protected(x, z) for x, z, _ in encoded_height_vertices(plan['comps']))
+            if holds and deck_untouched and plan['goal_xz'] == list(goal):
+                break
+    else:
+        plan = None
+    rows.append(dict(case='bent_landing_connects_without_grading_the_deck',
+        matches_expected=plan is not None))
+
     from contextlib import closing
     from crossing_parallel import ordered_candidates
     physical,graph,bank = fixture(257)
