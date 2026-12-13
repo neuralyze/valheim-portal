@@ -7096,6 +7096,10 @@ def junction_rejection(rec: dict) -> dict:
     """The refusal a leg that can agree with no joint profile earns, WITH
     ITS NUMBER: the two legs, the place, the spread and the rungs tried."""
     b = rec["binding"]
+    pinned_claim = b.get("pinned_claim")
+    shortfall = (f"Even the best fit within the road's own bounds and grade "
+                 f"misses the pinned claim by at least {pinned_claim['shortfall_m']:.3f} m. "
+                 if pinned_claim else "")
     return {
         "why": f"{b['segments'][0]} and {b['segments'][1] if len(b['segments']) > 1 else '-'} "
                f"share ground at {b.get('xz')} at design heights "
@@ -7108,6 +7112,7 @@ def junction_rejection(rec: dict) -> dict:
                   if b.get("exact_interpolation") == "INFEASIBLE" else
                   f"station {b.get('empty_station')}'s interval is empty "
                   f"{b.get('interval_there')}. ")
+               + shortfall
                + f"The junction gate WILL refuse whichever of the two is written second; "
                f"this leg is refused here instead, by "
                f"route._refuse_order (lower priority, then narrower, then "

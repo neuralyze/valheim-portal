@@ -252,6 +252,29 @@ class NativeProfileModelTests(unittest.TestCase):
                 value = sum(legal[k] * w for k, w in zip(row["columns"], row["weights"]))
                 self.assertAlmostEqual(value, row["lower_y"], places=8)
 
+    def test_pinned_junction_reports_the_shortfall_after_maximum_legal_refit(self):
+        points = self.straight()
+        fixed, fixed_joint = self.produce(points, identifier="fixed", height=45.)
+        moving, moving_joint = self.produce(
+            points, identifier="moving", height=35.,
+            ceiling={i: 40. for i in range(len(points))})
+        fixed_joint["pinned"] = True
+        before = fixed["profile_y"].copy()
+        result = self.native.apply_junction_datums(
+            [fixed, moving], {"fixed": fixed_joint, "moving": moving_joint}, [])
+        refused, = result["refused"]
+        self.assertEqual(refused["id"], "moving")
+        self.assertEqual(fixed["profile_y"], before)
+        diagnostic = self.native.junction_rejection(refused)
+        bounds = diagnostic["junction_binding"]["pinned_claim"]
+        self.assertAlmostEqual(bounds["reachable_height_m"][1], 40.)
+        self.assertAlmostEqual(bounds["required_height_m"][0],
+                               45. - bounds["allowance_m"])
+        self.assertAlmostEqual(bounds["shortfall_m"],
+                               bounds["required_height_m"][0] - 40.)
+        self.assertGreater(bounds["shortfall_m"], 0.)
+        self.assertIn(f"{bounds['shortfall_m']:.3f} m", diagnostic["why"])
+
     def test_fixed_refit_water_ceiling_and_trim_export_the_new_inputs(self):
         points = self.straight()
         original, _ = self.produce(points)

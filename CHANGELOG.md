@@ -41,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is missing or invalid, without treating that road as buildable.
 - North planning reports the measured span of an infeasible terrain profile
   instead of losing it to an unclassified refusal.
+- Junction refusals report the minimum height shortfall when no profile
+  within the road's own bounds and grade can meet a pinned neighbour.
 - Road grading and the decoded rim gate prevent writes from worsening an
   already unsafe step without requiring unrelated terrain repairs. Native
   road fitting also retains the self-join margin on its fast paths.

@@ -2528,6 +2528,35 @@ def _junction_joint(legs, pads, *, grade, batter_m, lattice_m,
                        "reading": ("junction gate pair"
                                    if P["kind"][k] == 0 else
                                    "claim boundary")}
+            if victim in (a, b) and legs[other].get("pinned") and not legs[victim].get("pinned"):
+                # A pinned profile fixes one side of this exact reading.
+                # Own station bounds propagated at the trial grade give an
+                # optimistic interval: other shared constraints can only
+                # tighten it, not close a positive shortfall.
+                side = "a" if victim == a else "b"
+                fixed_y = vb if victim == a else va
+                arc = np.asarray(legs[victim]["s"], dtype=np.float64)
+                lo, hi = own_bounds(victim)
+                reachable_lo = reachable_hi = 0.0
+                t = float(P["t" + side][k])
+                for column, weight in ((P["k0" + side][k], 1.0 - t),
+                                       (P["k1" + side][k], t)):
+                    if not weight:
+                        continue
+                    reach = rung[victim] * np.abs(arc - arc[column])
+                    reachable_lo += weight * float(np.max(lo - reach))
+                    reachable_hi += weight * float(np.min(hi + reach))
+                allowance = float(P["allow"][k])
+                required_lo, required_hi = fixed_y - allowance, fixed_y + allowance
+                shortfall = max(required_lo - reachable_hi, reachable_lo - required_hi)
+                if (math.isfinite(reachable_lo) and math.isfinite(reachable_hi)
+                        and reachable_lo <= reachable_hi and shortfall > JUNCTION_DATUM_EPS_M):
+                    binding["pinned_claim"] = {
+                        "reachable_height_m": [reachable_lo, reachable_hi],
+                        "required_height_m": [required_lo, required_hi],
+                        "allowance_m": allowance,
+                        "shortfall_m": shortfall,
+                    }
         elif candu:
             k = max(candu, key=lambda k: eu0[k])
             victim = int(U["la"][k]) if chosen is None else chosen
