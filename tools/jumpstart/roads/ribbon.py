@@ -2315,6 +2315,7 @@ def close_rim(comps: dict, patches: dict, batter_at: dict, road_cells: set,
                     if movable(c) and violated(c) and coupled_band(c) is not None),
                    key=lambda c: (c not in unclosable, lat_of(c), c))
     visited = set()
+    blocked_profiles = []
     for c in seeds:
         if c in visited or not violated(c):
             continue
@@ -2332,6 +2333,17 @@ def close_rim(comps: dict, patches: dict, batter_at: dict, road_cells: set,
         visited.update(result["cells"] if result["assignment"] else (c,))
         status = result["status"]
         coupled["outcomes"][status] = coupled["outcomes"].get(status, 0) + 1
+        if status == "blocked":
+            high, low, gap = result["conflict"]
+            # Only move a sample authored by this carriageway, against
+            # measured ground outside the component and this road's reach.
+            for core, ground, delta in ((low, high, gap), (high, low, -gap)):
+                if (core in road_cells and after(core) is not None
+                        and ground not in result["cells"] and ground not in claim_of
+                        and after(ground) is None and foreign(*core) is None
+                        and foreign(*ground) is None and (fixed_at is None
+                            or (fixed_at(*core) is None and fixed_at(*ground) is None))):
+                    blocked_profiles.append((c, core, delta))
         for cell, target in result["assignment"].items():
             cur = height(cell)
             if abs(target - cur) <= EDGE_EPS_M:
@@ -2350,6 +2362,15 @@ def close_rim(comps: dict, patches: dict, batter_at: dict, road_cells: set,
                                         if not violated(cell))
         # No re-feather can undo this transaction: all its incident binding
         # edges and affected native rim pairs were already checked together.
+    profile_targets = {}
+    for seed, core, delta in blocked_profiles:
+        if violated(seed):
+            key = core, delta > 0
+            if abs(delta) > abs(profile_targets.get(key, 0.0)):
+                profile_targets[key] = delta
+    if profile_targets:
+        out["profile_targets"] = [{"xz": core, "delta_m": delta}
+                                  for (core, _), delta in sorted(profile_targets.items())]
     out["unclosable"] = len(unclosable)
     st["rim_closure"] = out
     return out
@@ -9300,6 +9321,31 @@ def _compiled_rim_claims(seg: dict, rows: list[dict]) -> list[dict]:
     return claims
 
 
+def _compiled_chain_claims(seg: dict, targets: list[dict]) -> list[dict]:
+    """Project a blocked chain's required core movement onto its native profile."""
+    inputs = seg.get("native_profile_model", {}).get("inputs")
+    if not inputs or not targets:
+        return []
+    nodes, prof, bridges = seg["nodes"], seg["profile_y"], seg["is_bridge"]
+    arcs = node_arcs(nodes, bridges)
+    floor, ceiling = min(inputs["lo"]), max(inputs["hi"])
+    claims = []
+    for target in targets:
+        foot = foot_station(nodes, prof, bridges, arcs, *target["xz"],
+                            terminal_caps=seg.get("terminal_caps"))
+        if foot is None:
+            continue
+        _, y, station = foot
+        delta = target["delta_m"]
+        # Leave a millimetre for compiler quantization; the ordered judge,
+        # not the proposed interval, decides whether the rim cleared.
+        bound = y + delta + math.copysign(0.001, delta)
+        lo, hi = ((bound, max(bound, ceiling)) if delta > 0
+                  else (min(bound, floor), bound))
+        claims.append({"s": station, "h": (lo + hi) / 2, "slack": (hi - lo) / 2})
+    return claims
+
+
 def coupled_rim_readings(seg: dict, rows: list[dict], earlier: dict) -> list[
         tuple[tuple[str, float], tuple[str, float], float, float]]:
     """Propose coupled inequalities from exact earlier road emissions.
@@ -9681,21 +9727,29 @@ def profile_feedback(seg: dict, comps: dict, st: dict, walk: dict,
         rows = cur["judged"]["rim"]["caused_rows"]
         arrival = (arrival_claims(seg, cur["judged"].get("arrivals") or [])
                    + (cur["judged"].get("prior_arrival_claims") or []))
-        claims = rim_claims(seg, rows, cur["judged"]["labels"], limit_m, edge_m) + arrival
-        step = profilerefit.refit_native_profile(seg, claims)
-        basis = "nominal_batter"
-        if (step.get("refusal_kind") == "NATIVE_PROFILE_CLAIMS_INFEASIBLE"
-                or (step["feasible"] and not step["nodes_regraded"])):
-            measured = _compiled_rim_claims(seg, rows)
-            if measured:
-                # Actual batter vertices can be off the nominal plane in
-                # either direction. Retry within the same native model; a
-                # successful fit still owes every cardinal and diagonal row.
-                measured.extend(arrival)
-                trial = profilerefit.refit_native_profile(seg, measured)
-                if trial["feasible"] and trial["nodes_regraded"]:
-                    step, claims = trial, measured
-                    basis = "compiled_cardinal_edges"
+        targets = cur["st"].get("rim_closure", {}).get("profile_targets", ())
+        claims = _compiled_chain_claims(seg, targets) if rows else []
+        step = None
+        if claims:
+            claims.extend(arrival)
+            trial = profilerefit.refit_native_profile(seg, claims)
+            if trial["feasible"] and trial["nodes_regraded"]:
+                step, basis = trial, "compiled_blocked_chain"
+        if step is None:
+            claims = rim_claims(seg, rows, cur["judged"]["labels"], limit_m, edge_m) + arrival
+            step = profilerefit.refit_native_profile(seg, claims)
+            basis = "nominal_batter"
+            if (step.get("refusal_kind") == "NATIVE_PROFILE_CLAIMS_INFEASIBLE"
+                    or (step["feasible"] and not step["nodes_regraded"])):
+                measured = _compiled_rim_claims(seg, rows)
+                if measured:
+                    # Actual batter vertices can be off the nominal plane.
+                    # The trial still owes every cardinal and diagonal row.
+                    measured.extend(arrival)
+                    trial = profilerefit.refit_native_profile(seg, measured)
+                    if trial["feasible"] and trial["nodes_regraded"]:
+                        step, claims = trial, measured
+                        basis = "compiled_cardinal_edges"
         row = {"round": rnd + 1, "claims": len(claims), "claim_basis": basis,
                "claims_active": step["claims_active"],
                "feasible": step["feasible"], "why": step["why"],

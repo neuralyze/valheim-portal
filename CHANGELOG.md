@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Road profile feedback can repair an unsafe terrain step whose binding
+  height is several cells away, without moving pinned or earlier road
+  terrain. The corrected profile still has to pass the ordered writer gates.
+
 - Road grading and the decoded rim gate prevent writes from worsening an
   already unsafe step without requiring unrelated terrain repairs. Native
   road fitting also retains the self-join margin on its fast paths.
