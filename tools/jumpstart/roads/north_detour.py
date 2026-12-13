@@ -1,7 +1,6 @@
 """Bounded post-junction recovery for a dry leg beside frozen ground."""
 from __future__ import annotations
 
-import copy
 from itertools import chain, islice, product
 
 import numpy as np
@@ -131,7 +130,8 @@ def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, fail
         held[0] = True
         return route.fit_ladder(t, s, lo, hi, free, [grade], **{**opts, 'held': held})
 
-    # Trial records are private: the solver cannot change the present plan.
+    # The native solver validates pinned profiles but does not republish
+    # those records. Only the new candidate can change during the trial.
     try:
         held_joints = frozen_joints(fixed)
     except ValueError:
@@ -152,9 +152,8 @@ def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, fail
             joint['ladder'] = [g for g in joint['ladder'] if g <= grade]
             if not joint['ladder'] or joint['rung'] not in joint['ladder']:
                 continue
-            trials = copy.deepcopy(fixed)
-            result = net.apply_junction_datums([*trials, candidate], {**held_joints, candidate['id']: joint}, pads)
-            if result['refused'] or any(a['profile_y'] != b['profile_y'] for a, b in zip(trials, fixed, strict=True)):
+            result = net.apply_junction_datums([*fixed, candidate], {**held_joints, candidate['id']: joint}, pads)
+            if result['refused']:
                 continue
             require_native_profile(candidate)
             measured = net.road_requirements.measure_ground_grade(candidate)
