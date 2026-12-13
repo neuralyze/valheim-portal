@@ -4083,39 +4083,65 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
     import junction as _junction                          # noqa: PLC0415
 
     # An optional batter write can freeze a vertex the next foundation needs
-    # for its apron. Only inspect cardinal neighbours of an unlaid pad; the
-    # carriageway and the current decoded rim still have their own gates.
-    halo = 2. * (tcdata.SCALE + flattenmod.EDGE_EPS_M)
+    # for its apron, even with one free vertex between it and the pad.
+    # The carriageway and the current decoded rim keep their own gates.
+    step = tcdata.SCALE
+    cardinal = ((step, 0), (-step, 0), (0, step), (0, -step))
+    halo = 2. * (2. * step + flattenmod.EDGE_EPS_M)
     future_pad_zones = {
         zone for _, cx, cz, hw, hd in pad_keepouts.unlaid
         for zone in flattenmod.zones_for(cx, cz, 2. * hw + halo, 2. * hd + halo)
     } if batter_m else set()
 
+    def predecessor_height(x, z):
+        g = appliedmod.generated_at(patches, x, z)
+        return g if g is None or live_delta_at is None else g + live_delta_at(x, z)
+
     @cache
     def future_pad_edges(x: float, z: float) -> tuple[tuple[float, float], ...]:
         pairs = []
-        step = tcdata.SCALE
-        for nx, nz in ((x + step, z), (x - step, z), (x, z + step), (x, z - step)):
+        for dx, dz in cardinal:
+            nx, nz = x + dx, z + dz
             datum = pad_keepouts.finished_y(nx, nz)
             if datum is None:
                 continue
-            g = appliedmod.generated_at(patches, nx, nz)
-            if g is not None:
-                old = g if live_delta_at is None else g + live_delta_at(nx, nz)
+            old = predecessor_height(nx, nz)
+            if old is not None:
                 pairs.append((old, datum))
         return tuple(pairs)
 
+    @cache
+    def future_pad_chains(x, z):
+        chains = []
+        for dx, dz in cardinal:
+            nx, nz = x + dx, z + dz
+            edges = future_pad_edges(nx, nz)
+            if not edges or pad_keepouts.contains(nx, nz) is not None:
+                continue
+            middle = predecessor_height(nx, nz)
+            if middle is not None:
+                chains.extend((middle, old, datum) for old, datum in edges)
+        return tuple(chains)
+
     def freezes_future_pad(x: float, z: float, generated: float, delta: float) -> bool:
         edges = future_pad_edges(x, z)
-        if not edges:
+        chains = future_pad_chains(x, z)
+        if not (edges or chains):
             return False
         current_delta = 0. if live_delta_at is None else live_delta_at(x, z)
         if abs(delta - current_delta) <= appliedmod.AUTHOR_TOLERANCE_M:
             return False
         target = generated + delta
+        limit = _junction.SLIDE_PER_M
+        if any(_junction.step_over_limit(abs(datum - target), max(limit, abs(old - target)))
+               for old, datum in edges):
+            return True
+        # The later apron measures non-worsening from the terrain the road
+        # leaves behind. A fixed road height and a fixed pad datum cannot
+        # be reconciled if their difference exceeds both edge allowances.
         return any(_junction.step_over_limit(
-            abs(datum - target), max(_junction.SLIDE_PER_M, abs(old - target)))
-            for old, datum in edges)
+            abs(datum - target), max(limit, abs(middle - target)) + max(limit, abs(old - middle)))
+            for middle, old, datum in chains)
 
     def foreign_road(wx: float, wz: float):
         """ANOTHER road's claim on this cell, read as FOREIGN_BATTER_DEPENDS_ON
