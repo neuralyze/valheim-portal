@@ -52,6 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reuses navigation components for identical crops. Disconnected snapped
   endpoints skip path search. Crop boundaries, route order, and the full
   swept-hull gate are unchanged.
+- Bridge approach routing reads native hard masks without copying them or
+  boxing a NumPy scalar for each explored edge. Route order is unchanged.
 - Ferry passage retries reuse measured hull and sea masks for the same
   endpoint pair. Each route still runs the full swept-hull check.
 - Nearby ferry searches reuse measured clearance tiles across crop offsets.
