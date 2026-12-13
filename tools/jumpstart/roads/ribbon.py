@@ -1969,8 +1969,8 @@ _RIM_FOREIGN_BAND_MODE = "reach"   # reach | inside (the shipped reading)
 # (-381,-710) 32.477 the rest.  The closure's band is measured from the
 # carriageway's square end -- the run past the end line where the cell is
 # within the edge of the centreline, else past the end's corner -- at that
-# end node's profile height, and ONLY for cells no run claims.  Every gate
-# the closure asks still applies: a raise over water is `water_fill`.
+# end node's profile height. The nearest carriageway wins: distant batter from
+# a returning branch must not displace the near bank end. Every gate still applies.
 RIM_BANK_END_DEPENDS_ON = ("the_carriageway's_square_end_at_a_withheld_clamp",
                            "the_run_past_that_end")
 _RIM_BANK_END_MODE = "claimed"   # claimed | unclaimed (the shipped reading)
@@ -4288,7 +4288,7 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
     # closure's band.  See RIM_CLOSURE_DEPENDS_ON.
     claim_of: dict[tuple[int, int], tuple[float, float]] = {}
     # ...AND, FOR THE CLOSURE ONLY, THE SQUARE END OF A RUN AT A BANK: the
-    # cells past it no run claims.  See RIM_BANK_END_DEPENDS_ON.
+    # keep the closer apron claim, without expanding the pavement or the rays.
     ends = (bank_ends(nodes, prof, br, terminal_caps=seg.get("terminal_caps"))
             if _RIM_BANK_END_MODE == "claimed" else [])
     grids: dict[tuple[int, int], tuple] = {}
@@ -4305,12 +4305,6 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
             nodes, prof, br, X, Z, reach, BATTER_GRADE, edge,
             terminal_caps=seg.get("terminal_caps"))
         comps[(zx, zz)] = comp
-        if ends:
-            RUN_E, Y_E = bank_end_run(ends, X, Z, edge)
-            for gy, gx in np.argwhere((LAT > reach) & (RUN_E <= batter_m)):
-                claim_of[(int(round(float(X[gy, gx]))),
-                          int(round(float(Z[gy, gx]))))] = (
-                    edge + float(RUN_E[gy, gx]), float(Y_E[gy, gx]))
         inband = np.argwhere(LAT <= reach)
         for gy, gx in inband:
             gy, gx = int(gy), int(gx)
@@ -4496,6 +4490,12 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
                        if ray_key_carries_bearing else 0)
             rays.setdefault((station, bearing), []).append(
                 (lat, zx, zz, gx, gy, wx, wz, y, generated, fx_, fz_))
+        if ends:
+            end_run, end_y = bank_end_run(ends, X, Z, edge)
+            for gy, gx in np.argwhere((end_run <= batter_m) & (edge + end_run < LAT)):
+                claim_of[(int(round(float(X[gy, gx]))),
+                          int(round(float(Z[gy, gx]))))] = (
+                    edge + float(end_run[gy, gx]), float(end_y[gy, gx]))
 
     # ---- pass 2: each ray, outward, once -------------------------------
     # RAYS WHOSE BIN RAN OUT, HELD BACK UNTIL EVERY BIN HAS BEEN WALKED.

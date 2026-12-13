@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- A bridge-bank apron takes precedence over a farther road shoulder at the
+  same terrain sample, without extending pavement or touching deck ground.
+
 - Road profile feedback can repair an unsafe terrain step whose binding
   height is several cells away, without moving pinned or earlier road
   terrain. The corrected profile still has to pass the ordered writer gates.
