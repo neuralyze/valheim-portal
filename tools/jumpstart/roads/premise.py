@@ -195,20 +195,44 @@ def assign_runs(seg: dict) -> dict[str, tuple[int, int] | None]:
     a confident wrong answer, which is the exact shape of the defect this
     module exists to stop.
 
-    So the population is READ FROM THE RIBBON'S OWN FLAGS: each crossing is
-    matched to the `is_bridge` run whose ENDS are nearest its own banks, one
-    run per crossing, and a crossing with no run left over gets `None` and
-    is reported UNJUDGED rather than guessed at.
+    Read the skipped population from the ribbon's flags. Touching spans
+    can form one continuous run; split it only when post-straightening
+    bank stations and coordinates account for the entire run, sharing
+    only bank stations. Otherwise use the legacy one-to-one run match.
     """
     runs = bridge_runs(seg)
     nodes = seg.get("nodes") or []
     crossings = [c for c in (seg.get("crossings") or ())
                  if (c.get("status") or "detected") != "reclassified"]
+    out: dict[str, tuple[int, int] | None] = {
+        c.get("crossing_id"): None for c in crossings}
+    used_run: set[int] = set()
+    exact = []
+    for c in crossings:
+        a, b = c.get("bank_a") or {}, c.get("bank_b") or {}
+        i, j = a.get("station"), b.get("station")
+        if (type(i) is int and type(j) is int and 0 <= i < j < len(nodes)
+                and tuple(a.get("xz") or ()) == tuple(nodes[i])
+                and tuple(b.get("xz") or ()) == tuple(nodes[j])):
+            exact.append((i, j, c.get("crossing_id")))
+    exact.sort(key=lambda span: (span[0], span[1]))
+    for r, (i, j) in enumerate(runs):
+        spans = [s for s in exact if i <= s[0] < s[1] <= j]
+        if (len(spans) > 1 and spans[0][0] == i and spans[-1][1] == j
+                and len({cid for _, _, cid in spans}) == len(spans)
+                and all(left[1] == right[0] for left, right in zip(spans, spans[1:]))):
+            used_run.add(r)
+            for a, b, cid in spans:
+                out[cid] = a, b
     pairs = []
     for c in crossings:
+        if out[c.get("crossing_id")] is not None:
+            continue
         ax, az = (c.get("bank_a") or {}).get("xz") or (None, None)
         bx, bz = (c.get("bank_b") or {}).get("xz") or (None, None)
         for r, (i, j) in enumerate(runs):
+            if r in used_run:
+                continue
             (px, pz), (qx, qz) = nodes[i], nodes[j]
             if ax is None or bx is None:
                 d = float("inf")
@@ -220,9 +244,6 @@ def assign_runs(seg: dict) -> dict[str, tuple[int, int] | None]:
                         + math.dist((bx, bz), (px, pz)))
             pairs.append((d, c.get("crossing_id"), r))
     pairs.sort()
-    out: dict[str, tuple[int, int] | None] = {
-        c.get("crossing_id"): None for c in crossings}
-    used_run: set[int] = set()
     for d, cid, r in pairs:
         if out.get(cid) is not None or r in used_run or d == float("inf"):
             continue
@@ -242,8 +263,8 @@ def crossing_stations(seg: dict, crossing: dict) -> list[int]:
     about ground 5 m off the road answers a different question confidently.
 
     And NOT `crossings[].stations` either - see `assign_runs`.  The
-    population that matters is exactly the stations the terrain writer was
-    made to skip, and the only record of that is `is_bridge` itself.
+    population that matters is the stations the terrain writer was made to
+    skip, with a continuous run split only at verified shared banks.
     """
     run = assign_runs(seg).get(crossing.get("crossing_id"))
     if run is None:
@@ -295,10 +316,9 @@ def measure(seg: dict, crossing: dict, bed_at) -> dict:
                  bool(stations) and list(recorded or ()) ==
                  [stations[0], stations[-1]]),
              worst_rows=rows[:8],
-             instrument="roads/premise.py::measure over the `is_bridge` run "
-                        "this crossing actually owns (NOT its stale "
-                        "stations[] field), applied bed = generated patch + "
-                        "the ledger's own deltas")
+             instrument="roads/premise.py::measure over owned ribbon-skipped "
+                        "stations, not detector-time indices; applied bed = "
+                        "generated patch + the ledger's own deltas")
     return v
 
 
@@ -758,12 +778,20 @@ def reclaim(seg: dict, verdict: dict, bed_at, *,
     import route as routemod                              # noqa: PLC0415
 
     cid = verdict["crossing_id"]
-    stations = crossing_stations(
-        seg, next(c for c in seg["crossings"]
-                  if c.get("crossing_id") == cid))
-    if not stations:
+    assigned = assign_runs(seg)
+    run = assigned.get(cid)
+    if run is None:
         raise SystemExit(f"{cid} claims no stations, so there is nothing to "
                          f"hand back to the ribbon")
+    i, j = run
+    neighbours = [other for other, spans in assigned.items()
+                  if other != cid and spans is not None
+                  and max(i, spans[0]) <= min(j, spans[1])]
+    if neighbours:
+        return dict(applied=False, crossing_id=cid, shared_with=neighbours,
+                    why="cannot reclaim one span of a shared bank; replan the "
+                        "connected spans without moving the retained bank")
+    stations = list(range(i, j + 1))
     g = float(grade_max if grade_max is not None else seg["grade_limit"])
     cf = float(cut_fill_max if cut_fill_max is not None
                else routemod.CUT_FILL_MAX)
@@ -1277,6 +1305,29 @@ def selftest() -> int:
     assert m["stations_recorded_agree"] is False, m
     assert m["judged"] and m["pass"], m
     assert m["bed_above_deck_samples"] == 0 and m["wet_samples"] == 7, m
+    ok += 1
+
+    # A continuous bridge mask can contain two physical spans sharing a
+    # bank. A buried second span must not be attributed to the first span.
+    shared = _seg_fixture([29.0] * 11, 32.5)
+    first, = shared["crossings"]
+    first.update(bank_a={"xz": shared["nodes"][0], "station": 0},
+                 bank_b={"xz": shared["nodes"][5], "station": 5})
+    second = dict(first, crossing_id="FIX-a-b-x02", stations=[91, 99],
+                  bank_a=first["bank_b"],
+                  bank_b={"xz": shared["nodes"][10], "station": 10})
+    shared["crossings"].append(second)
+    bed = _bed_from([29.0] * 8 + [33.0] + [29.0] * 2)
+    check = gate(shared, bed)
+    left, right = check["verdicts"]
+    assert left["pass"] and left["stations"] == [0, 5], left
+    assert right["judged"] and not right["pass"] and right["stations"] == [5, 10], right
+    snapshot = json.dumps(shared, sort_keys=True)
+    assert not reclaim(shared, right, bed)["applied"]
+    assert json.dumps(shared, sort_keys=True) == snapshot
+    # A stale current-bank index/coordinate pair cannot authorize the split.
+    second["bank_a"] = dict(second["bank_a"], station=4)
+    assert gate(shared, bed)["unjudged"] == 1
     ok += 1
 
     # 11. NEUTER: BELIEVE `stations[]` AND CLAMP IT, which is what the first

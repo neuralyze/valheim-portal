@@ -1340,6 +1340,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Adjacent bridge spans are measured separately at their verified shared
+  bank. Terrain reclassification cannot reclaim a neighbouring span's bank.
+
 - Large measured road-profile repairs keep their new readings active in
   the sparse exact solve, then check every original native constraint.
 
