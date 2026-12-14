@@ -2424,7 +2424,7 @@ def _chord_guidance_mask(corr, radii, endpoints):
 
 class _OwnProfileRefusal(ValueError):
     """A measured candidate, not the search domain, violates an owned profile."""
-    def __init__(self, refusal, *, candidate=None):
+    def __init__(self, refusal, *, candidate=None, ends=None):
         self.refusal = refusal
         self.candidate = candidate
         if candidate is not None:
@@ -2432,6 +2432,8 @@ class _OwnProfileRefusal(ValueError):
             hint = _grade_propagated_owned_hint(record, joint)
             if hint is not None:
                 record["profile_constraints"]["grade_propagated"] = hint
+                if ends and _fixed_entry_grade_conflict(record, ends):
+                    self.candidate = None
         super().__init__(refusal)
 
 
@@ -3051,9 +3053,8 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                     raise ValueError(owned["why"])
                 # Still try every other contact. Never send an immutable
                 # connector back as a cost for the free route to avoid.
-                fixed = _fixed_entry_grade_conflict(result, ends)
                 last_owned_refusal = _OwnProfileRefusal(
-                    owned["why"], candidate=None if fixed else (result, state))
+                    owned["why"], candidate=(result, state), ends=ends)
                 first_refusal = first_refusal or last_owned_refusal
                 if (first_guidable_refusal is None
                         and _refused_adjacency_candidate(last_owned_refusal) is not None):

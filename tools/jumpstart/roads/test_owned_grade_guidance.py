@@ -67,9 +67,12 @@ class OwnedTerrainContinuationTests(unittest.TestCase):
 
     def test_grade_inside_fixed_entry_cannot_be_repriced_as_free_terrain(self):
         record, joint, _ = self.fixture()
-        hint = N._grade_propagated_owned_hint(record, joint)
-        self.assertGreater(hint['grade_conflict']['shortfall_m'], 0.)
-        record['profile_constraints']['grade_propagated'] = hint
+        path = [(0., 0.), (6., 0.), (10., 0.)]
+        contact = dict(bank_path=path, xz=path[-1], owner={'node': 'declared-bank'})
+        refusal = N._OwnProfileRefusal('grade', candidate=(record, joint), ends={'a': contact})
+        self.assertIsNone(N._refused_adjacency_candidate(refusal))
+        self.assertGreater(record['profile_constraints']['grade_propagated']
+                           ['grade_conflict']['shortfall_m'], 0.)
         for end in ('a', 'b'):
             with self.subTest(end=end):
                 road = copy.deepcopy(record)
@@ -79,8 +82,7 @@ class OwnedTerrainContinuationTests(unittest.TestCase):
                     conflict['station'] = 15
                     conflict['grade_conflict']['stations'] = [17, 15]
                     conflict['grade_conflict']['declared_bank']['end'] = 'b'
-                path = [(0., 0.), (6., 0.), (10., 0.)]
-                contact = dict(bank_path=path, xz=path[-1], owner={'node': 'declared-bank'})
+                contact = dict(contact, bank_path=path)
                 self.assertTrue(N._fixed_entry_grade_conflict(road, {end: contact}))
                 self.assertFalse(N._fixed_entry_grade_conflict(road, {}))
                 contact['bank_path'] = path[:-1]
