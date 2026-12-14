@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from functools import partial
 from pathlib import Path
 from types import MappingProxyType
 
@@ -20,7 +21,10 @@ import worldseed
 from crossing_contract import (
     BANK_LEVEL_M, WIDTH_M, STATION_M, SIMPLIFY_TOL_M,
     bank_level_mask, deck_ground_mask, straighten, transverse_window)
-from crossing_sampling import TILE_PITCH_M, VerifiedVertices, generated_many
+from crossing_sampling import TILE_PITCH_M, VerifiedVertices, _SweepPrefixes, generated_many
+
+_NATIVE_SWEEP = transverse_window, transverse_window.__code__
+_NATIVE_GENERATED_MANY = generated_many, generated_many.__code__
 
 
 class CoverageError(ValueError):
@@ -59,6 +63,7 @@ class PhysicalFields:
         self._tiles = MappingProxyType({
             tile: tuple(entries) for tile, entries in self._tiles.items()})
         self._exact_tiles = self._tiles if exact_tiles else None
+        self._indexed_fields = self.fields
         self._vertices = VerifiedVertices()
 
     def _covering(self, x, z, tolerance=0.0):
@@ -149,6 +154,17 @@ class PhysicalFields:
                                dtype=bool).reshape(xs.shape)
         return values, covered
 
+    def _sample_sweep(self, prefixes, xs, zs):
+        native = self.sample_many
+        if (self._tiles is not self._exact_tiles or self.fields is not self._indexed_fields
+                or generated_many is not _NATIVE_GENERATED_MANY[0]
+                or generated_many.__code__ is not _NATIVE_GENERATED_MANY[1]
+                or type(self._vertices) is not VerifiedVertices
+                or any(getattr(getattr(self, name), "__func__", None) is not function
+                       or function.__code__ is not code for name, function, code in _SWEEP_METHODS)):
+            return native(xs, zs)
+        return prefixes.sample(self._tiles, native, xs, zs)
+
     def contains(self, x, z):
         x0, z0 = math.floor(x), math.floor(z)
         xs = (x0,) if x == x0 else (x0, x0+1)
@@ -206,8 +222,16 @@ class PhysicalFields:
             raise ValueError("fixed approach prefix must start at its owned bank")
         search_origin = actual if prefix is None else prefix[-1]
         goal_cell = corr.cell_of(*goal)
+        sample_many = self.sample_many
+        if (_trees is not None and type(self) is PhysicalFields
+                and transverse_window is _NATIVE_SWEEP[0]
+                and transverse_window.__code__ is _NATIVE_SWEEP[1]):
+            sweep = _trees.get("sweep_prefixes")
+            if sweep is None or sweep[0] is not self:
+                sweep = _trees["sweep_prefixes"] = (self, _SweepPrefixes())
+            sample_many = partial(self._sample_sweep, sweep[1])
         sampler = SimpleNamespace(bilinear=self.generated, contains=self.contains,
-                                  sample_many=self.sample_many)
+                                  sample_many=sample_many)
         width = max(WIDTH_M.values()) if width_m is None else width_m
         rounds = 0
         def refuse(reason):
@@ -1065,6 +1089,13 @@ class PhysicalFields:
             if not plan["ok"]:
                 return plan
         return self._evaluate_sides(span,tuple(plans),datum,SeatingRefusals(span,datum))
+
+
+_SWEEP_METHODS = tuple((method.__name__, method, method.__code__) for method in (
+    PhysicalFields.sample_many, PhysicalFields._native_generated_samples,
+    PhysicalFields.generated, PhysicalFields.contains, PhysicalFields.vertex,
+    PhysicalFields._covering
+))
 
 
 def constructed_geometry_cases():

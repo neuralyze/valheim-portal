@@ -218,6 +218,55 @@ class BankLevelRunTests(unittest.TestCase):
         self.assertAlmostEqual(physical._pair_height(pair, 31.75, 0.0), expected, places=12)
 
 
+class CrossingSweepTests(unittest.TestCase):
+    @staticmethod
+    def fixture():
+        axis = np.arange(65, dtype="<f4")
+        heights = np.frombuffer((35 + .25 * axis + axis[:, None]).tobytes(),
+                                dtype="<f4").reshape(65, 65)
+        biome = np.frombuffer(bytes(65 * 65), dtype="u1").reshape(65, 65)
+        field = F.Field("sweep", 0., 0., 32.5, 1., 65, heights, biome)
+        return P.PhysicalFields({field.id: field}, {}), field
+
+    def test_shared_prefix_does_not_hide_a_changed_shoulder_or_missing_tail(self):
+        physical, _ = self.fixture()
+        prefixes = P._SweepPrefixes()
+        x = np.array([[0.5, 1.5], [0.5, 1.5], [0.5, 1.5]])
+        z = np.array([[0., 0.], [1., 1.], [2., 2.]])
+        original, _ = physical._sample_sweep(prefixes, x, z)
+        changed = x.copy()
+        changed[-1, -1] = 4.5
+        values, covered = physical._sample_sweep(prefixes, changed, z)
+        expected, coverage = physical.sample_many(changed, z)
+        self.assertNotEqual(values[-1, -1], original[-1, -1])
+        self.assertEqual(values.tobytes(), expected.tobytes())
+        np.testing.assert_array_equal(covered, coverage)
+        absent = changed.copy()
+        absent[-1] = (55., -55.)
+        with self.assertRaisesRegex(P.CoverageError, r"vertex \(55, 2\)"):
+            physical._sample_sweep(prefixes, absent, z)
+
+    def test_new_frame_and_custom_sampler_cannot_reuse_old_heights(self):
+        physical, frame = self.fixture()
+        prefixes = P._SweepPrefixes()
+        x = np.array([[0., 1.], [0., 1.]])
+        z = np.array([[0., 0.], [1., 1.]])
+        original, _ = physical._sample_sweep(prefixes, x, z)
+        higher = (frame.h + 2.).tobytes()
+        frame.h = np.frombuffer(higher, dtype="<f4").reshape(frame.h.shape)
+        observed, _ = physical._sample_sweep(prefixes, x, z)
+        np.testing.assert_array_equal(observed, original + 2.)
+        frame.h = frame.h.copy()
+        frame.h += 1.
+        observed, _ = physical._sample_sweep(prefixes, x, z)
+        np.testing.assert_array_equal(observed, original + 3.)
+        physical.sample_many = lambda xs, zs: (
+            np.full(xs.shape, -12.), np.zeros(xs.shape, dtype=bool))
+        observed, covered = physical._sample_sweep(prefixes, x, z)
+        self.assertEqual(observed[0, 0], -12.)
+        self.assertFalse(covered.any())
+
+
 class DeclaredWetCrossingTests(unittest.TestCase):
     @staticmethod
     def fixture():

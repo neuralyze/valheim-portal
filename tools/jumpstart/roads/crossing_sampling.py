@@ -1,7 +1,7 @@
 """Exact native Heightmap sampling for crossing geometry."""
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from itertools import chain
 import math
 import sys
@@ -207,3 +207,69 @@ def generated_many(fields, tiles, xs, zs, error_type, *, vertices=None, numpy_su
             math.floor(float(x[end]))
             math.floor(float(z[end]))
     return result
+
+
+class _SweepPrefixes:
+    """Recent exact probe rows within one bank's native transverse sweeps.
+
+    The caller has exclusive use of the coordinates and outputs: the native
+    sweep creates the matrices and only reduces the sampled values. Errors are
+    never cached. Revalidate only frames that can cover the saved probes.
+    """
+
+    def __init__(self):
+        self._policy = None
+        self._recent = deque(maxlen=4)
+
+    def sample(self, tiles, native, xs, zs):
+        policy = (id(tiles), TILE_PITCH_M, _QUERY_CHUNK, generated_many,
+                  generated_many.__code__, _verified_vertices,
+                  _verified_vertices.__code__, _vertices, _vertices.__code__,
+                  _raise_vertex, _raise_vertex.__code__, VerifiedVertices.bind,
+                  VerifiedVertices.bind.__code__)
+        if policy != self._policy:
+            self._recent.clear()
+            self._policy = policy
+        if not xs.size or xs.size * 25 > 512 * 1024:
+            return native(xs, zs)
+
+        # Compare whole rows as bits: a similar centre or tangent can still
+        # move the last shoulder probe outside measured ground or into water.
+        row_type = np.dtype((np.void, xs.shape[1] * xs.itemsize))
+        x, z = xs.view(row_type).ravel(), zs.view(row_type).ravel()
+        count = len(x)
+        reused = 0
+        for old_x, old_z, values, covered, frames, binding in self._recent:
+            end = min(len(old_x), count)
+            if old_x.dtype != row_type or end <= reused:
+                continue
+            equal = (x[:end] == old_x[:end]) & (z[:end] == old_z[:end])
+            first_difference = int(np.argmin(equal))
+            prefix = end if equal[first_difference] else first_difference
+            if prefix <= reused or native_frame_binding(frames) != binding:
+                continue
+            if prefix == count:
+                return values[:count], covered[:count]
+            reused, cached = prefix, values
+        if reused:
+            suffix, suffix_covered = native(xs[reused:], zs[reused:])
+            values = np.empty(xs.shape, dtype=np.float64)
+            values[:reused], values[reused:] = cached[:reused], suffix
+            covered = np.empty(xs.shape, dtype=bool)
+            covered[:reused], covered[reused:] = True, suffix_covered
+        else:
+            values, covered = native(xs, zs)
+        # The native sampler reads only the integer corners of these probes.
+        # Include every overlapping frame in their bounding tiles.
+        left = math.floor(math.floor(xs.min()) / TILE_PITCH_M)
+        right = math.floor(math.ceil(xs.max()) / TILE_PITCH_M)
+        bottom = math.floor(math.floor(zs.min()) / TILE_PITCH_M)
+        top = math.floor(math.ceil(zs.max()) / TILE_PITCH_M)
+        if (right - left + 1) * (top - bottom + 1) <= 64:
+            frames = tuple({id(frame): frame
+                            for iz in range(bottom, top + 1) for ix in range(left, right + 1)
+                            for frame, *_ in tiles.get((ix, iz), ())}.values())
+            binding = native_frame_binding(frames)
+            if binding is not None:
+                self._recent.appendleft((x, z, values, covered, frames, binding))
+        return values, covered

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Bridge approach retries reuse identical transverse probes on unchanged
+  measured terrain. A changed shoulder or an unread tail still goes through
+  the native sampler; routing and writer limits do not change.
+
 ### Added
 
 - Production shore selection repeats the native terrain writer on genuine
