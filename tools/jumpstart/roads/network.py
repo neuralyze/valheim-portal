@@ -81,6 +81,7 @@ import boardwalk  # noqa: E402
 import arrival_geometry  # noqa: E402
 import road_requirements  # noqa: E402
 import profile_contract  # noqa: E402
+from native_profile_cache import NativeProfileFits  # noqa: E402
 from shore_progress import take_adjacency_checkpoint  # noqa: E402
 
 # Seed and world are RESOLVED, not literal: `--seed`/`--world` beat `$VH_SEED`/
@@ -10957,13 +10958,15 @@ def main(*, plan_state: dict | None = None) -> int:
         base_trim: dict | None = None
         try:
             fld_p = _measurement_field(flds, dict(edge, patch=patch))
+            # Bank-contact retries can revisit a profile hundreds of contacts later.
+            profile_fit = NativeProfileFits(routemod.fit_ladder, capacity=256)
             def first(*, trim=None, _fld=fld_p, _k=key, _e=edge):
                 def one(extra_guidance=None):
                     jo: dict = {}
                     return (build_segment(_fld, _e,
                                           corridors[_k], pois + census_pois,
                                           census=census, joint=jo, trim=trim,
-                                          line_out=searched,
+                                          line_out=searched, _profile_fit=profile_fit,
                                           extra_guidance=extra_guidance), jo)
                 return adjacency_reroute(corridors[_k], one)
             # A drowned footprint at a terminus is the terminal trim's to
@@ -11001,7 +11004,7 @@ def main(*, plan_state: dict | None = None) -> int:
                                          corridors[key], pois + census_pois,
                                          land_only=True, census=census,
                                          joint=joint, trim=base_trim,
-                                         line_out=searched)
+                                         line_out=searched, _profile_fit=profile_fit)
                     require_span_ceiling(land)
                 except DrownedFootprint:
                     raise
@@ -11082,7 +11085,7 @@ def main(*, plan_state: dict | None = None) -> int:
                                       land_only=_retry is not None,
                                       fixed_pts=fixed_pts, census=census, joint=j,
                                       extra_forbid=extra_forbid,
-                                      extra_guidance=guide,
+                                      extra_guidance=guide, _profile_fit=profile_fit,
                                       trim=trim, trim_applied=trim_applied,
                                       ceiling=ceiling,
                                       bank_contacts_excluded=bank_contacts_excluded))
@@ -11099,6 +11102,8 @@ def main(*, plan_state: dict | None = None) -> int:
         seg, joint = water_route(
             fld_p, corridors[key], seg, joint, build=leg_build,
             refusal=lambda cand: plan_refusal(cand, pois, SEED, fld=fld_p))
+        # The retained post-junction callback must not retain the solo fit cache.
+        profile_fit = None
         # WATER_REREMEDY_DEPENDS_ON: the leg's own remedies, kept with the
         # remedy its solo line took, for the pass after the joint solve.
         remedies[seg["id"]] = (fld_p, corridors[key],

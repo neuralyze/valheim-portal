@@ -14,8 +14,9 @@ class NativeProfileFits:
     change or retain the returned draft without affecting a later retry.
     """
 
-    def __init__(self, fit: Callable[..., dict]) -> None:
+    def __init__(self, fit: Callable[..., dict], *, capacity: int = 32) -> None:
         self._fit = fit
+        self._capacity = capacity
         self._results = OrderedDict()
 
     def __call__(self, t, s, lo, hi, free, ladder, *, pts, width_m, grade,
@@ -38,6 +39,6 @@ class NativeProfileFits:
                            grade=grade, batter_m=batter_m, lattice_m=lattice_m,
                            held=held, terminal_caps=terminal_caps)
         self._results[key] = deepcopy(result)
-        if len(self._results) > 32:
+        if len(self._results) > self._capacity:
             self._results.popitem(last=False)
         return result
