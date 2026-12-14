@@ -2011,11 +2011,16 @@ def _measure_writer_water(seg, patches, zones, pads, discs, placed):
               "verdict": "REFUSED" if (j_steps or sign["drained_samples"] or (
                   arrivals and _ARRIVAL_REFUSAL_MODE == "refuse"))
               else "CLEAR"}
+    # Unowned edges are real even when the provisional gate keeps the road.
+    # Count only rows neither owed to a pad nor already counted in steps.
+    earthwork_steps = (sum(lab == "earthwork" for _, lab in j_labels)
+                       if _PLAN_REFUSAL_MODE == "explained" else 0)
     return {
         "verdict": "REFUSED" if (steps or sign["drained_samples"] or (
             arrivals and _ARRIVAL_REFUSAL_MODE == "refuse")) else "CLEAR",
         "keyed_on": "route.WALKED_WET_DEPENDS_ON",
         "steps": steps,
+        "earthwork_steps": earthwork_steps,
         "worst_m": round(max((r["step_after_m"] for r in rows), default=0.0),
                          4),
         "worst_at": (max(rows, key=lambda r: r["step_after_m"])["rim_xz"]
@@ -2066,7 +2071,7 @@ def writer_water(seg: dict, fld, keepouts=None, *, _once=None) -> dict:
         return ww
     off = once({**seg, "connection_collar": False}, fld, keepouts)
     off["collar"] = False
-    return off if _water_score(off) < _water_score(ww) else ww
+    return off if _water_rank(off) < _water_rank(ww) else ww
 
 
 def _preview_water_reader():
@@ -2124,6 +2129,12 @@ def _water_score(ww: dict) -> int:
     return (int(ww["steps"]) + int(ww["drained"])
             + (len(ww.get("arrival_failures", []))
                if _ARRIVAL_REFUSAL_MODE == "refuse" else 0))
+
+
+def _water_rank(ww: dict) -> tuple[bool, int, int]:
+    """Rank measured alternatives, never promote a refused arm over a clear one."""
+    refused = _water_score(ww)
+    return bool(refused), refused + ww.get("earthwork_steps", 0), refused
 
 
 def judged_public(ww: dict) -> dict:
@@ -5264,7 +5275,9 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
         tried.append({"by": by, "steps": cw["steps"],
                       "drained": cw["drained"], "worst_m": cw["worst_m"],
                       "length_m": cand["length_m"]})
-        if _water_score(cw) < _water_score(best["ww"]):
+        if earthwork := cw.get("earthwork_steps"):
+            tried[-1]["earthwork_steps"] = earthwork
+        if _water_rank(cw) < _water_rank(best["ww"]):
             # Station-owned caps and frozen geometry belong to this repair,
             # not to a later genuine alignment/terminal search.
             search_kw = {k: v for k, v in kw.items()
@@ -8411,6 +8424,23 @@ def selftest_plan_refusal() -> int:
         got = writer_water({"id": "S7"}, None)
         want("clean with the collar: kept, and asked only once",
              (got["collar"], got["steps"], calls), (True, 0, [True]))
+        calls.clear()
+
+        def measured_arms(off_steps, off_earthwork):
+            def once(candidate, _field, _keepouts):
+                on = candidate.get("connection_collar", True)
+                calls.append(on)
+                return {"steps": 1 if on else off_steps, "drained": 0,
+                        "earthwork_steps": 8 if on else off_earthwork}
+            return once
+
+        got = writer_water({"id": "earthwork-rank"}, None, _once=measured_arms(2, 0))
+        want("provisional collar ranking includes unowned earthwork",
+             (got["collar"], got["steps"], calls), (False, 2, [True, False]))
+        calls.clear()
+        got = writer_water({"id": "earthwork-rank"}, None, _once=measured_arms(0, 30))
+        want("provisional ranking cannot prefer a refused arm over a clear one",
+             (got["collar"], got["steps"]), (False, 0))
     finally:
         _writer_water_once, _COLLAR_CHOICE_MODE = real_once, "best"
     print("case: a pad laid before the roads -- the portal hub (REQUIRED: its "

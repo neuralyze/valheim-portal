@@ -1340,6 +1340,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Road alignment and collar previews include unowned earthwork rim steps when
+  ranking measured alternatives. Pad obligations and the final emitted-terrain
+  gate are unchanged; preview ranking cannot authorize construction.
+
 - `tools/jumpstart/blueprints/solve_placements.py` (`LEVELLABLE_PAD_DEPENDS_ON`) — AN
   INSTALLATION IS WRITTEN WITH A PAD THE ENGINE CAN LEVEL, OR REFUSED WITH THE NUMBERS. The
   declared `footprint_m` pad is a floor (`flatten.PAD_EXTENT_DEPENDS_ON` `declared_pad`) and
