@@ -20,6 +20,8 @@ _NATIVE_STEP = _route.Corridor._step_cost
 _NATIVE_SEARCH = _route.Corridor.search
 _NATIVE_SEARCH_IMPL = _route.Corridor._search
 _NATIVE_ASTAR = _route.Corridor._astar
+_NATIVE_REACH = _route.Corridor.reach_terminals
+_NATIVE_PIECES = _route.Corridor.pieces
 _NATIVE_BLOCKED = _route.Corridor.blocked
 _NATIVE_CELL_WORLD = _route.Corridor.cell_world
 _NATIVE_CODES = (_NATIVE_STEP.__code__, _NATIVE_BLOCKED.__code__)
@@ -200,14 +202,33 @@ class TerminalSearch:
     """Reuse native search work within one leg's contact retries.
 
     Keep the first search cheap. Retries share directed edge prices, plus
-    a few exact A* results for alternating masks and guides. Snapping and
-    terminal-reach decisions remain live, and a new price pool clears paths.
+    exact A* results and weak-component labels. Terminal snapping, selection
+    and unread-rim checks remain live. A new price pool clears both caches.
     """
 
     def __init__(self):
         self._searched = False
         self._pool = None
         self._paths = deque(maxlen=4)
+        self._components = deque(maxlen=4)
+
+    def _terminal_pieces(self, mask):
+        import numpy as np
+
+        pieces = self._pool.corr.pieces
+        if mask is not None and (type(mask) is not np.ndarray
+                                 or mask.dtype != np.bool_
+                                 or mask.shape != (self._pool.corr.m,) * 2):
+            return pieces(mask)
+        for saved, labels in self._components:
+            if mask is saved or (mask is not None and saved is not None
+                                 and np.array_equal(mask, saved)):
+                return labels
+        labels = pieces(mask)
+        # Retain at most four small graphs; masks may be edited in place.
+        if labels.nbytes + (0 if mask is None else mask.nbytes) <= 8 * 1024 * 1024:
+            self._components.appendleft((None if mask is None else mask.copy(), labels))
+        return labels
 
     def __call__(self, corr, start, goal):
         search = corr.search
@@ -227,6 +248,7 @@ class TerminalSearch:
         if pool is None or not pool.matches_costs(corr):
             self._pool = None
             self._paths.clear()
+            self._components.clear()
             try:
                 self._pool = pool = EdgeCosts(corr, unpriced=True)
             except (ValueError, OverflowError):
@@ -253,13 +275,17 @@ class TerminalSearch:
             return corr._astar(a, b, edge_cost=step)
 
         import numpy as np
+        pieces = None
+        if (getattr(corr.reach_terminals, "__func__", None) is _NATIVE_REACH
+                and getattr(corr.pieces, "__func__", None) is _NATIVE_PIECES):
+            pieces = self._terminal_pieces
 
         inputs = (forbid, guide)
         arrays = tuple(data for data in inputs if data is not None)
         if (any(type(data) is not np.ndarray or data.shape != (corr.m, corr.m)
                 for data in arrays)
                 or sum(data.nbytes for data in arrays) > 2 * 1024 * 1024):
-            return corr._search(start, goal, astar)
+            return corr._search(start, goal, astar, _pieces=pieces)
 
         def retained_astar(a, b):
             for s, g, saved, path in reversed(self._paths):
@@ -274,7 +300,7 @@ class TerminalSearch:
             self._paths.append((a, b, saved, None if path is None else tuple(path)))
             return path
 
-        return corr._search(start, goal, retained_astar)
+        return corr._search(start, goal, retained_astar, _pieces=pieces)
 
 
 def approach_tree(trees, corr, start, *, base):

@@ -513,16 +513,17 @@ class Corridor:
 
     def reach_terminals(self, s: tuple[int, int], g: tuple[int, int],
                         start_xz, goal_xz,
-                        search_m: float = SNAP_M) -> dict | None:
+                        search_m: float = SNAP_M, *, _pieces=None) -> dict | None:
         """TERMINAL_REACH_DEPENDS_ON: the end to move and where, or None when
         the rule does not apply (see the block above the class)."""
-        full = self.pieces(self.forbid)
+        pieces = self.pieces if _pieces is None else _pieces
+        full = pieces(self.forbid)
         ls, lg = int(full[s]), int(full[g])
         if ls == lg:
             return None
         keep = (None if self.forbid is None or self.unread is None
                 else self.forbid & self.unread)
-        lifted = self.pieces(keep)
+        lifted = pieces(keep)
         if lifted[s] < 0 or lifted[s] != lifted[g]:
             return None
         n_s, n_g = int((full == ls).sum()), int((full == lg).sum())
@@ -659,13 +660,15 @@ class Corridor:
     def search(self, start_xz: tuple[float, float], goal_xz: tuple[float, float]) -> list[tuple[float, float]]:
         return self._search(start_xz, goal_xz, self._astar)
 
-    def _search(self, start_xz, goal_xz, astar):
+    def _search(self, start_xz, goal_xz, astar, *, _pieces=None):
         self.last_terminal = None
         s = self.nearest_allowed(*start_xz)
         g = self.nearest_allowed(*goal_xz)
         path = astar(s, g)
         if path is None and _TERMINAL_REACH_MODE == "reachable":
-            moved = self.reach_terminals(s, g, start_xz, goal_xz)
+            reach = self.reach_terminals
+            moved = (reach(s, g, start_xz, goal_xz) if _pieces is None
+                     else reach(s, g, start_xz, goal_xz, _pieces=_pieces))
             if moved is not None:
                 if moved["end"] == "goal":
                     g = moved["cell"]

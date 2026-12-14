@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Road contact retries reuse exact route-component labels for unchanged
+  terrain and masks, while still rechecking terminal snaps and unread rims.
+
 - Road writer rim checks reuse exact generated and finished terrain reads
   within one post-stamp measurement, without reusing them for arrivals.
 
