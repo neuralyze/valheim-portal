@@ -1340,6 +1340,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Road profile fitting receives terrain conflicts from protected points of
+  interest and placed objects inside the nominal earthwork reach. The writer
+  still refuses to move protected ground and checks the emitted terrain.
+
 - Road alignment and collar previews include unowned earthwork rim steps when
   ranking measured alternatives. Pad obligations and the final emitted-terrain
   gate are unchanged; preview ranking cannot authorize construction.

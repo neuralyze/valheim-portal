@@ -244,6 +244,30 @@ class CoupledRimTests(unittest.TestCase):
         self.assertGreater(judge()['caused'], 0)
         self.assertFalse(stats['rim_closure'].get('profile_targets'))
 
+    def test_static_protection_inside_earthwork_retargets_only_the_road(self):
+        ground_pin, core = (0, 0), (2, 0)
+        ground = lambda x, z: 42. - .7 * min(2., max(0., x))
+
+        def surface(y, cause):
+            return self.setup_surface(
+                ground, {core: y}, {ground_pin: (5., y), (1, 0): (4., y), core: (0., y)},
+                road=(core,), refuse=lambda x, z, g, d: cause if (x, z) == ground_pin else None,
+                max_rounds=0)
+
+        for cause in ('poi', 'protected', 'placed'):
+            with self.subTest(cause=cause):
+                after, judge, close, stats, _, _ = surface(40., cause)
+                close()
+                self.assertGreater(judge()['caused'], 0)
+                self.assertEqual(after(*ground_pin), 42.)
+                target, = stats['rim_closure'].get('profile_targets', ())
+                self.assertEqual(target['xz'], core)
+                self.assertAlmostEqual(target['delta_m'], 2. - 2. * J.SLIDE_PER_M)
+                reread, rerender, reclose, _, _, _ = surface(40. + target['delta_m'] + .001, cause)
+                reclose()
+                self.assertEqual(rerender()['caused'], 0)
+                self.assertEqual(reread(*ground_pin), 42.)
+
 
 class EmittedRimTests(unittest.TestCase):
     class Predecessor:

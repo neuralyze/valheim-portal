@@ -2308,6 +2308,16 @@ def close_rim(comps: dict, patches: dict, batter_at: dict, road_cells: set,
         candidate.update(encoded)
         return True
 
+    def profile_ground_pin(c):
+        # A nominal batter claim may overlap immutable ground. Only a known
+        # static refusal can make an unmodified, in-reach sample a profile pin.
+        if c in road_cells:
+            return False
+        g = generated(*c)
+        return g is not None and (c not in claim_of or
+                                   refuse(float(c[0]), float(c[1]), g, 0.0)
+                                   in ("poi", "protected", "placed"))
+
     written = set(batter_at) | set(road_cells)
     ring = {(c[0] + dx, c[1] + dz) for c in written
             for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1))}
@@ -2335,14 +2345,15 @@ def close_rim(comps: dict, patches: dict, batter_at: dict, road_cells: set,
         coupled["outcomes"][status] = coupled["outcomes"].get(status, 0) + 1
         if status == "blocked":
             high, low, gap = result["conflict"]
-            # Only move a sample authored by this carriageway, against
-            # measured ground outside the component and this road's reach.
+            # Ask the carriageway profile to meet measured immutable ground;
+            # never move that ground or a separate owner's surface.
             for core, ground, delta in ((low, high, gap), (high, low, -gap)):
                 if (core in road_cells and after(core) is not None
-                        and ground not in result["cells"] and ground not in claim_of
+                        and ground not in result["cells"]
                         and after(ground) is None and foreign(*core) is None
                         and foreign(*ground) is None and (fixed_at is None
-                            or (fixed_at(*core) is None and fixed_at(*ground) is None))):
+                            or (fixed_at(*core) is None and fixed_at(*ground) is None))
+                        and profile_ground_pin(ground)):
                     blocked_profiles.append((c, core, delta))
         for cell, target in result["assignment"].items():
             cur = height(cell)
