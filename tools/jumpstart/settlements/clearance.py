@@ -78,6 +78,7 @@ import argparse
 import json
 import math
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -565,6 +566,18 @@ def scoped_locations(seed: str | None = None) -> tuple[Path, Locations]:
     """Use the same decoded dump for seed validation and clearance."""
     path, data = _location_resolver().read_location_dump(seed)
     return path, _locations(path, data)
+
+
+def _writer_locations() -> Locations:
+    """Reuse clearance only for the same resolved seed and exact input bytes."""
+    path, seed = _location_resolver()._location_input(None)
+    return _writer_snapshot(path, seed, path.read_bytes())
+
+
+@lru_cache(maxsize=1)
+def _writer_snapshot(path: Path, seed: str, raw: bytes) -> Locations:
+    data = _location_resolver()._checked_location_document(path, raw.decode("utf-8"), seed)
+    return _locations(path, data)
 
 
 def _locations(path: str | Path, d: dict) -> Locations:

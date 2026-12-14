@@ -178,6 +178,11 @@ def location_dump(seed: str | None = None, roots=None) -> Path:
 def read_location_dump(seed: str | None = None, roots=None, *,
                        path: Path | None = None) -> tuple[Path, dict]:
     """Return the exact decoded population whose seed was checked."""
+    path, want = _location_input(seed, roots, path)
+    return path, _checked_location_document(path, path.read_text(), want)
+
+
+def _location_input(seed, roots=None, path=None) -> tuple[Path, str]:
     scope = _worldseed()
     want = seed or scope.seed()
     override = os.environ.get(scope.ENV_LOCATIONS) if roots is None else None
@@ -190,14 +195,18 @@ def read_location_dump(seed: str | None = None, roots=None, *,
                 f"REFUSING: scoped location dump for seed {want!r} is missing: {path}")
     else:
         path = dump_for_seed(want, DUMP_ROOTS if roots is None else roots)
-    data = json.loads(path.read_text())
-    scope.require_scope(
+    return path, want
+
+
+def _checked_location_document(path: Path, text: str, seed: str) -> dict:
+    data = json.loads(text)
+    _worldseed().require_scope(
         "location dump", path, found_seed=dump_seed(data),
-        seed_=want,
+        seed_=seed,
         produced_by="Settlements' LocScan.cs over a generated world; a dump is "
                     "a function of the SEED alone, so any world on this seed "
                     "will do")
-    return path, data
+    return data
 
 
 def _worldseed():

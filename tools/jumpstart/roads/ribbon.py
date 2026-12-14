@@ -6026,7 +6026,7 @@ def poi_standoff_discs(zones: list[tuple[int, int]], pad_m: float = 64.0
     sys.path.insert(0, str(JUMPSTART / "settlements"))
     import clearance
 
-    _, L = clearance.scoped_locations()
+    L = clearance._writer_locations()
     xs = [zx * tcdata.ZONE_SIZE for zx, _ in zones]
     zs = [zz * tcdata.ZONE_SIZE for _, zz in zones]
     return L.keepout_discs(min(xs) - pad_m, max(xs) + pad_m,

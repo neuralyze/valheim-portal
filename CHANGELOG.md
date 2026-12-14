@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Road writer keep-outs reuse decoded location geometry only when the
+  resolved seed, path, and file bytes still match.
+
 - Road contact retries reuse exact route-component labels for unchanged
   terrain and masks, while still rechecking terminal snaps and unread rims.
 

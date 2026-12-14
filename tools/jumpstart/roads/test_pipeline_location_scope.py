@@ -69,6 +69,20 @@ class PipelineLocationScopeTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, 'foreign-seed'):
                 ribbon.poi_standoff_discs([(0, 0)])
 
+    def test_batter_rereads_replaced_bytes_and_rechecks_the_requested_seed(self):
+        import ribbon
+
+        self.write_dump(self.dump, self.scope.seed, 'MeasuredKeepout')
+        with patch.dict(os.environ, self.scope.env(), clear=True):
+            self.assertEqual(ribbon.poi_standoff_discs([(0, 0)])[0][:2], (17., -25.))
+            before = self.dump.stat()
+            self.dump.write_bytes(self.dump.read_bytes().replace(b'17.0', b'27.0'))
+            os.utime(self.dump, ns=(before.st_atime_ns, before.st_mtime_ns))
+            self.assertEqual(ribbon.poi_standoff_discs([(0, 0)])[0][:2], (27., -25.))
+            with patch.dict(os.environ, {'VH_SEED': 'another-seed'}):
+                with self.assertRaisesRegex(SystemExit, 'another-seed'):
+                    ribbon.poi_standoff_discs([(0, 0)])
+
 
 if __name__ == '__main__':
     unittest.main()
