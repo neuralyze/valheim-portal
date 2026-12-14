@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Road writer rim checks reuse exact generated and finished terrain reads
+  within one post-stamp measurement, without reusing them for arrivals.
+
 - Road rim shaping reuses immutable foundation ownership within each stamp,
   while continuing to read live heights normally.
 

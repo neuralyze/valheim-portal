@@ -1895,6 +1895,8 @@ def _writer_water_once(seg: dict, fld, keepouts=None, *, measure=None) -> dict:
 
 
 def _measure_writer_water(seg, patches, zones, pads, discs, placed):
+    from functools import cache                           # noqa: PLC0415
+    from heights import Patch                             # noqa: PLC0415
     import ribbon as ribbonmod                             # noqa: PLC0415
     J = routemod._junction()
     comps, st = ribbonmod.stamp(seg, patches, list(zones), pads,
@@ -1906,11 +1908,11 @@ def _measure_writer_water(seg, patches, zones, pads, discs, placed):
     def unchanged(_x, _z):
         return 0.0
 
-    def finished(sx, sz):
+    def finished(sx, sz, read_ground=ground):
         pad_y = pads.finished_y(sx, sz)
         if pad_y is not None:
             return pad_y
-        return ribbonmod.rim_height_after(sx, sz, ground(sx, sz), comps, unchanged)
+        return ribbonmod.rim_height_after(sx, sz, read_ground(sx, sz), comps, unchanged)
     tol = ribbonmod.appliedmod.AUTHOR_TOLERANCE_M
     taken_after: dict[tuple[int, int], float] = {}
     taken_gen: dict[tuple[int, int], float] = {}
@@ -1924,11 +1926,24 @@ def _measure_writer_water(seg, patches, zones, pads, discs, placed):
             taken_after[sx, sz], taken_gen[sx, sz] = after, g
         elif after != g:
             minor_after[sx, sz] = after
-    rim = J.rim_transfer(
-        taken_after, lambda sx, sz: ground(float(sx), float(sz)), None,
-        top=1_000_000,
-        minor_after=minor_after,
-        height_after=finished)
+
+    def measure_rim():
+        def height_now(sx, sz):
+            return ground(float(sx), float(sz))
+
+        height_after = finished
+        # Only native immutable post-stamp surfaces permit read elision.
+        # Keep custom patch/pad instruments and later arrivals uncached.
+        if (type(pads) is ribbonmod.PadKeepOut and "finished_y" not in getattr(pads, "__dict__", {})
+                and type(patches) is dict
+                and all(type(patch) is Patch and "at" not in getattr(patch, "__dict__", {})
+                        for patch in patches.values())):
+            height_now = cache(ground)
+            height_after = cache(partial(finished, read_ground=height_now))
+        return J.rim_transfer(taken_after, height_now, None, top=1_000_000,
+                              minor_after=minor_after, height_after=height_after)
+
+    rim = measure_rim()
     refused_at = ribbonmod.refused_at_of(st)
     plane_at: dict[tuple[int, int], float] = {}
     for wx, wz, cause, h in st["clip_at"] + st["closure_refused_at"]:
