@@ -125,6 +125,38 @@ class ProtectedFeedbackTests(unittest.TestCase):
         np.testing.assert_array_equal(corr.forbid, physical)
         self.assertIsNone(corr.guidance)
 
+    def test_shared_final_spur_prices_the_other_hairpin_foot(self):
+        corr, build, a, b = self._numeric_hairpin(endpoint=(-48., 2.))
+        ii, jj = np.mgrid[:corr.m, :corr.m]
+        x, z = corr.x0 + jj * corr.cell_m, corr.z0 + ii * corr.cell_m
+        # Both routes share the last 22 m. Pricing the terminal alone can
+        # never make the longer-cost western route beat the eastern loop.
+        west = (x == -72.) & (z >= -48.) & (z <= 72.)
+        west |= (z == 72.) & (x >= -72.) & (x <= -48.)
+        west |= (x == -48.) & (z >= 24.) & (z <= 72.)
+        allowed = west | ((z == -48.) & (x >= -72.) & (x <= -48.))
+        allowed |= (x == -48.) & (z >= -48.) & (z <= -6.)
+        allowed |= (z == -6.) & (abs(x) <= 48.)
+        allowed |= (x == 48.) & (z >= -6.) & (z <= 24.)
+        allowed |= (z == 24.) & (x >= -48.) & (x <= 48.)
+        allowed |= (x == -48.) & (z >= 2.) & (z <= 24.)
+        corr.forbid = ~allowed
+        corr.soft = np.where(west & (abs(z) < 18.), 10., 0.)
+        initial = build()
+        witness = initial[0]['self_adjacency']['worst_before']
+        self.assertIn(list(b), witness['xz'])
+
+        def search(guidance):
+            if guidance[corr.cell_of(*b)] > 1.:
+                self.assertGreater(guidance[corr.cell_of(-48., -6.)], 0.,
+                                   'only the common terminal was repriced')
+            return build(extra_guidance=guidance)
+
+        result, _ = net.adjacency_reroute(corr, search, initial=initial)
+        self.assertIsNone(net.self_adjacency_rejection(result))
+        self.assertEqual((tuple(result['nodes'][0]), tuple(result['nodes'][-1])), (a, b))
+        self.assertTrue(all(p[0] <= -48. for p in result['nodes']))
+
     def test_interrupted_owned_retry_resumes_without_repricing_completed_paths(self):
         from shore_progress import ShoreProgress
 
@@ -227,7 +259,7 @@ class ProtectedFeedbackTests(unittest.TestCase):
         np.testing.assert_array_equal(corr.forbid, physical)
         self.assertIsNone(corr.guidance)
 
-    def _numeric_hairpin(self, *, near_terminal=False, outer_cost=0.):
+    def _numeric_hairpin(self, *, near_terminal=False, outer_cost=0., endpoint=None):
         corr = _corridor()
         ii, jj = np.mgrid[:corr.m, :corr.m]
         xx, zz = corr.x0 + jj * corr.cell_m, corr.z0 + ii * corr.cell_m
@@ -249,7 +281,7 @@ class ProtectedFeedbackTests(unittest.TestCase):
         corr.forbid = ~allowed
         corr.soft = np.where((abs(zz) == 72.) | (xx == 72.), outer_cost, 0.)
         a = (-72., -48.)
-        b = (-48., 8.) if near_terminal else (-72., 48.)
+        b = endpoint or ((-48., 8.) if near_terminal else (-72., 48.))
         grade, reach, lattice = net.writer_batter()
 
         def build(*, extra_forbid=None, extra_guidance=None,
