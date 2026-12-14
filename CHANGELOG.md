@@ -1340,6 +1340,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Large measured road-profile repairs keep their new readings active in
+  the sparse exact solve, then check every original native constraint.
+
 - `tools/jumpstart/blueprints/solve_placements.py` (`LEVELLABLE_PAD_DEPENDS_ON`) — AN
   INSTALLATION IS WRITTEN WITH A PAD THE ENGINE CAN LEVEL, OR REFUSED WITH THE NUMBERS. The
   declared `footprint_m` pad is a floor (`flatten.PAD_EXTENT_DEPENDS_ON` `declared_pad`) and
