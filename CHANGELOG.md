@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Road rim shaping reuses immutable foundation ownership within each stamp,
+  while continuing to read live heights normally.
+
 - Road grading indexes unbuilt foundation footprints by terrain tile
   without changing ownership, writer tolerance, or emitted terrain.
 

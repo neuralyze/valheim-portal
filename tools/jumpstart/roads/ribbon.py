@@ -62,6 +62,7 @@ import re
 import shutil
 import struct
 import sys
+from functools import cache
 from pathlib import Path
 
 import numpy as np
@@ -5470,10 +5471,16 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
     # derived against a second copy of tan(38 deg) would pass a check keyed
     # on the first only by luck.  See TOE_FEATHER_DEPENDS_ON.
     if feather_toe_on:
+        # Ownership from the compiler's fixed pad snapshot is immutable
+        # across feathering and rim closure. Keep live height reads uncached.
+        fixed_pad_owner = pad_keepouts.contains
+        if type(pad_keepouts) is PadKeepOut:
+            fixed_pad_owner = cache(fixed_pad_owner)
+
         def protected_surface_y(sx: int, sz: int) -> float | None:
             # The reservation prohibits a write; it does not lay the pad.
             # Only arrival shaping may use a prospective foundation datum.
-            if pad_keepouts.contains(sx, sz) is None:
+            if fixed_pad_owner(sx, sz) is None:
                 return None
             x, z = float(sx), float(sz)
             g = appliedmod.generated_at(patches, x, z)
