@@ -1340,6 +1340,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Large measured road-profile repairs keep their new readings active in
+  the sparse exact solve, then check every original native constraint.
+
 - Road profile fitting receives terrain conflicts from protected points of
   interest and placed objects inside the nominal earthwork reach. The writer
   still refuses to move protected ground and checks the emitted terrain.

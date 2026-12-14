@@ -139,7 +139,7 @@ def refit_native_profile(seg: dict, claims: list[dict]) -> dict:
             proposal = route._exact_reading_profile(
                 profile, inputs["lo"], inputs["hi"],
                 [(0, len(arcs), float(inputs["rung"]) * arcs)],
-                matrix, lower, upper)
+                matrix, lower, upper, coupled_readings=len(claims))
         except ValueError as exc:
             return {**base, "why": "native exact profile solver failed: " + str(exc)
                     + "; no physical infeasibility has been proved",
