@@ -4975,10 +4975,9 @@ def adjacency_reroute(corr: routemod.Corridor, one, *,
                 return None
             later = 0 if arcs[0] > arcs[1] else 1
             point = list(map(float, worst[later]))
-            # A common final spur pays the same endpoint cost on every
-            # approach. If that foot recurs, also try moving its partner.
-            if (hints and hints[-1]["xz"] == point
-                    and tuple(point) == tuple(last["nodes"][-1])):
+            # Every approach can share a spur, including its interior.
+            # Alternate feet when the same branch keeps paying the penalty.
+            if hints and hints[-1]["xz"] == point:
                 partner = list(map(float, worst[1 - later]))
                 if tuple(partner) != tuple(last["nodes"][0]):
                     point = partner

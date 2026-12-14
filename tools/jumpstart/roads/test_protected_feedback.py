@@ -126,13 +126,20 @@ class ProtectedFeedbackTests(unittest.TestCase):
         self.assertIsNone(corr.guidance)
 
     def test_shared_final_spur_prices_the_other_hairpin_foot(self):
-        corr, build, a, b = self._numeric_hairpin(endpoint=(-48., 2.))
+        self._check_shared_spur((-48., 2.))
+
+    def test_shared_interior_spur_prices_the_other_hairpin_foot(self):
+        self._check_shared_spur((-54., 2.))
+
+    def _check_shared_spur(self, endpoint):
+        corr, build, a, b = self._numeric_hairpin(endpoint=endpoint)
         ii, jj = np.mgrid[:corr.m, :corr.m]
         x, z = corr.x0 + jj * corr.cell_m, corr.z0 + ii * corr.cell_m
-        # Both routes share the last 22 m. Pricing the terminal alone can
+        # Both routes share at least 22 m. Pricing the shared spur alone can
         # never make the longer-cost western route beat the eastern loop.
-        west = (x == -72.) & (z >= -48.) & (z <= 72.)
-        west |= (z == 72.) & (x >= -72.) & (x <= -48.)
+        west = (x == -84.) & (z >= -48.) & (z <= 72.)
+        west |= (z == -48.) & (x >= -84.) & (x <= -72.)
+        west |= (z == 72.) & (x >= -84.) & (x <= -48.)
         west |= (x == -48.) & (z >= 24.) & (z <= 72.)
         allowed = west | ((z == -48.) & (x >= -72.) & (x <= -48.))
         allowed |= (x == -48.) & (z >= -48.) & (z <= -6.)
@@ -140,16 +147,18 @@ class ProtectedFeedbackTests(unittest.TestCase):
         allowed |= (x == 48.) & (z >= -6.) & (z <= 24.)
         allowed |= (z == 24.) & (x >= -48.) & (x <= 48.)
         allowed |= (x == -48.) & (z >= 2.) & (z <= 24.)
+        allowed |= (z == 2.) & (x >= b[0]) & (x <= -48.)
         corr.forbid = ~allowed
         corr.soft = np.where(west & (abs(z) < 18.), 10., 0.)
         initial = build()
         witness = initial[0]['self_adjacency']['worst_before']
-        self.assertIn(list(b), witness['xz'])
+        later = witness['xz'][np.argmax(witness['foot_arc_m'])]
+        self.assertEqual(later == list(b), b == (-48., 2.))
 
         def search(guidance):
-            if guidance[corr.cell_of(*b)] > 1.:
+            if guidance[corr.cell_of(*later)] > 1.:
                 self.assertGreater(guidance[corr.cell_of(-48., -6.)], 0.,
-                                   'only the common terminal was repriced')
+                                   'only the common spur was repriced')
             return build(extra_guidance=guidance)
 
         result, _ = net.adjacency_reroute(corr, search, initial=initial)
