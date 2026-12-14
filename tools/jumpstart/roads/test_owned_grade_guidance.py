@@ -65,6 +65,28 @@ class OwnedTerrainContinuationTests(unittest.TestCase):
         for key, original in before.items():
             np.testing.assert_array_equal(joint[key], original)
 
+    def test_grade_inside_fixed_entry_cannot_be_repriced_as_free_terrain(self):
+        record, joint, _ = self.fixture()
+        hint = N._grade_propagated_owned_hint(record, joint)
+        self.assertGreater(hint['grade_conflict']['shortfall_m'], 0.)
+        record['profile_constraints']['grade_propagated'] = hint
+        for end in ('a', 'b'):
+            with self.subTest(end=end):
+                road = copy.deepcopy(record)
+                if end == 'b':
+                    road['nodes'].reverse()
+                    conflict = road['profile_constraints']['grade_propagated']
+                    conflict['station'] = 15
+                    conflict['grade_conflict']['stations'] = [17, 15]
+                    conflict['grade_conflict']['declared_bank']['end'] = 'b'
+                path = [(0., 0.), (6., 0.), (10., 0.)]
+                contact = dict(bank_path=path, xz=path[-1], owner={'node': 'declared-bank'})
+                self.assertTrue(N._fixed_entry_grade_conflict(road, {end: contact}))
+                self.assertFalse(N._fixed_entry_grade_conflict(road, {}))
+                contact['bank_path'] = path[:-1]
+                self.assertFalse(N._fixed_entry_grade_conflict(road, {end: contact}))
+                self.assertEqual(road['profile_constraints']['verdict'], 'REFUSED')
+
     def test_free_or_held_terrain_never_fabricates_movable_hint(self):
         for flags in ({'free': True}, {'held': True}):
             with self.subTest(**flags):

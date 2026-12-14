@@ -2704,6 +2704,29 @@ def _owned_approach_stations(path):
 
 
 
+def _fixed_entry_grade_conflict(record, ends):
+    """A different A* interior cannot change two stations on the same owned spur."""
+    hint = record["profile_constraints"].get("grade_propagated")
+    if not hint:
+        return False
+    conflict = hint["grade_conflict"]
+    if "movable_terrain" not in conflict:
+        return False
+    bank = conflict["declared_bank"]
+    end = bank["end"]
+    contact = ends.get(end)
+    if not isinstance(contact, dict) or contact["owner"]["node"] != bank["node"]:
+        return False
+    stations = _owned_approach_stations(contact["bank_path"])
+    nodes = record["nodes"]
+    n = len(stations)
+    first = 0 if end == "a" else len(nodes) - n
+    if not all(first <= k < first + n for k in conflict["stations"]):
+        return False
+    actual = nodes[:n] if end == "a" else nodes[-n:][::-1]
+    return np.array_equal(actual, stations)
+
+
 def _bank_path_allowed(corr, path, extra_forbid, *, shore=False, base_forbid=None):
     """Only an exact shore path can replace generator A* slack with distance."""
     base = corr.forbid if base_forbid is None else base_forbid
@@ -3026,7 +3049,11 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
             if owned is not None and result.get("abutments"):
                 if fixed_pts is not None:
                     raise ValueError(owned["why"])
-                last_owned_refusal = _OwnProfileRefusal(owned["why"], candidate=(result, state))
+                # Still try every other contact. Never send an immutable
+                # connector back as a cost for the free route to avoid.
+                fixed = _fixed_entry_grade_conflict(result, ends)
+                last_owned_refusal = _OwnProfileRefusal(
+                    owned["why"], candidate=None if fixed else (result, state))
                 first_refusal = first_refusal or last_owned_refusal
                 if (first_guidable_refusal is None
                         and _refused_adjacency_candidate(last_owned_refusal) is not None):
