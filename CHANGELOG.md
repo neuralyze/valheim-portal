@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Native shore previews can retry a refused ordered stamp using measured
+  unowned rim edges as finite route costs. The retry keeps both stationed
+  landings and their datums fixed, leaves hard exclusions intact, and returns
+  a candidate for the same ordered writer checks, not approval to build.
+
 - Production shore selection repeats the native terrain writer on genuine
   integer Heightmap patches with the writer's POI discs. A profile-clear
   candidate uses the existing native alignment/trim/ceiling continuation

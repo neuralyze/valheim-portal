@@ -158,6 +158,18 @@ class NativeShorePreviewTests(unittest.TestCase):
         json.dumps(result, allow_nan=False)
         yaml.safe_dump(result)
 
+    def test_ordered_rim_retry_does_not_return_the_refused_lane(self):
+        graph, surface, source = mixed_channel_fixture(inland_channel=False)
+        preview = NativeShorePreview()
+        baseline = native_call(preview, graph, surface, source)['native_approach']
+        # The single allowed lane cannot evade a cost, and must not return
+        # its same refused geometry as a remedy.
+        failed = dict(verdict='REFUSED', rim_samples_unreadable=0, caused_rows=[
+            dict(rim_xz=(0, -50), rim_authored_by=None),
+        ])
+        self.assertIsNone(native_call(preview, graph, surface, source,
+                                      ordered_refusal=(baseline, failed)))
+
     def test_coarse_bank_contact_retains_a_feasible_native_profile(self):
         graph, surface, source = mixed_channel_fixture(
             inland_channel=False, cell_m=4.)

@@ -24,6 +24,45 @@ from native_profile_cache import NativeProfileFits
 from shore_sampling import MissingGeneratedCoverage
 
 
+def _landing_signature(road):
+    """The exact stationed endpoints and all vertices in their level runs."""
+    nodes = road["nodes"]
+    levels = road["profile_y"]
+    held = road["native_profile_model"]["inputs"]["held"]
+    lengths = {bank["end"]: bank["level_run_m"] for bank in road["abutments"]}
+    signature = []
+    for end, indices in (("a", range(len(nodes))), ("b", range(len(nodes) - 1, -1, -1))):
+        distance = 0.0
+        previous = None
+        landing = []
+        for i in indices:
+            point = tuple(nodes[i])
+            if previous is not None:
+                distance += math.dist(previous, point)
+            if distance > lengths.get(end, 0.0) + 1e-8:
+                break
+            landing.append((point, levels[i], held[i]))
+            previous = point
+        signature.append(tuple(landing))
+    return tuple(signature)
+
+
+def _ordered_rim_guidance(kernel, corridor, road, rim, landings):
+    """Use measured failures as finite routing costs, never new exclusions."""
+    if rim["verdict"] != "REFUSED" or rim["rim_samples_unreadable"]:
+        return None
+    radius = corridor.cell_m + kernel.routemod.footprint_half_m(road["width_m"])
+    points = {tuple(row["rim_xz"]) for row in rim["caused_rows"]
+              if row["rim_authored_by"] is None}
+    fixed = tuple(point for landing in landings for point, _, _ in landing)
+    discs = [(x, z, radius) for x, z in sorted(points)
+             if all(math.dist((x, z), point) > radius for point in fixed)]
+    if not discs:
+        return None
+    mask = kernel.adjacency_mask(corridor, discs)
+    return np.where(mask, 10.0, 0.0) if mask.any() else None
+
+
 def _plain(value):
     """Publish only normal YAML/JSON scalars, not NumPy profile scalars."""
     if isinstance(value, dict):
@@ -188,7 +227,9 @@ class NativeShorePreview:
         return type(graph)(corr.fld, forbid=mask, cls=graph.cls)
 
     def __call__(self, *, graph, surf, source_id, source_node, terminal_id,
-                 root, bearing, width_m, level_y, source_approach=None):
+                 root, bearing, width_m, level_y, source_approach=None,
+                 ordered_refusal=None):
+        """Optionally retry a refused ordered stamp; the caller must rejudge it."""
         old_path = sys.path[:]
         self.last_source_refusal = None
         try:
@@ -199,7 +240,7 @@ class NativeShorePreview:
                     graph=graph, surf=surf, source_id=source_id,
                     source_node=source_node, terminal_id=terminal_id,
                     root=root, bearing=bearing, width_m=width_m, level_y=level_y,
-                    source_approach=source_approach)
+                    source_approach=source_approach, ordered_refusal=ordered_refusal)
         finally:
             sys.path[:] = old_path
 
@@ -264,7 +305,8 @@ class NativeShorePreview:
         return None
 
     def _evaluate(self, *, graph, surf, source_id, source_node, terminal_id,
-                  root, bearing, width_m, level_y, source_approach=None):
+                  root, bearing, width_m, level_y, source_approach=None,
+                  ordered_refusal=None):
         kernel = self._prepare()
         matches = [edge for edge in self._spec.TERMINAL_EDGES
                    if edge["a"] == source_id and edge["b"] == terminal_id]
@@ -383,11 +425,24 @@ class NativeShorePreview:
                        if self._native_writer else None)
         # One contact owns its edge-cost snapshot across native rebuilds.
         terminal_search = TerminalSearch() if self._native_writer else None
+        guidance = None
+        if ordered_refusal is not None:
+            original, rim = ordered_refusal
+            if (original["id"], original["from"], original["to"], original["width_m"]) != (
+                    edge["id"], source_id, terminal_id, width_m):
+                raise ValueError("ordered rim receipt belongs to another shore approach")
+            landings = _landing_signature(original)
+            guidance = _ordered_rim_guidance(kernel, corridor, original, rim, landings)
+            if guidance is None:
+                return None
 
         def build(**kwargs):
             old_path = sys.path[:]
             try:
                 joint = {}
+                if guidance is not None:
+                    extra = kwargs.get("extra_guidance")
+                    kwargs["extra_guidance"] = guidance if extra is None else guidance + extra
                 record = kernel.build_segment(
                     field, edge, corridor, self._known_pois,
                     census=None, joint=joint, _profile_fit=profile_fit,
@@ -428,6 +483,11 @@ class NativeShorePreview:
                 kernel, record, points, source_id, source["xz"], expected, tolerance)
             if self.last_source_refusal is not None:
                 return "source_attachment"
+            if ordered_refusal is not None and (
+                    record["terminal_owners"] != original["terminal_owners"]
+                    or _landing_signature(record) != landings
+                    or record["nodes"] == original["nodes"]):
+                return "ordered_retry_landing_or_alignment"
             return None
 
         try:
