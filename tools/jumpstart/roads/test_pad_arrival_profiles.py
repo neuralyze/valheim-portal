@@ -362,5 +362,24 @@ class PadArrivalProfileTests(unittest.TestCase):
         self.assertIn('terrace', binding['segments'])
 
 
+class UnlaidPadOwnershipTests(unittest.TestCase):
+    def test_overlapping_foundations_preserve_writer_boundary_and_order(self):
+        pads = R.PadKeepOut(
+            [("first", -65.25, 63.25, 1., .5),
+             ("second", -64., 64., 2., 2.)],
+            [],
+            {"first": {"pad_y": 42., "levelled": False},
+             "second": {"pad_y": 44., "levelled": False}},
+            {(-63, 64): "laid"},
+        )
+        self.assertEqual(pads.contains(-64., 64.), "first")
+        self.assertEqual(pads.finished_y(-64., 64.), 42.)
+        self.assertEqual(pads.finished_y(-64., 64., {"second"}), 44.)
+        self.assertIsNone(pads.finished_y(-64., 64., set()))
+        self.assertEqual(pads.contains(-63.999, 64.), "laid")
+        self.assertEqual(pads.finished_y(-63.999, 64.), 44.)
+        self.assertEqual(pads.contains(-64., 64.001), "second")
+
+
 if __name__ == '__main__':
     unittest.main()

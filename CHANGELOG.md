@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Road grading indexes unbuilt foundation footprints by terrain tile
+  without changing ownership, writer tolerance, or emitted terrain.
+
 - Road profile feedback can repair an unsafe terrain step whose binding
   height is several cells away, without moving pinned or earlier road
   terrain. The corrected profile still has to pass the ordered writer gates.
