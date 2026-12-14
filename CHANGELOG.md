@@ -1876,6 +1876,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Bridge approaches already ruled out by the native grade bounds reuse the
+  exact footprint's centerline coverage. They still read the opposite bank;
+  potentially usable routes retain the full profile sampling and fit.
 - Administration is now authorised by the signed-in Steam identity against
   `PORTAL_ADMIN_STEAM_IDS`, **or** by the previous proxy factors — trusted
   source range, non-empty identity header and matching admin token — which are

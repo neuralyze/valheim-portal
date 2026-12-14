@@ -284,6 +284,22 @@ class DeclaredWetCrossingTests(unittest.TestCase):
         self.assertFalse(result["ok"], result.get("segment", {}).get("grade_limit"))
         self.assertEqual(result["stage"], "approach_profile")
 
+    def test_overgrade_approach_still_requires_the_opposite_bank_reading(self):
+        axis = np.arange(-32., 33.)
+        heights = np.broadcast_to(np.where(axis[:, None] < 0., 45., 32.5), (65, 65))
+        field = F.Field("grade-pinch", 0., 0., 32.5, 1., 65,
+                        heights, np.zeros((65, 65), dtype=np.uint8))
+        physical = P.PhysicalFields({field.id: field}, {}, keepout_discs=[])
+        bank = {"xz": [0., 12.]}
+        nodes = [[0., z] for z in range(12, -21, -2)]
+        path = {"nodes": nodes, "goal_xz": nodes[-1]}
+        crossing = {"id": "grade-pinch"}
+
+        refusal = physical._compile_side(crossing, bank, {"xz": [0., 28.]}, 32.5, path, 0)
+        self.assertEqual(refusal["stage"], "approach_profile")
+        with self.assertRaisesRegex(P.CoverageError, r"unread .*vertex .*40"):
+            physical._compile_side(crossing, bank, {"xz": [0., 40.]}, 32.5, path, 0)
+
 
 if __name__ == '__main__':
     unittest.main()

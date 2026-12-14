@@ -882,7 +882,6 @@ class PhysicalFields:
         if np.any(low < fieldmod.WATER_LEVEL):
             return dict(ok=False,stage="approach_water",
                 why=["the actually routed footprint crosses seed water"])
-        natural = self._approach_heights(points)
         lo,hi = np.r_[high-route.CUT_FILL_MAX,datum],np.r_[low+route.CUT_FILL_MAX,datum]
         bridge = np.zeros(len(points),dtype=bool)
         bridge[-1] = True
@@ -899,8 +898,20 @@ class PhysicalFields:
         # Ground residuals cannot pass the only allowed rung. A bridge-only
         # residual still goes through the full native adjacency solver.
         if any(not bridge[a:b+1].all() for a,b in residuals):
+            # The exact native sweep already checked every road station at
+            # lateral offset zero. The opposite bank was not in that sweep.
+            # Keep the full read for custom samplers and non-exact tiles.
+            if (self._tiles is self._exact_tiles and self._native_generated_samples()
+                    and getattr(self.sample_many, "__func__", None) is PhysicalFields.sample_many
+                    and getattr(self.contains, "__func__", None) is PhysicalFields.contains
+                    and getattr(self._approach_heights, "__func__", None)
+                        is PhysicalFields._approach_heights):
+                self._approach_heights(points[-1:])
+            else:
+                self._approach_heights(points)
             fitted = None
         else:
+            natural = self._approach_heights(points)
             fitted = route.fit_ladder(natural,arc,lo,hi,bridge,[design_grade],
                 pts=points,width_m=width,grade=ribbon.BATTER_GRADE,
                 batter_m=ribbon.BATTER_MAX_M,lattice_m=1.0)
