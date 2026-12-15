@@ -12,6 +12,26 @@ from roads import north_itinerary as N
 
 
 class NorthSourcePreviewTests(unittest.TestCase):
+    def test_departure_cannot_retrace_an_incoming_ground_leg(self):
+        incoming = {"id": "in", "to": "join", "nodes": [(6, 0), (3, 0), (0, 0)]}
+        road = {"id": "out", "from": "join", "nodes": [(0, 0), (2, 0), (8, 0)],
+                "is_bridge": [False] * 3, "profile_y": [35.] * 3, "width_m": 6.}
+
+        def check():
+            N._require_source_connection(road, (0, 0), fields={}, segments=[incoming, road],
+                                         crossings={}, net=None, population={})
+
+        with self.assertRaises(N.CandidateRefusal) as refusal:
+            check()
+        self.assertEqual(refusal.exception.stage, "source_retrace")
+        self.assertEqual(refusal.exception.reason["overlap_m"], 6.)
+        for heading in ((0, 2), (-2, 0), (2, 1)):
+            road["nodes"][1:] = [heading, tuple(4 * v for v in heading)]
+            check()
+        incoming["to"] = "other"
+        road["nodes"][1:] = [(2, 0), (8, 0)]
+        check()
+
     def assert_repeated_source(self, kind, *, accepted, ground_only=False):
         require_source = N._require_source_connection
 

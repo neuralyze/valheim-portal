@@ -725,6 +725,39 @@ def _source_preview(fields, segments, net):
     return get
 
 
+def _require_forward_departure(seg, segments):
+    """A shared junction is allowed; travelling back down its incoming line is not."""
+    nodes = seg["nodes"]
+    x, z = nodes[0][:2]
+    dx, dz = nodes[1][0] - x, nodes[1][1] - z
+    length = math.hypot(dx, dz)
+    if not length:
+        raise CandidateRefusal("source_retrace", {"id": seg["id"], "overlap_m": 0.})
+    dx, dz = dx / length, dz / length
+
+    def straight_run(points):
+        reach = 0.
+        for point in points:
+            u, v = point[0] - x, point[1] - z
+            along = u * dx + v * dz
+            if along < reach or abs(u * dz - v * dx) > 1e-8:
+                break
+            reach = along
+        return reach
+
+    for prior in segments:
+        if prior is seg or prior.get("to") != seg["from"]:
+            continue
+        end = prior["nodes"][-1]
+        if end[0] != x or end[1] != z:
+            continue
+        distance = straight_run(reversed(prior["nodes"]))
+        if distance > 0:
+            raise CandidateRefusal("source_retrace", {
+                "id": seg["id"], "predecessor": prior["id"],
+                "overlap_m": min(distance, straight_run(nodes))})
+
+
 def _require_source_connection(seg: dict, source_xz, *, fields: dict,
                                segments: list, crossings: dict, net,
                                population: dict, preview=None) -> None:
@@ -734,6 +767,7 @@ def _require_source_connection(seg: dict, source_xz, *, fields: dict,
     bank-level handoff; declared joiners must name this source's real abutment.
     Deck pieces and all construction guards come from the canonical builder.
     """
+    _require_forward_departure(seg, segments)
     try:
         _require_source_footprint(seg, source_xz)
         return
