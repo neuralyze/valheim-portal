@@ -2299,8 +2299,14 @@ def _junction_joint(legs, pads, *, grade, batter_m, lattice_m,
             return y.copy(), y.copy()
         if not own:
             return np.full(len(y), -1e6), np.full(len(y), 1e6)
-        return _residual_bounds(lg["lo"], lg["hi"], y,
-                                lg.get("spans") or (), lg.get("held"))
+        lower, upper = _residual_bounds(lg["lo"], lg["hi"], y,
+                                        lg.get("spans") or (), lg.get("held"))
+        # These ceilings were measured after y0 was designed. Opening them
+        # back up to y0 silently undoes the water remedy on every retry.
+        for station in lg.get("water_ceiling_stations", ()):
+            k = int(station)
+            upper[k] = lg["hi"][k]
+        return lower, upper
 
     # THE DESIGN BUDGET OF EVERY READING, i.e. what "ONE DATUM" means for
     # it: the gate's own tier 2 (`junction.budget_allow`, the legs' declared

@@ -275,6 +275,20 @@ class NativeProfileModelTests(unittest.TestCase):
         self.assertGreater(bounds["shortfall_m"], 0.)
         self.assertIn(f"{bounds['shortfall_m']:.3f} m", diagnostic["why"])
 
+    def test_joint_water_ceiling_regrades_the_original_design(self):
+        road, joint = self.produce(self.straight())
+        sid = road["id"]
+        ceiling = road["profile_y"][15] - .15
+        result = self.native.junction_with_caps(
+            [road], {sid: joint}, [], {sid: {15: ceiling}},
+            {sid: copy.deepcopy(road)}, set())
+        self.assertFalse(result["refused"])
+        self.assertFalse(result["water_caps_withheld"])
+        self.assertLessEqual(road["profile_y"][15], ceiling + 1e-9)
+        model = C.read_native_profile_model(road)
+        self.assertEqual(model["physical_basis"]["joint_water_ceiling_inputs"],
+                         {"15": ceiling})
+
     def test_fixed_refit_water_ceiling_and_trim_export_the_new_inputs(self):
         points = self.straight()
         original, _ = self.produce(points)

@@ -6635,6 +6635,8 @@ def junction_legs(segments: list[dict], joints: dict[str, dict]) -> list[dict]:
              "is_bridge": sg["is_bridge"], "y0": joints[sg["id"]]["y0"],
              "s": joints[sg["id"]]["s"], "lo": joints[sg["id"]]["lo"],
              "hi": joints[sg["id"]]["hi"],
+             "water_ceiling_stations": joints[sg["id"]].get(
+                 "native_basis", {}).get("joint_water_ceiling_inputs", ()),
              "held": joints[sg["id"]].get("held"),
              # Solver pins are not physical bank or deck ownership.
              "pinned": joints[sg["id"]].get("pinned", False),
