@@ -104,6 +104,24 @@ def _terminal_vessels(terminal):
     return eligible
 
 
+def _road_deck_y():
+    import route
+    # A 30.6 m bench cannot meet a 31 m road in one 2 m station at 11%.
+    return max(A.DECK_Y, W.WATER_LEVEL + route.ROAD_FREEBOARD_M)
+
+
+def _terminal_level(nodes, edge, terminal, tid):
+    root = _xz(terminal["xz"], tid)
+    matches = [n for n in (edge["a"], edge["b"])
+               if _xz(nodes[n].get("xz"), n) == root]
+    if len(matches) != 1 or terminal.get("node_id", matches[0]) != matches[0]:
+        raise SystemExit(f"{tid}: dock must identify its exact serving road endpoint")
+    level = nodes[matches[0]].get("level_y", A.DECK_Y)
+    if level not in (A.DECK_Y, _road_deck_y()):
+        raise SystemExit(f"{tid}: unsupported road bench level {level!r}")
+    return level
+
+
 def validate_itinerary(doc, *, seed, world, for_write=False, path="<itinerary>"):
     if not isinstance(doc, dict) or doc.get("schema_version") != 1:
         raise SystemExit(f"{path}: north itinerary schema_version must be 1")
@@ -138,8 +156,9 @@ def validate_itinerary(doc, *, seed, world, for_write=False, path="<itinerary>")
         if math.dist(root, sea) < 2.0:
             raise SystemExit(f"{tid}: sea target must define a nonzero seaward bearing")
         edge = by_edge.get(terminal.get("segment_id"))
-        if edge is None or root not in [_xz(nodes[n].get("xz"), n) for n in (edge["a"], edge["b"])]:
-            raise SystemExit(f"{tid}: dock root must exactly equal its serving north road endpoint")
+        if edge is None:
+            raise SystemExit(f"{tid}: missing serving road")
+        _terminal_level(nodes, edge, terminal, tid)
         if not isinstance(terminal.get("final_departure"), bool):
             raise SystemExit(f"{tid}: final_departure must be boolean")
         if terminal["final_departure"]:
@@ -367,7 +386,8 @@ def plan_terminal(itinerary, terminal_id, field, *, actor="NorthTransport", surf
     ux, uz = A._unit(bearing)
     lx, lz = uz, -ux
     boat_yaw = float(A.fmt(bearing))
-    deck_y = A.DECK_Y
+    edge = next(e for e in itinerary["road_edges"] if e["id"] == segment)
+    deck_y = _terminal_level(itinerary["nodes"], edge, terminal, terminal_id)
     ground = lambda x, z: surf.at(x, z)[0]
     _root_access(ground(*root), deck_y, terminal_id)
     bed = A.Bed.applied(ground, "explicit north field plus this world's ledger in file order")
@@ -394,7 +414,7 @@ def plan_terminal(itinerary, terminal_id, field, *, actor="NorthTransport", surf
             if "pile_prefab" in terminal:
                 geometry["pile_prefab"] = terminal["pile_prefab"]
             try:
-                pile_prefab, pieces, verdict = S.select_foundation(geometry, bed)
+                pile_prefab, pieces, verdict = S.select_foundation(geometry, bed, level_y=deck_y)
             except S.FoundationRefusal as exc:
                 attempts[-1]["foundation_refusals"] = exc.attempts
                 continue
@@ -894,6 +914,8 @@ def selftest():
            lambda d: d.update(route_refusals=[{"id": "r0", "kind": "joint"}]), True)
     expect("unpaired crossing", lambda d: d.update(transport=[]), True)
     expect("nonendpoint dock", lambda d: d["terminals"]["north-dock-000"].update(xz=[1, 20]), True)
+    expect("unrelated road datum", lambda d: d["terminals"]["north-dock-000"].update(node_id="c"), True)
+    expect("arbitrary raised dock", lambda d: d["nodes"]["b"].update(level_y=38.0), True)
     expect("missing final ship lighthouse obligation", lambda d: d.update(final_departure=None), True)
     expect("missing peer terminal", lambda d: d["transport"][0].update(b="absent"), True)
     expect("missing measured sailing path", lambda d: d["transport"][0].pop("sea_route"), True)

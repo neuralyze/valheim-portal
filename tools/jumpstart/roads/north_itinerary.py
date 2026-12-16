@@ -376,7 +376,8 @@ def derive_itinerary(coarse: dict, fields: dict, base: dict, net, *,
         return sid
     def terminal(nid, sea, sid):
         nodes[nid]["xz"] = _landing_point(fields, nodes[nid]["xz"], sea, allowed)
-        nodes[nid]["level_y"] = float(net.specmod.DECK_DATUM_Y)
+        import north_transport as NT
+        nodes[nid]["level_y"] = NT._road_deck_y()
         tid = f"north-dock-{len(terminals):04d}"
         terminals[tid] = {"xz": list(nodes[nid]["xz"]), "sea_xz": list(sea),
                           "node_id": nid, "segment_id": sid, "final_departure": False}
@@ -1870,7 +1871,12 @@ def _measured_vessel_regression(kind):
         # A real six-metre approach bench, not a single artificially raised
         # vertex under the root. The dock's root rails must stand on land.
         bench = (abs(xx-x) <= 3) & (zz >= z-16) & (zz <= z)
-        heights[bench] = NT.A.DECK_Y
+        if kind == "freeboard":
+            import route
+            nodes[b]["level_y"] = NT.W.WATER_LEVEL + route.ROAD_FREEBOARD_M
+            heights[bench] = nodes[b]["level_y"]
+        else:
+            heights[bench] = NT.A.DECK_Y
     pair = {"id": "measured-ferry", "a": "north-dock-0000",
             "b": "north-dock-0001",
             "sea_route": [[-48.0, -16.0], [48.0, -16.0]]}
@@ -1936,6 +1942,13 @@ def _measured_vessel_regression(kind):
                     "vessel" not in t for t in terminals.values())
             if kind == "blocked":
                 return False
+        if kind == "freeboard":
+            for plan in plans:
+                node = terminals[plan["terminal_id"]]["node_id"]
+                floors = [p["pos"][1] + NT.A.facts()["wood_floor"].hi[1]
+                          for p in plan["pieces"] if p["prefab"] == "wood_floor"]
+                if not floors or any(abs(y - nodes[node]["level_y"]) > 1e-4 for y in floors):
+                    return False
         vessel = plans[0]["boats"][0]["prefab"]
         return (vessel in NT.WF.VESSELS
                 and all(p["boats"][0]["prefab"] == vessel for p in plans)
@@ -2572,6 +2585,7 @@ def selftest():
         case(f"real {kind} predicate rejects the highest shore and permits the later shore",
              lambda kind=kind: measured_fallback(kind))
     for kind, label in (
+            ("freeboard", "both emitted docks meet their road freeboard benches"),
             ("depth", "a measured shallower Odin hull must fit BOTH ferry endpoints"),
             ("beam", "a measured narrower hull survives a real sea-lane beam obstruction"),
             ("journey", "deep endpoint berths cannot excuse a shallower sea journey"),
