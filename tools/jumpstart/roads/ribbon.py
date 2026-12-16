@@ -1190,13 +1190,8 @@ _CLEAR_MOD = None
 # ordinary building prefabs); it is the wrong answer to "may the ground move
 # under it", whose population is SEATED THINGS, and a tree is seated by nothing.
 #
-# MEASURED, Ulfsland regen #3 step 4, offline `--validate` against the ledger
-# each leg saw: S11-southcape-lhsouth's 28 caused steps `refused placed`
-# stand beside `SwampTree2` (1279.2,1799.2) and `FirTree_small_dead`
-# (1265.1,1802.2) -- swamp trees `CLEARABLE` lists the sibling `SwampTree1`
-# of and not these -- and 7 swamp growth objects of the 59 names the
-# placed-objects census holds as frozen are of this kind (`SwampTree2` x3,
-# `FirTree_small_dead` x4).  So the freeze question is asked of the FAMILY: a
+# Swamp trees and dead firs are now clearable, but their fallen logs may
+# still be outside the removal list. Ask the freeze question of the FAMILY: a
 # tree, a bush or a tree's own deadfall, minus every name the corridor list
 # keeps off CLEARABLE on purpose (`clear.NEVER_CLEAR_WHY`).  An unknown name
 # outside the families still freezes.  NEUTER `_GROWTH_FREEZE_MODE = "list"`,
@@ -6908,7 +6903,7 @@ def selftest_growth_family_freeze(verbose: bool = True) -> dict:
     through the SHIPPING `stamp` and `junction.rim_transfer`.
 
     The known-bad reading (`_GROWTH_FREEZE_MODE = "list"`) freezes the ground
-    under a swamp tree the corridor list never named, so the batter stops at
+    under a fallen swamp log the corridor list never named, so the batter stops at
     it and the rim gate refuses the face it leaves; the family reading lays
     the batter over it and the gate is CLEAR.  A wall, a building's own
     `_log` piece, a copper deposit and a name nobody has seen still freeze.
@@ -6937,7 +6932,7 @@ def selftest_growth_family_freeze(verbose: bool = True) -> dict:
             v["family_not_freezing"][mode] = sorted(
                 t for t in trees if not batter_freezes_on(t))
             v["held"][mode] = sorted(h for h in held if batter_freezes_on(h))
-            placed = [spot] if batter_freezes_on("SwampTree2") else []
+            placed = [spot] if batter_freezes_on("SwampTree2_log") else []
             st = _rasterise(nodes, 50.0, ground, placed=placed)
             r = _rim_gate_over(st, ground)
             v[mode] = {"frozen": bool(placed), "verdict": r["verdict"],
@@ -6952,7 +6947,7 @@ def selftest_growth_family_freeze(verbose: bool = True) -> dict:
     # the shipped (list) reading frees only what `clear.CLEARABLE` names
     assert set(v["family_not_freezing"]["list"]) == \
         {t for t in trees if t in _clear.CLEARABLE}, v
-    assert "SwampTree2" not in v["family_not_freezing"]["list"], v
+    assert "SwampTree2_log" not in v["family_not_freezing"]["list"], v
     assert v["list"]["frozen"] and v["list"]["verdict"] == "REFUSED", v
     assert v["list"]["caused"] > 0, v
     assert not v["family"]["frozen"] and v["family"]["verdict"] == "CLEAR", v

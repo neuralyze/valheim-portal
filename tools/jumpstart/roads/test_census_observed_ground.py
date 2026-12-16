@@ -62,6 +62,25 @@ class ObservedGroundTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "re-survey"):
             unknown.placed_positions()
 
+    def test_swamp_trees_leave_the_route_mask_only_when_targeted_for_clearing(self):
+        import clear
+
+        seg = dict(id="swamp", width_m=6., nodes=[[x, 0.] for x in range(31)],
+                   profile_y=[50.] * 31, terrain_y=[50.] * 31, is_bridge=[False] * 31)
+        trees = {"SwampTree2", "FirTree_small_dead"}
+        objects = {name: dict(self.object(x, 0., name), id=name) for x, name in
+                   [(4., "SwampTree2"), (8., "FirTree_small_dead"), (28., "wood_floor")]}
+        objects["outside"] = dict(self.object(10., 30., "SwampTree2"), id="outside")
+        clear.annotate(seg, objects, clear.clear_half_width(seg)[0], clear.lateral_fn(seg))
+        plan = clear.plan_removals(seg, {"objects": list(objects.values())})
+        self.assertEqual({name for c in plan["cylinders_clear"] for name in c["ids"]}, trees)
+        self.assertEqual(plan["targeted"], 2)
+        bodies = C.bodies_from_objects(objects.values(), lambda x, z: 50., "test", "", "")
+        self.assertEqual([b.prefabs for b in bodies], [{"wood_floor": 1}])
+        for name in ("StatueEvil", "GuckSack", "mudpile_beacon", "SwampTree2_log",
+                     "SwampTree2_mod_hut", "LocationProxy"):
+            self.assertTrue(clear.blocks(name), name)
+
     def test_freeze_population_uses_existing_prefab_and_engine_rules(self):
         rows = [self.object(4.0, 6.0), self.object(16.0, 6.0, "_ZoneCtrl"),
                 self.object(8.0, 6.0, "Beech_small1"),

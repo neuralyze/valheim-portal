@@ -129,7 +129,7 @@ CLEARABLE = (
     # trees
     "Beech1", "Beech_small1", "Beech_small2", "Birch1", "Birch2",
     "FirTree", "FirTree_small", "Pinetree_01", "Oak1", "SwampTree1",
-    "Beech2", "Birch1_aut", "Birch2_aut",
+    "Beech2", "Birch1_aut", "Birch2_aut", "FirTree_small_dead", "SwampTree2",
     # deadfall and stumps
     "FirTree_oldLog", "FirTree_log", "stubbe", "beech_log", "beech_log_half",
     "birch_log", "birch_log_half", "oak_log", "oak_log_half",
