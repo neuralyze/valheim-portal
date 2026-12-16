@@ -3747,8 +3747,11 @@ def _tile_frame_bounds(tile) -> tuple:
 
 
 def _walking_covers(floor, scope, x: float, z: float) -> bool:
+    # A closed interval's lip is projected to world XZ and back to tile
+    # space. Account for roundoff in both coordinates on that round trip.
+    seam = TILE_SEAM_M + 2 * (math.ulp(x) + math.ulp(z))
     return all(
-        lo - TILE_SEAM_M <= value <= hi + TILE_SEAM_M
+        lo - seam <= value <= hi + seam
         for tile in (floor, scope)
         for value, (lo, hi) in zip(
             tile_frame(tile, x, z), _tile_frame_bounds(tile)))
