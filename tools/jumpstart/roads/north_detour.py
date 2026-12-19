@@ -109,16 +109,77 @@ def frozen_joints(roads):
     return joints
 
 
-def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, failed, witness, check):
+def _dock_turns(net, corr, incoming, target, sea, width, grade, level):
+    """Leave across the incoming road, earn the descent, then face the berth."""
+    from scipy.ndimage import distance_transform_edt
+
+    start = np.asarray(incoming['nodes'][-1])
+    axis = start - incoming['nodes'][max(0, len(incoming['nodes']) - 5)]
+    direction = np.subtract(target, start)
+    outward = np.subtract(sea, target)
+    if not all(np.any(v) for v in (axis, direction, outward)):
+        return
+    outward = outward / np.linalg.norm(outward)
+    bench = [tuple(target - outward * q) for q in
+             np.arange(net.BANK_LEVEL_M + net.STATION_M, 0, -corr.cell_m)]
+    bench.append(tuple(target))
+    corr.forbid_all_water = True
+    if not net._bank_path_allowed(corr, bench, None):
+        return
+    gap = distance_transform_edt(~(corr.forbid | corr.water | corr.wet | corr.water_forbidden)) * corr.cell_m
+    corr.guidance = np.maximum(0., width + corr.cell_m - gap) * 10.
+    i, j = np.where(gap >= width)
+    coords = np.column_stack(corr.cell_world(i, j))
+    inbound = np.linalg.norm(coords - start, axis=1)
+    outbound = np.linalg.norm(coords - target, axis=1)
+    height = incoming['profile_y'][-1]
+    reserve = 4 * width + corr.cell_m
+    run = abs(height - level) / grade + net.BANK_LEVEL_M + reserve
+    legal = (inbound + outbound >= run) & (inbound >= reserve) & (outbound >= reserve)
+    side = (coords - start) @ np.array([direction[1], -direction[0]])
+    score = (abs(corr.Hmin[i, j] - (height + np.sign(level - height) * inbound * grade))
+             + .13 * abs(inbound + outbound - run) + .035 * abs(outbound - inbound))
+    normal = np.array([-axis[1], axis[0]]) / np.linalg.norm(axis)
+    for sign in (1, -1):
+        valid = legal & (side * sign > 0)
+        if not valid.any():
+            continue
+        turn = corr.cell_of(*coords[np.argmin(np.where(valid, score, np.inf))])
+        last = corr._astar(turn, corr.cell_of(*bench[0]))
+        if not last:
+            continue
+        # Both searches can use the same spur to reach the nominal turn.
+        # Join at their first common cell instead of driving out and back.
+        onward = {point: k for k, point in enumerate(last)}
+        for lateral in (normal, -normal):
+            for radius in (width, 2 * width):
+                exit_point = start + lateral * radius
+                if not net._bank_path_allowed(corr, [start, exit_point], None):
+                    continue
+                first = corr._astar(corr.cell_of(*exit_point), turn)
+                if not first:
+                    continue
+                meet = next(k for k, point in enumerate(first) if point in onward)
+                path = [tuple(start), *first[:meet], *last[onward[first[meet]]:-1], *bench]
+                if (len(set(path)) == len(path)
+                        and np.linalg.norm(np.diff(path, axis=0), axis=1).sum() >= run - reserve
+                        and net._bank_path_allowed(corr, path, None)):
+                    yield path
+
+
+def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, failed, witness, check,
+            *, dock=None):
     """Return a fully joint- and writer-judged replacement, or retain refusal."""
-    if any(failed['is_bridge']) or failed.get('abutments') or failed.get('arrival_contracts'):
+    if any(failed['is_bridge']) or failed.get('arrival_contracts'):
+        return None
+    if any(not dock or a['node'] != edge['b'] for a in failed.get('abutments', ())):
         return None
     if type(fld) is not field.Field or incoming['nodes'][-1] != failed['nodes'][0]:
         return None
     datum = incoming['profile_y'][-1]
     grade = route.GRADE[edge['cls']]
     width = failed['width_m']
-    if not 0 < np.linalg.norm(np.subtract(failed['nodes'][-1], failed['nodes'][0])) <= 96:
+    if not dock and not 0 < np.linalg.norm(np.subtract(failed['nodes'][-1], failed['nodes'][0])) <= 96:
         return None
 
     def fit(t, s, lo, hi, free, ladder, **opts):
@@ -137,14 +198,33 @@ def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, fail
     except ValueError:
         return None
     nodes = failed['nodes']
-    whole = _detours(net, fld, corr, nodes[0], nodes[-1], width, grade, datum, witness)
-    local = _local_detours(net, fld, corr, nodes, width, grade, datum, witness)
-    for points in chain(islice(whole, 32), islice(local, 24)):
+    if dock:
+        offers = _dock_turns(net, corr, incoming, dock['xz'], dock['sea_xz'], width, grade,
+                             net.specmod.NODES[edge['b']]['level_y'])
+    else:
+        whole = _detours(net, fld, corr, nodes[0], nodes[-1], width, grade, datum, witness)
+        local = _local_detours(net, fld, corr, nodes, width, grade, datum, witness)
+        offers = chain(islice(whole, 32), islice(local, 24))
+    for points in offers:
         try:
             joint = {}
-            candidate = net.build_segment(fld, edge, corr, obstacles, land_only=True, fixed_pts=points,
-                                          census=census, joint=joint, _profile_fit=fit)
-            if not np.array_equal(candidate['nodes'], points) or candidate['crossings'] or any(candidate['is_bridge']):
+            if dock:
+                def align(grid, start, end):
+                    if (np.linalg.norm(np.subtract(start, points[0])) > grid.cell_m
+                            or np.linalg.norm(np.subtract(end, points[-1])) > grid.cell_m
+                            or net._route_crosses_forbid(grid, points, None)):
+                        raise ValueError('dock turn lost its endpoints or clearance')
+                    return points
+                candidate = net._build_with_chord_clearance(
+                    fld, edge, corr, obstacles, census=census, joint=joint, _route_search=align)
+                if not np.array_equal(candidate['nodes'][-1], dock['xz']):
+                    continue
+            else:
+                candidate = net.build_segment(fld, edge, corr, obstacles, land_only=True, fixed_pts=points,
+                                              census=census, joint=joint, _profile_fit=fit)
+                if not np.array_equal(candidate['nodes'], points):
+                    continue
+            if candidate['crossings'] or any(candidate['is_bridge']):
                 continue
             candidate['patch'] = fld.id
             if not check(candidate):

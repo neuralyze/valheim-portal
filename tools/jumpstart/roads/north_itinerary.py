@@ -1063,9 +1063,11 @@ def _retry_frozen_links(doc, base, segments, original, refused, fields, net,
             return (not net.plan_refusal(road, pois, worldseed.seed(), fld=fld, coverage=False)
                     and {edge["a"], edge["b"]} <= net._served_nodes(road))
 
+        dock = next((t for t in doc["terminals"].values()
+                     if t["node_id"] == edge["b"] and t["segment_id"] == sid), None)
         road = recover(net, fld, corr, edge, obstacles, census, state["pads"],
                        [*base["segments"], *survivors.values()], predecessor, original[sid],
-                       witness, check)
+                       witness, check, dock=dock)
         if road is None:
             continue
         road["write_gate"] = net.write_gate(road, pois, worldseed.seed())

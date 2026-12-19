@@ -12,6 +12,32 @@ from roads import north_itinerary as N
 
 
 class NorthSourcePreviewTests(unittest.TestCase):
+    def test_dock_turn_leaves_across_grade_and_preserves_bench(self):
+        import numpy as np
+        import network
+        import north_detour
+        import route
+
+        n = 161
+        fld = network.fieldmod.Field("bank", 80., 80., 80., 1., n,
+                                    np.full((n, n), 35., dtype=np.float32),
+                                    np.ones((n, n), dtype=np.uint8))
+        corr = route.Corridor(fld, cell_m=1., grade_max=route.GRADE_CEILING)
+        corr.forbid = np.zeros((corr.m, corr.m), dtype=bool)
+        origin, target = (60.5, 80.5), (110., 80.)
+        incoming = dict(nodes=[(40.5, 80.5), origin], profile_y=[38., 38.])
+        def options():
+            return north_detour._dock_turns(network, corr, incoming, target, (140., 80.),
+                                             6., .11, 31.)
+        path = next(options())
+        self.assertEqual((path[0], path[-1]), (origin, target))
+        self.assertEqual(path[1][0], origin[0])
+        self.assertGreaterEqual(abs(path[1][1] - origin[1]), 6.)
+        self.assertGreaterEqual(np.linalg.norm(np.diff(path, axis=0), axis=1).sum(), 7 / .11 + 6.)
+        self.assertEqual(path[-7:], [(x, 80.) for x in range(104, 111)])
+        corr.forbid[corr.cell_of(107., 80.)] = True
+        self.assertEqual(list(options()), [])
+
     def test_departure_cannot_retrace_an_incoming_ground_leg(self):
         incoming = {"id": "in", "to": "join", "nodes": [(6, 0), (3, 0), (0, 0)]}
         road = {"id": "out", "from": "join", "nodes": [(0, 0), (2, 0), (8, 0)],
