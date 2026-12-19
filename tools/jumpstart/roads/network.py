@@ -4887,7 +4887,13 @@ def _grade_propagated_owned_hint(rec, joint):
                 or rung not in ladder):
             return None
         terrain_rung = float(np.max(ladder))
-        movable = np.flatnonzero(~held & ~free)
+        # The measured approach owns XZ even beyond its level bench. A
+        # guidance price cannot move its contact; keep the physical refusal
+        # and let the bank catalogue try a different approach instead.
+        movable_mask = ~held & ~free
+        for station in joint.get("owned_approach_stations", ()):
+            movable_mask[station] = False
+        movable = np.flatnonzero(movable_mask)
         for end, node, datum, bank_first, bank_last in basis["held_abutment_inputs"]:
             if not 0 <= bank_first <= bank_last < n:
                 continue
