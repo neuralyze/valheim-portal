@@ -383,6 +383,7 @@ class NativeShorePreview:
                        if self._native_writer else None)
         # One contact owns its edge-cost snapshot across native rebuilds.
         terminal_search = TerminalSearch() if self._native_writer else None
+        contact_cache = {} if self._native_writer else None
 
         def build(**kwargs):
             old_path = sys.path[:]
@@ -391,7 +392,7 @@ class NativeShorePreview:
                 record = kernel.build_segment(
                     field, edge, corridor, self._known_pois,
                     census=None, joint=joint, _profile_fit=profile_fit,
-                    _terminal_search=terminal_search, **kwargs)
+                    _terminal_search=terminal_search, _contact_cache=contact_cache, **kwargs)
                 return record, joint
             finally:
                 sys.path[:] = old_path

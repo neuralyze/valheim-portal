@@ -2874,7 +2874,7 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                   trim_applied: bool = False,
                   bank_contacts_excluded: list[dict] | None = None,
                   line_out: list | None = None,
-                  _profile_fit=None, _terminal_search=None) -> dict:
+                  _profile_fit=None, _terminal_search=None, _contact_cache=None) -> dict:
     """Build/profile against owned terminals; retry another eligible contact.
 
     Local overrides never move another leg's shared anchor or terminal datum.
@@ -3013,16 +3013,31 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
             joint.update(state)
         return result
 
+    # Only the unchanged shore preview owns this memo. Exclusions affect the
+    # queue, not the chord constructor. Never reuse downstream pad/joint fits.
+    if (fixed_pts is not None or extra_forbid is not None or extra_guidance is not None
+            or ceiling is not None or trim is not None or trim_applied or line_out is not None):
+        _contact_cache = None
     while pending:
         ends = pending.popleft()
         state = {}
         try:
-            result = _build_with_chord_clearance(
-                fld, edge, corr, pois, land_only, fixed_pts, census=census,
-                joint=state, extra_forbid=extra_forbid,
-                extra_guidance=extra_guidance, ceiling=ceiling, trim=trim,
-                trim_applied=trim_applied, line_out=line_out, _search_ends=ends,
-                _profile_fit=_profile_fit, _route_search=route_search)
+            if _contact_cache is not None:
+                key = land_only, _terminal_contact_key(ends)
+                saved = _contact_cache.get(key)
+            else:
+                saved = None
+            if saved is not None:
+                result, state = copy.deepcopy(saved)
+            else:
+                result = _build_with_chord_clearance(
+                    fld, edge, corr, pois, land_only, fixed_pts, census=census,
+                    joint=state, extra_forbid=extra_forbid,
+                    extra_guidance=extra_guidance, ceiling=ceiling, trim=trim,
+                    trim_applied=trim_applied, line_out=line_out, _search_ends=ends,
+                    _profile_fit=_profile_fit, _route_search=route_search)
+                if _contact_cache is not None and len(_contact_cache) < 64:
+                    _contact_cache[key] = copy.deepcopy((result, state))
             # Recovery must not price a candidate that already lost its
             # owned landing: another profile cannot repair that geometry.
             landing_failure = None
@@ -3154,7 +3169,7 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                 extra_forbid=extra_forbid, extra_guidance=extra_guidance,
                 ceiling=ceiling, trim=trim, trim_applied=trim_applied,
                 line_out=line_out, bank_contacts_excluded=bank_contacts_excluded,
-                _profile_fit=_profile_fit)
+                _profile_fit=_profile_fit, _contact_cache=_contact_cache)
             if result.get("residual_infeasible"):
                 raise ValueError("dry waterfront profile remains infeasible at "
                                  f"{result['residual_infeasible']}")
