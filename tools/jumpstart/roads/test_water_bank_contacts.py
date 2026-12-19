@@ -117,6 +117,33 @@ class WaterBankContactsTests(unittest.TestCase):
             run(extra_guidance=np.ones_like(corr.soft))
             self.assertGreater(construct.call_count, calls)
 
+    def test_priced_retries_share_only_identical_masks_and_costs(self):
+        field, corr, edge, _ = self.fixture()
+        cache = {}
+        guide = np.ones_like(corr.soft)
+        hard = np.zeros_like(corr.forbid)
+
+        def run(cost, mask):
+            return N.build_segment(field, edge, corr, [], census=None, joint={},
+                                   extra_guidance=cost, extra_forbid=mask,
+                                   _contact_cache=cache)
+
+        with patch.object(N, '_build_with_chord_clearance',
+                          wraps=N._build_with_chord_clearance) as construct:
+            first = run(guide, hard)
+            calls = construct.call_count
+            replay = run(guide.copy(), hard.copy())
+            self.assertEqual(replay['nodes'], first['nodes'])
+            self.assertEqual(replay['profile_y'], first['profile_y'])
+            self.assertEqual(construct.call_count, calls)
+            guide[0, 0] += 1.
+            run(guide, hard)
+            self.assertGreater(construct.call_count, calls)
+            calls = construct.call_count
+            hard[-1, -1] = True
+            run(guide, hard)
+            self.assertGreater(construct.call_count, calls)
+
     def test_water_refusal_advances_native_contact_without_moving_landing(self):
         field, corr, edge, pads = self.fixture()
         before = _physical_snapshot(corr)

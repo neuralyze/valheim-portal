@@ -3015,16 +3015,29 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
 
     # Only the unchanged shore preview owns this memo. Exclusions affect the
     # queue, not the chord constructor. Never reuse downstream pad/joint fits.
-    if (fixed_pts is not None or extra_forbid is not None or extra_guidance is not None
-            or ceiling is not None or trim is not None or trim_applied or line_out is not None):
+    if (fixed_pts is not None or ceiling is not None or trim is not None
+            or trim_applied or line_out is not None):
         _contact_cache = None
+    builds = _contact_cache
+    if builds is not None and (extra_forbid is not None or extra_guidance is not None):
+        # A soft-water round tries several exclusions at the same price.
+        # Keep just the latest priced round alongside the unpriced catalogue.
+        # The caller can change a grid in place between builds.
+        context = tuple(
+            None if grid is None else
+            (grid.shape, grid.dtype.str, hashlib.sha256(np.ascontiguousarray(grid)).digest())
+            for grid in (extra_forbid, extra_guidance))
+        if builds.get("priced_context") != context:
+            builds["priced_context"] = context
+            builds["priced_builds"] = {}
+        builds = builds["priced_builds"]
     while pending:
         ends = pending.popleft()
         state = {}
         try:
-            if _contact_cache is not None:
+            if builds is not None:
                 key = land_only, _terminal_contact_key(ends)
-                saved = _contact_cache.get(key)
+                saved = builds.get(key)
             else:
                 saved = None
             if saved is not None:
@@ -3036,8 +3049,8 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                     extra_guidance=extra_guidance, ceiling=ceiling, trim=trim,
                     trim_applied=trim_applied, line_out=line_out, _search_ends=ends,
                     _profile_fit=_profile_fit, _route_search=route_search)
-                if _contact_cache is not None and len(_contact_cache) < 64:
-                    _contact_cache[key] = copy.deepcopy((result, state))
+                if builds is not None and len(builds) < 64:
+                    builds[key] = copy.deepcopy((result, state))
             # Recovery must not price a candidate that already lost its
             # owned landing: another profile cannot repair that geometry.
             landing_failure = None
