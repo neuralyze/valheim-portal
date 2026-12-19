@@ -266,6 +266,56 @@ class WaterBankContactsTests(unittest.TestCase):
         self.assertTrue(any(row.get('refused_by_plan') == 'write_gate'
                             for row in result['tried']))
 
+    def test_nested_water_guidance_resumes_at_interrupted_price(self):
+        import tempfile
+        from shore_progress import ShoreProgress, take_adjacency_checkpoint
+        from test_owned_grade_guidance import OwnedGradeGuidanceTests
+
+        field, corr, edge, _ = self.fixture()
+        inner, route, *_ = OwnedGradeGuidanceTests().fixture(chord=True)
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        path = Path(directory) / 'progress.json'
+        basis = {'requirement_ids': ['pier'], 'immutable_writer_patches_sha256': 'a' * 64}
+        prices = []
+
+        def guided(cost):
+            if cost is not None:
+                prices.append(float(cost.max()))
+                if len(prices) == 4:
+                    raise InterruptedError
+            return route(cost)
+
+        def build(**kw):
+            if kw.get('bank_contacts_excluded'):
+                N.adjacency_reroute(inner, guided)
+            joint = {}
+            return N.build_segment(field, edge, corr, [], census=None, joint=joint, **kw), joint
+
+        def preview(**query):
+            take_adjacency_checkpoint()
+            initial, state = build()
+            road, _ = N.water_route(field, corr, initial, state, build=build,
+                                    refusal=lambda r: N.plan_refusal(r, [], N.SEED, fld=field))
+            return N.plain(road['writer_water'])
+
+        def run():
+            progress = ShoreProgress(path, basis)
+            progress.load_completed()
+            roots = progress.search_roots(['pier'], [((1, 8), True)], {})
+            next(roots)
+            try:
+                return progress.preview_contact(preview, graph=None, surf=None, bearing=0.)
+            finally:
+                roots.close()
+
+        with redirect_stdout(StringIO()):
+            with self.assertRaises(InterruptedError):
+                run()
+            result = run()
+        self.assertEqual(result['verdict'], 'CLEAR')
+        self.assertGreater(prices[3], prices[0])
+        self.assertEqual(prices[4], prices[3])
+
     def test_clear_first_native_contact_and_profile_retry_order_stay_unchanged(self):
         field, corr, edge, _pads = self.fixture(wet=False)
         catalog = N._bank_approach_contacts(edge, 'b', corr, None)

@@ -81,7 +81,7 @@ import boardwalk  # noqa: E402
 import arrival_geometry  # noqa: E402
 import road_requirements  # noqa: E402
 import profile_contract  # noqa: E402
-from shore_progress import take_adjacency_checkpoint, take_water_checkpoint  # noqa: E402
+from shore_progress import take_adjacency_checkpoint, take_water_checkpoint, water_adjacency  # noqa: E402
 
 # Seed and world are RESOLVED, not literal: `--seed`/`--world` beat `$VH_SEED`/
 # `$VH_WORLD` beat the Ulfsland defaults.  `main()` rebinds both from the
@@ -5475,7 +5475,8 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
 
         prior = best["seg"]
         context = kw.copy()
-        got = attempt(kw, label)
+        with water_adjacency(water_checkpoint, key, fld):
+            got = attempt(kw, label)
         if (best["seg"] is not prior or changed_context(context, kw)
                 or getattr(fld, "coverage_failure", None) is not None):
             return got

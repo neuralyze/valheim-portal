@@ -30,6 +30,7 @@ crash-recovery checkpoint, not an authentication mechanism for untrusted files.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 import hashlib
@@ -57,8 +58,25 @@ def take_water_checkpoint():
     return checkpoint
 
 
+@contextmanager
+def water_adjacency(checkpoint, key, field):
+    """Scope the native hint prefix to one exact water retry, not its siblings."""
+    saved, persist = checkpoint
+    pending = "guidance:" + key
+
+    def save(state):
+        if getattr(field, "coverage_failure", None) is None:
+            persist(pending, state)
+
+    token = _adjacency_checkpoint.set((saved.get(pending), save))
+    try:
+        yield
+    finally:
+        _adjacency_checkpoint.reset(token)
+
+
 def take_adjacency_checkpoint():
-    """Claim this contact's first adjacency loop, not a nested water retry."""
+    """Claim only the first adjacency loop in the current search scope."""
     checkpoint = _adjacency_checkpoint.get()
     if checkpoint is not None:
         _adjacency_checkpoint.set(None)
@@ -265,7 +283,9 @@ class ShoreProgress:
         water = record.setdefault("water", {})
 
         def save_water(key, receipt):
-            water.setdefault(signature, {})[key] = receipt
+            receipts = water.setdefault(signature, {})
+            receipts.pop("guidance:" + key, None)
+            receipts[key] = receipt
             flush_contact()
 
         water_token = _water_checkpoint.set((water.get(signature, {}), save_water))
