@@ -46,6 +46,15 @@ _VERSION = 1
 _FINAL_PHASES = {"done", "failed", "final"}
 _POSITION_KEYS = ("requirement_id", "root_index", "length", "bearing")
 _adjacency_checkpoint = ContextVar("shore_adjacency_checkpoint", default=None)
+_water_checkpoint = ContextVar("shore_water_checkpoint", default=None)
+
+
+def take_water_checkpoint():
+    """Only the original water search, never its guided detour."""
+    checkpoint = _water_checkpoint.get()
+    if checkpoint is not None:
+        _water_checkpoint.set(None)
+    return checkpoint
 
 
 def take_adjacency_checkpoint():
@@ -243,19 +252,33 @@ class ShoreProgress:
         if type(pending) is not dict:
             pending = record["adjacency"] = {}
 
-        def save_adjacency(state):
-            pending[signature] = state
+        def flush_contact():
             self._contact_refusals[scope] = record
             self._last_advancement = self._timestamp()
             self._advanced_since_flush = True
             self._persist(self._completed, time.monotonic())
 
+        def save_adjacency(state):
+            pending[signature] = state
+            flush_contact()
+
+        water = record.setdefault("water", {})
+
+        def save_water(key, receipt):
+            water.setdefault(signature, {})[key] = receipt
+            flush_contact()
+
+        water_token = _water_checkpoint.set((water.get(signature, {}), save_water))
         token = _adjacency_checkpoint.set((pending.get(signature), save_adjacency))
         try:
             result = preview(graph=graph, surf=surf, **query)
         finally:
             _adjacency_checkpoint.reset(token)
+            _water_checkpoint.reset(water_token)
         pending.pop(signature, None)
+        water.pop(signature, None)
+        if not water:
+            record.pop("water")
         if result is None:
             refused.append(signature)
         else:

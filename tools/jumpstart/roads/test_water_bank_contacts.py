@@ -221,6 +221,51 @@ class WaterBankContactsTests(unittest.TestCase):
         self.assertEqual((rim['rim']['caused'], water['drained_samples'], clamped), (0, 0, 0))
         self.assertEqual((arrivals, walk['verdict']), ([], 'WALKABLE'))
 
+    def test_interrupted_water_search_resumes_after_protected_contact(self):
+        import tempfile
+        from shore_progress import ShoreProgress
+
+        field, corr, edge, _ = self.fixture()
+        landmark = N.poimod.Poi('protected mound', -2.5, -18.25, 31.1, 13., True, 1)
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        path = Path(directory) / 'progress.json'
+        basis = {'requirement_ids': ['pier'], 'immutable_writer_patches_sha256': 'a' * 64}
+        attempts = []
+
+        def build(**kw):
+            count = len(kw.get('bank_contacts_excluded', []))
+            if count:
+                attempts.append(count)
+                if count == 2 and attempts.count(2) == 1:
+                    raise InterruptedError
+            joint = {}
+            return N.build_segment(field, edge, corr, [], census=None, joint=joint, **kw), joint
+
+        def preview(**query):
+            initial, state = build()
+            road, _ = N.water_route(field, corr, initial, state, build=build,
+                                    refusal=lambda r: N.plan_refusal(r, [landmark], N.SEED, fld=field))
+            return N.plain(road['writer_water'])
+
+        def run():
+            progress = ShoreProgress(path, basis)
+            progress.load_completed()
+            roots = progress.search_roots(['pier'], [((1, 8), True)], {})
+            next(roots)
+            try:
+                return progress.preview_contact(preview, graph=None, surf=None, bearing=0.)
+            finally:
+                roots.close()
+
+        with redirect_stdout(StringIO()):
+            with self.assertRaises(InterruptedError):
+                run()
+            result = run()
+        self.assertEqual(result['verdict'], 'CLEAR')
+        self.assertEqual(attempts, [1, 2, 2])
+        self.assertTrue(any(row.get('refused_by_plan') == 'write_gate'
+                            for row in result['tried']))
+
     def test_clear_first_native_contact_and_profile_retry_order_stay_unchanged(self):
         field, corr, edge, _pads = self.fixture(wet=False)
         catalog = N._bank_approach_contacts(edge, 'b', corr, None)

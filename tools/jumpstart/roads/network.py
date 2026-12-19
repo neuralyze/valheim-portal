@@ -81,7 +81,7 @@ import boardwalk  # noqa: E402
 import arrival_geometry  # noqa: E402
 import road_requirements  # noqa: E402
 import profile_contract  # noqa: E402
-from shore_progress import take_adjacency_checkpoint  # noqa: E402
+from shore_progress import take_adjacency_checkpoint, take_water_checkpoint  # noqa: E402
 
 # Seed and world are RESOLVED, not literal: `--seed`/`--world` beat `$VH_SEED`/
 # `$VH_WORLD` beat the Ulfsland defaults.  `main()` rebinds both from the
@@ -5449,6 +5449,52 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
                 return True
         return False
 
+    water_checkpoint = take_water_checkpoint()
+
+    def contact_attempt(kw, label):
+        """Resume only finished, non-winning negatives on the same native query."""
+        nonlocal last_refused
+        if water_checkpoint is None or getattr(fld, "coverage_failure", None) is not None:
+            return attempt(kw, label)
+        saved, persist = water_checkpoint
+        inputs = {k: (v.shape, v.dtype.str,
+                      hashlib.sha256(np.ascontiguousarray(v)).hexdigest())
+                  if isinstance(v, np.ndarray) else v for k, v in kw.items()}
+        key = hashlib.sha256(json.dumps(plain([
+            label, inputs, _bank_contact_geometry(best["seg"]), best["seg"]["profile_y"],
+            _water_score(best["ww"])]), sort_keys=True, allow_nan=False).encode()).hexdigest()
+        if key in saved:
+            receipt = saved[key]
+            tried.append(copy.deepcopy(receipt["trial"]))
+            last_refused = None
+            if "refused_by_plan" in tried[-1]:
+                last_refused = receipt["road"], tried[-1]["refused_by_plan"]
+                return None
+            # A losing reading guides the next search, never an emitted joint.
+            return receipt["road"], receipt["water"], None
+
+        prior = best["seg"]
+        context = kw.copy()
+        got = attempt(kw, label)
+        if (best["seg"] is not prior or changed_context(context, kw)
+                or getattr(fld, "coverage_failure", None) is not None):
+            return got
+        if got is None and last_refused is None:
+            return None
+        candidate = last_refused[0] if got is None else got[0]
+        # Retain the geometry binding and measured trace needed by the contact
+        # and reservation loops, not the full profile, compiler or joint state.
+        fields = ("id", "from", "to", "cls", "width_m", "nodes", "is_bridge",
+                  "terminal_caps", "terminal_owners", "bank_contacts", "search_trace")
+        receipt = {"trial": tried[-1], "road": {k: candidate.get(k) for k in fields}}
+        if got is not None:
+            reading = got[1]
+            receipt["water"] = {k: reading[k] for k in
+                                ("steps", "drained", "_seeds", "_keepout", "arrival_failures")
+                                if k in reading}
+        persist(key, plain(receipt))
+        return got
+
     def contact_context(current, water, base_kw, label, *, compose=False,
                         soft_masks=None):
         """Exclusions apply only to this one cost/mask/trim context."""
@@ -5477,7 +5523,7 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
                 excluded_keys.add(key)
                 excluded_contacts.append(copy.deepcopy(selected))
                 kw = {**base_kw, "bank_contacts_excluded": excluded_contacts}
-                got = attempt(kw, f"{label} bank contact {len(excluded_contacts)}")
+                got = contact_attempt(kw, f"{label} bank contact {len(excluded_contacts)}")
                 if got is not None:
                     break
                 # A downstream plan refusal does not exhaust the catalogue.
@@ -5561,7 +5607,7 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
                    "water_cells": int(np.count_nonzero(wet)),
                    "hard_keepout_and_base_cells": int(np.count_nonzero(hard))}
             report["rounds"].append(row)
-            got = attempt(kw, f"soft water {row['round']}")
+            got = contact_attempt(kw, f"soft water {row['round']}")
             if got is None:
                 report["stop"] = "constructor_or_plan_refused"
                 return
