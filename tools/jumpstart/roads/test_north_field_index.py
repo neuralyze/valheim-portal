@@ -13,6 +13,24 @@ from roads import north_itinerary as N
 from roads.field import Field
 
 
+class DockLandingTests(unittest.TestCase):
+    def test_prefer_walkable_freeboard_bank_without_losing_earthwork_fallback(self):
+        import north_transport as transport
+        n = 257
+        field = Field("coast", 0., 0., n / 2, 1., n,
+                      np.full((n, n), 30.55, np.float32), np.ones((n, n), np.uint8))
+        fields = {field.id: field}
+        origin = list(field.world(128, 128))
+        sea = list(field.world(152, 128))
+        field.h[128, 129] = 30.8
+        dock = N._landing_point(fields, origin, sea, {"meadows"})
+        transport._root_access(field.h[field.index(*dock)], transport._road_deck_y(), "dock")
+        field.biome[128, 129] = 255
+        fallback = N._landing_point(fields, origin, sea, {"meadows"})
+        self.assertEqual(field.biome[field.index(*fallback)], 1)
+        self.assertLess(field.h[field.index(*fallback)], 30.6)
+
+
 class CountedCoordinate(float):
     """Count bbox work even when a scan caches or inlines field bounds."""
     comparisons = 0

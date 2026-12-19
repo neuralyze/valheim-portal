@@ -278,6 +278,12 @@ def _landing_point(fields, p, sea, permitted):
     if not good.any():
         raise ValueError(f"north dock {p}: 0 natural shallow-bank cells "
                          f"(30.5 < h <= 31.0) inside {TERMINAL_ROOT_RADIUS_M:g}m; no forced terrain")
+    # Prefer a natural step onto the dock. Where none exists the road may
+    # still form a bench; the final emitted surface must pass _root_access.
+    import north_transport as NT
+    walkable = good & (np.abs(f.h[ii, jj] - NT._road_deck_y()) <= NT._ROOT_STEP_M)
+    if walkable.any():
+        good = walkable
     score = dist + np.hypot(xx-sea[0], zz-sea[1])
     k = int(np.argmin(np.where(good, score, np.inf)))
     return [float(xx.flat[k]), float(zz.flat[k])]

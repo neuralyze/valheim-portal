@@ -359,9 +359,12 @@ def _lighthouse(surf, root, bearing, tid, segment):
     return dict(body=body.name, sha256=digest, anchor=seat, height_m=height, pieces=pieces), op
 
 
+_ROOT_STEP_M = 0.35
+
+
 def _root_access(ground_y, deck_y, terminal):
-    if not math.isfinite(ground_y) or abs(ground_y - deck_y) > 0.35:
-        raise SystemExit(f"{terminal}: road root to dock step exceeds 0.35m; road ground owner must resolve it before transport")
+    if not math.isfinite(ground_y) or abs(ground_y - deck_y) > _ROOT_STEP_M:
+        raise SystemExit(f"{terminal}: road root to dock step exceeds {_ROOT_STEP_M}m; road ground owner must resolve it before transport")
 
 
 def _hull_usable(depths, vessel):
