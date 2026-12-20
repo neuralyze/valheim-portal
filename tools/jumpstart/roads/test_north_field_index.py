@@ -14,6 +14,21 @@ from roads.field import Field
 
 
 class DockLandingTests(unittest.TestCase):
+    def test_arrival_prefers_next_road_component_over_nearby_islet(self):
+        n = 257
+        h = np.full((n, n), 25., np.float32)
+        h[126:131, 126:131] = 30.9
+        h[148:151, :] = 30.9
+        h[151:, :] = 35.
+        field = Field("coast", 0., 0., n / 2, 1., n, h, np.ones_like(h, np.uint8))
+        def choose():
+            return N._landing_point({field.id: field}, [0., 0.], [0., -32.],
+                                    {"meadows"}, onward=[0., 40.])
+        self.assertGreaterEqual(choose()[1], 20.)
+        # A measured bridge may still make the isolated fallback viable.
+        h[148:151, :] = 25.
+        self.assertLess(abs(choose()[1]), 3.)
+
     def test_generated_dock_avoids_protected_bank_and_refuses_exhaustion(self):
         from unittest.mock import patch
         import poi

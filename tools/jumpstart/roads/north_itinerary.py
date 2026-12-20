@@ -271,7 +271,7 @@ def _dry_point(fields: dict, p, allowed_biomes: set[str], *, blocked,
     return [float(v) for v in f.world(int(ii.flat[best]), int(jj.flat[best]))]
 
 
-def _landing_point(fields, p, sea, permitted, *, blocked=None):
+def _landing_point(fields, p, sea, permitted, *, blocked=None, onward=None):
     """A real shallow bank within the surveyed envelope; no manufactured coast."""
     import field as fieldmod
     f = _field_for(fields, p, p, margin=TERMINAL_ROOT_RADIUS_M + 2.0)
@@ -283,10 +283,23 @@ def _landing_point(fields, p, sea, permitted, *, blocked=None):
     dist = np.hypot(xx-p[0], zz-p[1])
     codes = [k for k, v in fieldmod.BIOME_NAMES.items()
              if v.replace(" ", "").lower() in permitted]
-    good = ((dist <= TERMINAL_ROOT_RADIUS_M) & (f.h[ii, jj] > 30.5)
-            & (f.h[ii, jj] <= 31.0) & np.isin(f.biome[ii, jj], codes))
+    heights = f.h[ii, jj]
+    dry = (heights > 30.5) & np.isin(f.biome[ii, jj], codes)
     if blocked is not None:
-        good &= ~blocked(f, ii, jj)
+        dry &= ~blocked(f, ii, jj)
+    good = (dist <= TERMINAL_ROOT_RADIUS_M) & (heights <= 31.0) & dry
+    if onward is not None and f.contains(*onward, margin=1.0):
+        row, col = f.index(*onward)
+        row -= ii[0, 0]
+        col -= jj[0, 0]
+        if 0 <= row < dry.shape[0] and 0 <= col < dry.shape[1] and dry[row, col]:
+            from scipy.ndimage import label
+            components, _ = label(dry)
+            # Prefer a walking connection. A later deck proof can still
+            # serve an isolated bank if no connected shore is available.
+            connected = good & (components == components[row, col])
+            if connected.any():
+                good = connected
     if not good.any():
         raise ValueError(f"north dock {p}: 0 natural shallow-bank cells "
                          f"(30.5 < h <= 31.0) inside {TERMINAL_ROOT_RADIUS_M:g}m; no forced terrain")
@@ -399,9 +412,9 @@ def derive_itinerary(coarse: dict, fields: dict, base: dict, net, *,
         edges.append({"id": sid, "a": a, "b": b, "cls": "trunk", "pri": 1,
                       "patch": f.id, "why": "generated north itinerary"})
         return sid
-    def terminal(nid, sea, sid):
+    def terminal(nid, sea, sid, onward=None):
         nodes[nid]["xz"] = _landing_point(fields, nodes[nid]["xz"], sea, allowed,
-                                          blocked=blocked)
+                                          blocked=blocked, onward=onward)
         import north_transport as NT
         nodes[nid]["level_y"] = NT._road_deck_y()
         tid = f"north-dock-{len(terminals):04d}"
@@ -420,7 +433,9 @@ def derive_itinerary(coarse: dict, fields: dict, base: dict, net, *,
                 raise ValueError("north ferry departure has no physical road-ground approach")
             a = terminal(last, points[i][:2], edges[-1]["id"])
             arrival = add_node(points[end+1])
-            b = terminal(arrival, points[end][:2], "")
+            onward = points[end+2] if end+2 < len(points) else None
+            b = terminal(arrival, points[end][:2], "",
+                         onward[:2] if onward and not onward[2] else None)
             transport.append({"id": f"north-ferry-{len(transport):04d}", "a": a, "b": b,
                               "sea_route": [p[:2] for p in points[i:end+1]]})
             last = arrival; pending = b; i = end+2; continue
