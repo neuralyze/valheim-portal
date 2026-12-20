@@ -216,6 +216,36 @@ class ShoreProgress:
                 "through": index + 1, "counters": counters.copy(), "details": details.copy()}
             self._contact_refusals.pop(key, None)
 
+    def search_lengths(self, lengths, counters, details):
+        """Skip only wholly refused jetty lengths in this immutable root."""
+        if self._active_root is None:
+            yield from lengths
+            return
+        scope, rank = self._active_root
+        record = self._contact_refusals.get(scope)
+        if (not isinstance(record, dict) or record.get("root_rank") != rank
+                or not isinstance(record.get("queries"), list)):
+            record = {"root_rank": rank, "queries": []}
+            self._contact_refusals[scope] = record
+        saved = record.get("length_prefix")
+        order = [lengths.start, lengths.stop, lengths.step]
+        start = 0
+        if (isinstance(saved, dict) and saved.get("order") == order
+                and type(saved.get("count")) is int and 0 < saved["count"] <= len(lengths)
+                and isinstance(saved.get("counters"), dict)
+                and saved["counters"].keys() == counters.keys()
+                and all(type(v) is int and v >= 0 for v in saved["counters"].values())
+                and isinstance(saved.get("details"), dict)):
+            start = saved["count"]
+            counters.update(saved["counters"])
+            details.update(saved["details"])
+        for index in range(start, len(lengths)):
+            yield lengths[index]
+            # An exception, success or interrupted nested ferry search cannot
+            # exhaust this length. The ordinary heartbeat flushes the prefix.
+            record["length_prefix"] = dict(order=order, count=index + 1,
+                counters=counters.copy(), details=details.copy())
+
     def preview_contact(self, preview, *, graph, surf, **query):
         """Reuse a finished native read without skipping later site validation."""
         if self._active_root is None:
