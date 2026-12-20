@@ -192,12 +192,17 @@ class ProtectedFeedbackTests(unittest.TestCase):
         roots = (((0., 1.), True),)
         basis = {"requirement_ids": ["dock"], "immutable_writer_patches_sha256": "a" * 64}
 
-        def observe(progress, trace, *, bearing=15, interrupt_at=None):
+        def observe(progress, trace, *, bearing=15, interrupt_at=None, water=False):
+            def preview(**_):
+                if water:
+                    # The original alignment finishes before the water trim
+                    # starts its own adjacency search for the same contact.
+                    run([])
+                return net.plain(run(trace, interrupt_at))
             search = progress.search_roots(["owned-approach"], roots, {})
             next(search)
             try:
-                return progress.preview_contact(lambda **_: net.plain(run(trace, interrupt_at)),
-                                                graph=None, surf=None, bearing=bearing)
+                return progress.preview_contact(preview, graph=None, surf=None, bearing=bearing)
             finally:
                 search.close()
 
@@ -215,6 +220,12 @@ class ProtectedFeedbackTests(unittest.TestCase):
             self.assertEqual(again.load_completed(), {})
             self.assertEqual(first, full[:4])
             self.assertEqual(resumed, full[3:])
+            self.assertEqual(actual, net.plain(expected))
+            nested = []
+            with self.assertRaises(ReviewDue):
+                observe(again, [], bearing=25, water=True, interrupt_at=4)
+            actual = observe(ShoreProgress(receipt, basis), nested, bearing=25, water=True)
+            self.assertEqual(nested, full[3:])
             self.assertEqual(actual, net.plain(expected))
             other = ShoreProgress(receipt, {**basis, "immutable_writer_patches_sha256": "b" * 64})
             with self.assertRaises(ReviewDue):

@@ -49,11 +49,9 @@ _adjacency_checkpoint = ContextVar("shore_adjacency_checkpoint", default=None)
 
 
 def take_adjacency_checkpoint():
-    """Claim this contact's first adjacency loop, not a nested water retry."""
-    checkpoint = _adjacency_checkpoint.get()
-    if checkpoint is not None:
-        _adjacency_checkpoint.set(None)
-    return checkpoint
+    """Claim the next alignment or water retry in deterministic build order."""
+    claim = _adjacency_checkpoint.get()
+    return claim() if claim is not None else None
 
 
 def _json(value: Any) -> str:
@@ -243,19 +241,32 @@ class ShoreProgress:
         if type(pending) is not dict:
             pending = record["adjacency"] = {}
 
-        def save_adjacency(state):
-            pending[signature] = state
-            self._contact_refusals[scope] = record
-            self._last_advancement = self._timestamp()
-            self._advanced_since_flush = True
-            self._persist(self._completed, time.monotonic())
+        retry_index = 0
 
-        token = _adjacency_checkpoint.set((pending.get(signature), save_adjacency))
+        def claim():
+            nonlocal retry_index
+            # Keep the original key for the initial alignment. Each water
+            # retry also checks its own initial road hash before replay.
+            key = signature if not retry_index else f"{signature}:{retry_index}"
+            retry_index += 1
+
+            def save_adjacency(state):
+                pending[key] = state
+                self._contact_refusals[scope] = record
+                self._last_advancement = self._timestamp()
+                self._advanced_since_flush = True
+                self._persist(self._completed, time.monotonic())
+
+            return pending.get(key), save_adjacency
+
+        token = _adjacency_checkpoint.set(claim)
         try:
             result = preview(graph=graph, surf=surf, **query)
         finally:
             _adjacency_checkpoint.reset(token)
-        pending.pop(signature, None)
+        for key in tuple(pending):
+            if key == signature or key.startswith(signature + ":"):
+                del pending[key]
         if result is None:
             refused.append(signature)
         else:

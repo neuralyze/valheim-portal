@@ -5215,7 +5215,8 @@ def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
 
             try:
                 cand, j = adjacency_reroute(
-                    corr, one, initial=(cand, j) if arrival_error is None else None)
+                    corr, one, initial=(cand, j) if arrival_error is None else None,
+                    checkpoint_ready=lambda: getattr(fld, "coverage_failure", None) is None)
             except ValueError as exc:
                 tried.append({"by": by, "unbuildable": str(exc)[:200]})
                 return None
