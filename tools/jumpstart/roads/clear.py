@@ -273,21 +273,16 @@ def clear_half_width(seg: dict) -> tuple[np.ndarray, float]:
 
 
 def lateral_fn(seg: dict):
-    nodes = np.asarray(seg["nodes"], dtype=np.float64)
+    nodes = np.array(seg["nodes"], dtype=np.float64)
     prof = np.asarray(seg["profile_y"], dtype=np.float64)
     br = np.asarray(seg["is_bridge"], dtype=bool)
+    blocks = RB._projection_blocks(nodes) if len(nodes) > 17 else None
 
     def f(x: float, z: float):
         return RB.lateral_and_y(nodes, prof, br, x, z,
-                                terminal_caps=seg.get("terminal_caps"))
+                                terminal_caps=seg.get("terminal_caps"), _blocks=blocks)
 
     return f
-
-
-def nearest_station(seg: dict, x: float, z: float) -> int:
-    nodes = np.asarray(seg["nodes"], dtype=np.float64)
-    d = (nodes[:, 0] - x) ** 2 + (nodes[:, 1] - z) ** 2
-    return int(d.argmin())
 
 
 # HOW MUCH FURTHER THAN THE MEASURED WIDTH A REMOVAL CYLINDER MAY REACH, and
@@ -1147,11 +1142,15 @@ def annotate(seg: dict, objects: dict, per_station, lat_of) -> None:
     two shapes cannot annotate differently and make an equivalence proof
     meaningless.
     """
+    if not objects:
+        return
+    nodes = np.asarray(seg["nodes"], dtype=np.float64)
     for o in objects.values():
         got = lat_of(o["x"], o["z"])
         o["lat_m"] = None if got is None else round(got[0], 3)
         o["road_y"] = None if got is None else round(got[1], 3)
-        k = nearest_station(seg, o["x"], o["z"])
+        d = (nodes[:, 0] - o["x"]) ** 2 + (nodes[:, 1] - o["z"]) ** 2
+        k = int(d.argmin())
         o["station"] = k
         o["clear_half_m"] = round(float(per_station[k]), 3)
         o["clearable"] = is_clearable(o["prefab"])

@@ -138,6 +138,22 @@ class TerminalCapsTests(unittest.TestCase):
                     for p, value in outputs[0][1].items():
                         self.assertAlmostEqual(value, outputs[1][1][p], places=6)
 
+    def test_clearance_projection_keeps_first_tie_and_skips_deck(self):
+        points = [[x, 0.] for x in range(33)] + [[x, 2.] for x in range(32, -1, -1)]
+        nodes, prof, br = self.geometry(points, varying=True)
+        br[31:35] = True
+        seg = self.segment(nodes, prof, br, [False, False])
+        project = C.lateral_fn(seg)
+        for x, z in [(-1., 0.), (16., 1.), (31., 1.), (25., 1.8), (0., 2.)]:
+            self.assertEqual(project(x, z), R.lateral_and_y(
+                nodes, prof, br, x, z, terminal_caps=[False, False]))
+        self.assertEqual(project(16., 1.), (1., prof[16]))
+        objects = {'tree': dict(x=16., z=1., prefab='Beech')}
+        C.annotate(seg, objects, np.ones(len(nodes)), project)
+        self.assertEqual(objects['tree']['station'], 16)
+        self.assertTrue(objects['tree']['in_clear_width'])
+        self.assertEqual(objects['tree']['road_y'], prof[16])
+
     def test_lossless_ledger_and_profile_keep_projection_boundary(self):
         nodes, prof, br = self.geometry([[0., 0.], [6., 0.], [12., 0.]], True)
         seg = self.segment(nodes, prof, br, [False, True])
