@@ -12,6 +12,25 @@ from shore_road_preview import NativeShorePreview
 
 
 class FixedProfileGeometryTests(unittest.TestCase):
+    def test_ground_caps_constrain_cut_and_fill_in_both_directions(self):
+        native = NativeShorePreview()._prepare()
+        field = native._ww_field(lambda x, z: np.where(
+            x < -22., 43.25, np.where(x > 22., 26.75, 35.)))
+        nodes = {key: dict(xz=(x, 0.), kind='extremity', island='q', patch='q')
+                 for key, x in [('left', -20.), ('right', 20.)]}
+        with patch.object(native.specmod, 'NODES', nodes), patch.object(native, '_PAD_CLAIMS', []):
+            for a, b in [('left', 'right'), ('right', 'left')]:
+                with self.subTest(start=a):
+                    points = np.linspace(nodes[a]['xz'], nodes[b]['xz'], 21)
+                    road = native.build_segment(
+                        field, dict(id='ground-caps', a=a, b=b, cls='trunk', pri=1),
+                        native._ww_corridor(field), [], fixed_pts=points.tolist(),
+                        ceiling={}, trim_applied=True, census=None)
+                    self.assertEqual(road['profile_constraints']['verdict'], 'CLEAR')
+                    for i, height in ((0, field.bilinear(points[0, 0] * 1.15, 0.)),
+                                      (-1, field.bilinear(points[-1, 0] * 1.15, 0.))):
+                        self.assertLessEqual(abs(road['profile_y'][i] - height), 8.)
+
     def test_profile_refit_keeps_rounded_owned_bank_stations(self):
         native = NativeShorePreview()._prepare()
         field = native._ww_field(lambda x, z: np.full_like(x, 35.))

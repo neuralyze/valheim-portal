@@ -2458,6 +2458,33 @@ def _hold_profile(lo, hi, held, stations, datum):
     held[stations] = True
 
 
+def _ground_cap_bounds(fld, pts, free, width_m, abut_windows, low, high):
+    """Include the writer's outward half-disks in adjustable ground bounds.
+
+    A transverse line stops at the endpoint. Beyond it, the ribbon still
+    writes that station's height on integer vertices. Declared landings
+    have fixed levels and separate cap ownership, not adjustable terrain.
+    """
+    from ribbon import EDGE_EPS_M
+
+    radius = routemod.footprint_half_m(width_m) + EDGE_EPS_M
+    for end, k, neighbor in (("a", 0, 1), ("b", -1, -2)):
+        if free[k] or free[neighbor] or any(w[0] == end for w in abut_windows):
+            continue
+        x, z = pts[k]
+        dx, dz = x - pts[neighbor][0], z - pts[neighbor][1]
+        for i in range(math.ceil(x - radius), math.floor(x + radius) + 1):
+            for j in range(math.ceil(z - radius), math.floor(z + radius) + 1):
+                u, v = i - x, j - z
+                if u * dx + v * dz <= 0 or u * u + v * v > radius * radius:
+                    continue
+                if not fld.contains(i, j):
+                    raise ValueError(f"ground cap {end} leaves height field {fld.id} at {(i, j)}")
+                h = fld.bilinear(i, j)
+                low[k] = min(low[k], h)
+                high[k] = max(high[k], h)
+
+
 def _choose_bank_levels(lo, hi, held, s, choices, ladder):
     """Choose new detected decks together, before their heights become owned.
 
@@ -3891,6 +3918,7 @@ def _build_segment_once(fld, edge: dict, corr: routemod.Corridor, pois: list,
             f"`ribbon.water_sign` refuses after the whole rasterisation. "
             f"Re-run `find_crossings` against the straightened line, or move "
             f"the leg.", drowned, len(pts))
+    _ground_cap_bounds(fld, pts, free, width_m, abut_windows, tw_lo, tw_hi)
     lo = np.maximum(tw_hi - CF, WATER_LEVEL + routemod.ROAD_FREEBOARD_M)
     hi = tw_lo + CF
     held = np.zeros(len(pts), dtype=bool)
