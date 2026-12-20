@@ -246,7 +246,16 @@ def _field_for(fields: dict, a, b, *, margin=32.0, index=None):
     return selected
 
 
-def _dry_point(fields: dict, p, allowed_biomes: set[str], *, radius=WAYPOINT_REFINE_RADIUS_M):
+def _road_masks(net, obstacles, claims, width, x0, z0, step, size):
+    import poi
+    forbidden, soft, _ = poi.masks(obstacles, x0, z0, step, size, width / 2.0)
+    forbidden |= net.pad_forbid_mask(claims, x0, z0, step, size,
+                                     net.routemod.footprint_half_m(width))
+    return forbidden, soft
+
+
+def _dry_point(fields: dict, p, allowed_biomes: set[str], *, blocked,
+               radius=WAYPOINT_REFINE_RADIUS_M):
     f = _field_for(fields, p, p, margin=radius + 2.0)
     i, j = f.index(*p); r = int(math.ceil(radius / f.step))
     ii, jj = np.mgrid[max(0, i-r):min(f.n, i+r+1), max(0, j-r):min(f.n, j+r+1)]
@@ -255,13 +264,14 @@ def _dry_point(fields: dict, p, allowed_biomes: set[str], *, radius=WAYPOINT_REF
                                       if v.replace(" ", "").lower() in allowed_biomes])
     distance = (f.world(0, 0)[0] + jj*f.step - p[0])**2 + (f.world(0, 0)[1] + ii*f.step - p[1])**2
     valid = (f.h[ii, jj] > 30.5) & good_b & (distance <= radius**2)
+    valid &= ~blocked(f, ii, jj)
     if not valid.any():
         raise ValueError(f"north endpoint {p}: 0 dry permitted 1m cells inside {radius}m")
     best = np.argmin(np.where(valid, distance, np.inf))
     return [float(v) for v in f.world(int(ii.flat[best]), int(jj.flat[best]))]
 
 
-def _landing_point(fields, p, sea, permitted):
+def _landing_point(fields, p, sea, permitted, *, blocked=None):
     """A real shallow bank within the surveyed envelope; no manufactured coast."""
     import field as fieldmod
     f = _field_for(fields, p, p, margin=TERMINAL_ROOT_RADIUS_M + 2.0)
@@ -275,6 +285,8 @@ def _landing_point(fields, p, sea, permitted):
              if v.replace(" ", "").lower() in permitted]
     good = ((dist <= TERMINAL_ROOT_RADIUS_M) & (f.h[ii, jj] > 30.5)
             & (f.h[ii, jj] <= 31.0) & np.isin(f.biome[ii, jj], codes))
+    if blocked is not None:
+        good &= ~blocked(f, ii, jj)
     if not good.any():
         raise ValueError(f"north dock {p}: 0 natural shallow-bank cells "
                          f"(30.5 < h <= 31.0) inside {TERMINAL_ROOT_RADIUS_M:g}m; no forced terrain")
@@ -290,6 +302,7 @@ def _landing_point(fields, p, sea, permitted):
 
 
 def derive_itinerary(coarse: dict, fields: dict, base: dict, net, *,
+                     census=None,
                      excluded_attachments: set[tuple[str, int]] | None = None) -> dict:
     """Attach to a rooted, physically eligible base road, never a standing N0b."""
     from road_requirements import ground_grade_refusal, measure_ground_grade
@@ -328,16 +341,22 @@ def derive_itinerary(coarse: dict, fields: dict, base: dict, net, *,
     if not joins:
         raise ValueError("north itinerary: 0 physical rooted stations within the surveyed corridor")
     import poi
-    source_pois = poi.load()
+    source_pois = poi.load() + ([] if census is None else census.pois())
     source_width = net.WIDTH_M["trunk"]
+    claims = net.pad_claims()
+
+    def blocked(field, ii, jj):
+        # Refinement windows are square and fully surveyed by _field_for.
+        origin = field.world(ii[0, 0], jj[0, 0])
+        return _road_masks(net, source_pois, claims, source_width, *origin,
+                           field.step, ii.shape[0])[0]
+
     for k, _, _, root_sg, station in sorted(joins, key=lambda r: (r[0], r[1], r[2]), reverse=True):
         if excluded_attachments and (root_sg["id"], station) in excluded_attachments:
             continue
         root_xz = [float(round(v)) for v in root_sg["nodes"][station][:2]]
-        forbidden, _, _ = poi.masks(source_pois, *root_xz, 1.0, 1, source_width/2.0)
-        pads = net.pad_forbid_mask(net.pad_claims(), *root_xz, 1.0, 1,
-                                   net.routemod.footprint_half_m(source_width))
-        if not forbidden[0, 0] and not pads[0, 0]:
+        forbidden, _ = _road_masks(net, source_pois, claims, source_width, *root_xz, 1.0, 1)
+        if not forbidden[0, 0]:
             break
     else:
         raise ValueError(f"north attachment: none of {len(joins)} rooted station "
@@ -349,7 +368,7 @@ def derive_itinerary(coarse: dict, fields: dict, base: dict, net, *,
     # Refine road/sea transition points against the real fine plane.
     for n, p in enumerate(points):
         if not p[2]:
-            p[:2] = _dry_point(fields, p[:2], allowed)
+            p[:2] = _dry_point(fields, p[:2], allowed, blocked=blocked)
     points[0][:2] = root_xz
     # Short wet runs remain potential structures, judged by the existing span gate.
     n = 0
@@ -381,7 +400,8 @@ def derive_itinerary(coarse: dict, fields: dict, base: dict, net, *,
                       "patch": f.id, "why": "generated north itinerary"})
         return sid
     def terminal(nid, sea, sid):
-        nodes[nid]["xz"] = _landing_point(fields, nodes[nid]["xz"], sea, allowed)
+        nodes[nid]["xz"] = _landing_point(fields, nodes[nid]["xz"], sea, allowed,
+                                          blocked=blocked)
         import north_transport as NT
         nodes[nid]["level_y"] = NT._road_deck_y()
         tid = f"north-dock-{len(terminals):04d}"
@@ -963,18 +983,16 @@ def _route_deck_successor(incoming, span, prior, fields, crossings, net, corr, w
 
 def _north_corridor(doc, edge, fields, net, obstacles):
     import field as fieldmod
-    import poi
     import route
 
     corr = route.Corridor(fields[edge["patch"]], cell_m=1.0, grade_max=route.GRADE_CEILING,
                           bridge_entry_cost_m=300.0, bridge_per_m_cost=15.0)
     width = net.WIDTH_M[edge["cls"]]
-    forbid, corr.soft, _ = poi.masks(obstacles, corr.x0, corr.z0, corr.cell_m, corr.m, width / 2.0)
-    pads = net.pad_forbid_mask(net.pad_claims(), corr.x0, corr.z0, corr.cell_m, corr.m,
-                               route.footprint_half_m(width))
+    forbid, corr.soft = _road_masks(net, obstacles, net.pad_claims(), width,
+                                    corr.x0, corr.z0, corr.cell_m, corr.m)
     permitted = [k for k, v in fieldmod.BIOME_NAMES.items()
                  if v.replace(" ", "").lower() in doc["phase"]["allowed_biomes"]]
-    corr.forbid = forbid | pads | ~np.isin(corr.Bi, permitted + [8])
+    corr.forbid = forbid | ~np.isin(corr.Bi, permitted + [8])
     return corr
 
 
@@ -1516,7 +1534,7 @@ def _route_from_rooted_attachment(candidate, fields, base, crossings, net, censu
     original_nodes = net.specmod.NODES.copy()
     while True:
         try:
-            doc = derive_itinerary(candidate, fields, base, net,
+            doc = derive_itinerary(candidate, fields, base, net, census=census,
                                    excluded_attachments=excluded)
         except ValueError as exc:
             if not refused:

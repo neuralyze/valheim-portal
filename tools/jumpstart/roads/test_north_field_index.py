@@ -14,6 +14,39 @@ from roads.field import Field
 
 
 class DockLandingTests(unittest.TestCase):
+    def test_generated_dock_avoids_protected_bank_and_refuses_exhaustion(self):
+        from unittest.mock import patch
+        import poi
+        import network as net
+        n = 401
+        heights = np.full((n, n), 40., np.float32)
+        heights[270:272] = 30.75
+        heights[272:] = 25.
+        field = Field("north", 0., 0., n / 2, 1., n, heights, np.ones((n, n), np.uint8))
+        source = dict(id="source", **{"from": net.ORPHAN_ROOT}, to="end", cls="trunk",
+                      width_m=6., nodes=[[0., -64.], [0., -32.]], profile_y=[40., 40.],
+                      is_bridge=[False, False], writer_water={"final_verdict": "CLEAR"})
+        coarse = dict(path=[[0., z, False] for z in (-64., -32., 15., 70.)],
+                      phase={"allowed_biomes": ["meadows"]}, frontier={})
+        def plan():
+            return N.derive_itinerary(coarse, {field.id: field},
+                                      dict(segments=[source], connection_requirements=[]), net,
+                                      census=SimpleNamespace(pois=lambda: [deposit]))
+
+        deposit = poi.Poi("deposit", 0., 70., 31., 2., True, 1)
+        pad = dict(x=0., z=15., hw=3., hd=3.)
+        with patch.object(poi, "load", return_value=[]), \
+                patch.object(net, "pad_claims", return_value=[pad]):
+            doc = plan()
+            dock = doc["terminals"][doc["final_departure"]]["xz"]
+            self.assertFalse(poi.masks([deposit], *dock, 1., 1, 3.)[0][0, 0])
+            waypoint = doc["nodes"][doc["road_edges"][0]["b"]]["xz"]
+            self.assertFalse(net.pad_forbid_mask(
+                [pad], *waypoint, 1., 1, net.routemod.footprint_half_m(6.))[0, 0])
+            pad.update(x=0., z=70., hw=100., hd=49.)
+            with self.assertRaisesRegex(ValueError, "0 dry"):
+                plan()
+
     def test_prefer_walkable_freeboard_bank_without_losing_earthwork_fallback(self):
         import north_transport as transport
         n = 257
