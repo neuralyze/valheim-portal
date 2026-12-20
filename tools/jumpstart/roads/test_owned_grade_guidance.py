@@ -1,5 +1,6 @@
 """Native searched candidates retain grade-propagated owner conflicts as costs."""
 import copy
+import math
 import unittest
 from contextlib import ExitStack
 from unittest.mock import patch
@@ -65,6 +66,30 @@ class OwnedTerrainContinuationTests(unittest.TestCase):
         for key, original in before.items():
             np.testing.assert_array_equal(joint[key], original)
 
+    def test_grade_inside_fixed_entry_cannot_be_repriced_as_free_terrain(self):
+        record, joint, _ = self.fixture()
+        path = [(0., 0.), (6., 0.), (10., 0.)]
+        contact = dict(bank_path=path, xz=path[-1], owner={'node': 'declared-bank'})
+        refusal = N._OwnProfileRefusal('grade', candidate=(record, joint), ends={'a': contact})
+        self.assertIsNone(N._refused_adjacency_candidate(refusal))
+        self.assertGreater(record['profile_constraints']['grade_propagated']
+                           ['grade_conflict']['shortfall_m'], 0.)
+        for end in ('a', 'b'):
+            with self.subTest(end=end):
+                road = copy.deepcopy(record)
+                if end == 'b':
+                    road['nodes'].reverse()
+                    conflict = road['profile_constraints']['grade_propagated']
+                    conflict['station'] = 15
+                    conflict['grade_conflict']['stations'] = [17, 15]
+                    conflict['grade_conflict']['declared_bank']['end'] = 'b'
+                contact = dict(contact, bank_path=path)
+                self.assertTrue(N._fixed_entry_grade_conflict(road, {end: contact}))
+                self.assertFalse(N._fixed_entry_grade_conflict(road, {}))
+                contact['bank_path'] = path[:-1]
+                self.assertFalse(N._fixed_entry_grade_conflict(road, {end: contact}))
+                self.assertEqual(road['profile_constraints']['verdict'], 'REFUSED')
+
     def test_free_or_held_terrain_never_fabricates_movable_hint(self):
         for flags in ({'free': True}, {'held': True}):
             with self.subTest(**flags):
@@ -87,6 +112,38 @@ class OwnedTerrainContinuationTests(unittest.TestCase):
 
 
 class OwnedGradeGuidanceTests(unittest.TestCase):
+    def test_repeated_fixed_spur_conflict_diverts_the_searched_interior(self):
+        corr = P._corridor()
+        start, goal = (-16., 0.), (0., 0.)
+        original = corr.forbid.copy()
+        attempts = []
+
+        def build(guidance):
+            local = copy.copy(corr)
+            local.guidance = guidance
+            raw = local.search(start, goal)
+            attempts.append(raw)
+            if len(attempts) > 8:
+                self.fail("repeatedly priced the fixed spur instead of the searched path")
+            nodes = [list(p) for p in raw] + [[4., 0.], [8., 0.]]
+            length = sum(math.dist(a, b) for a, b in zip(raw, raw[1:]))
+            conflict = length < 18.
+            bindings = [dict(station=len(raw), xz=nodes[-2], lower_y=33., upper_y=30.6,
+                             profile_y=31.)] if conflict else []
+            return dict(id='overlap', width_m=4., nodes=nodes, length_m=length + 8., crossings=[],
+                        search_trace=dict(source='Corridor.search', nodes=raw,
+                                          grid=[corr.x0, corr.z0, corr.m, corr.cell_m]),
+                        profile_constraints=dict(verdict='REFUSED' if conflict else 'CLEAR',
+                                                 bindings=bindings),
+                        self_adjacency=dict(verdict='CLEAR'),
+                        **{'from': 'inland', 'to': 'dock'}), {}
+
+        road, _ = N.adjacency_reroute(corr, build)
+        self.assertEqual(road['profile_constraints']['verdict'], 'CLEAR')
+        self.assertEqual(road['nodes'][-2:], [[4., 0.], [8., 0.]])
+        self.assertTrue(any(z != 0. for x, z in attempts[-1]))
+        np.testing.assert_array_equal(corr.forbid, original)
+
     def fixture(self, *, movable=True, chord=False, trace=True):
         corr, _, entry, goal = P.ProtectedFeedbackTests()._numeric_hairpin(outer_cost=1000.)
         ii, jj = np.mgrid[:corr.m, :corr.m]

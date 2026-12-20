@@ -105,8 +105,12 @@ class SoftWaterStandoffTests(unittest.TestCase):
         self.assertTrue(np.isfinite(guidance).all())
         self.assertEqual(float(guidance.max()), 1.)
         with redirect_stdout(StringIO()):
+            # Guidance can change the free path without clearing the selected
+            # connector. Advance past each measured wet contact, as water_route
+            # does, rather than assuming the second contact is buildable.
+            excluded = [first_contact, N._read_bank_contacts(alternate)]
             witness, _ = self.build(
-                field, corr, edge, bank_contacts_excluded=[first_contact],
+                field, corr, edge, bank_contacts_excluded=excluded,
                 extra_guidance=guidance)
         self.assertNotEqual(witness['nodes'], alternate['nodes'])
         self.assertEqual(N.writer_water(witness, field)['verdict'], 'CLEAR')

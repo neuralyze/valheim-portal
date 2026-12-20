@@ -214,6 +214,47 @@ class ProtectedFeedbackTests(unittest.TestCase):
                                      refusal=refusal, _read_water=final_refuses_alternate)
         self.assertIsNotNone(refusal(refused))
 
+    def test_shared_final_spur_prices_the_other_hairpin_foot(self):
+        self._check_shared_spur((-48., 2.))
+
+    def test_shared_interior_spur_prices_the_other_hairpin_foot(self):
+        self._check_shared_spur((-54., 2.))
+
+    def _check_shared_spur(self, endpoint):
+        corr, build, a, b = self._numeric_hairpin(endpoint=endpoint)
+        ii, jj = np.mgrid[:corr.m, :corr.m]
+        x, z = corr.x0 + jj * corr.cell_m, corr.z0 + ii * corr.cell_m
+        # Both routes share at least 22 m. Pricing the shared spur alone can
+        # never make the longer-cost western route beat the eastern loop.
+        west = (x == -84.) & (z >= -48.) & (z <= 72.)
+        west |= (z == -48.) & (x >= -84.) & (x <= -72.)
+        west |= (z == 72.) & (x >= -84.) & (x <= -48.)
+        west |= (x == -48.) & (z >= 24.) & (z <= 72.)
+        allowed = west | ((z == -48.) & (x >= -72.) & (x <= -48.))
+        allowed |= (x == -48.) & (z >= -48.) & (z <= -6.)
+        allowed |= (z == -6.) & (abs(x) <= 48.)
+        allowed |= (x == 48.) & (z >= -6.) & (z <= 24.)
+        allowed |= (z == 24.) & (x >= -48.) & (x <= 48.)
+        allowed |= (x == -48.) & (z >= 2.) & (z <= 24.)
+        allowed |= (z == 2.) & (x >= b[0]) & (x <= -48.)
+        corr.forbid = ~allowed
+        corr.soft = np.where(west & (abs(z) < 18.), 10., 0.)
+        initial = build()
+        witness = initial[0]['self_adjacency']['worst_before']
+        later = witness['xz'][np.argmax(witness['foot_arc_m'])]
+        self.assertEqual(later == list(b), b == (-48., 2.))
+
+        def search(guidance):
+            if guidance[corr.cell_of(*later)] > 1.:
+                self.assertGreater(guidance[corr.cell_of(-48., -6.)], 0.,
+                                   'only the common spur was repriced')
+            return build(extra_guidance=guidance)
+
+        result, _ = net.adjacency_reroute(corr, search, initial=initial)
+        self.assertIsNone(net.self_adjacency_rejection(result))
+        self.assertEqual((tuple(result['nodes'][0]), tuple(result['nodes'][-1])), (a, b))
+        self.assertTrue(all(p[0] <= -48. for p in result['nodes']))
+
     def test_interrupted_owned_retry_resumes_without_repricing_completed_paths(self):
         from shore_progress import ShoreProgress
 
@@ -240,12 +281,17 @@ class ProtectedFeedbackTests(unittest.TestCase):
         roots = (((0., 1.), True),)
         basis = {"requirement_ids": ["dock"], "immutable_writer_patches_sha256": "a" * 64}
 
-        def observe(progress, trace, *, bearing=15, interrupt_at=None):
+        def observe(progress, trace, *, bearing=15, interrupt_at=None, water=False):
+            def preview(**_):
+                if water:
+                    # The original alignment finishes before the water trim
+                    # starts its own adjacency search for the same contact.
+                    run([])
+                return net.plain(run(trace, interrupt_at))
             search = progress.search_roots(["owned-approach"], roots, {})
             next(search)
             try:
-                return progress.preview_contact(lambda **_: net.plain(run(trace, interrupt_at)),
-                                                graph=None, surf=None, bearing=bearing)
+                return progress.preview_contact(preview, graph=None, surf=None, bearing=bearing)
             finally:
                 search.close()
 
@@ -263,6 +309,12 @@ class ProtectedFeedbackTests(unittest.TestCase):
             self.assertEqual(again.load_completed(), {})
             self.assertEqual(first, full[:4])
             self.assertEqual(resumed, full[3:])
+            self.assertEqual(actual, net.plain(expected))
+            nested = []
+            with self.assertRaises(ReviewDue):
+                observe(again, [], bearing=25, water=True, interrupt_at=4)
+            actual = observe(ShoreProgress(receipt, basis), nested, bearing=25, water=True)
+            self.assertEqual(nested, full[3:])
             self.assertEqual(actual, net.plain(expected))
             other = ShoreProgress(receipt, {**basis, "immutable_writer_patches_sha256": "b" * 64})
             with self.assertRaises(ReviewDue):
@@ -348,7 +400,7 @@ class ProtectedFeedbackTests(unittest.TestCase):
         np.testing.assert_array_equal(corr.forbid, physical)
         self.assertIsNone(corr.guidance)
 
-    def _numeric_hairpin(self, *, near_terminal=False, outer_cost=0.):
+    def _numeric_hairpin(self, *, near_terminal=False, outer_cost=0., endpoint=None):
         corr = _corridor()
         ii, jj = np.mgrid[:corr.m, :corr.m]
         xx, zz = corr.x0 + jj * corr.cell_m, corr.z0 + ii * corr.cell_m
@@ -370,7 +422,7 @@ class ProtectedFeedbackTests(unittest.TestCase):
         corr.forbid = ~allowed
         corr.soft = np.where((abs(zz) == 72.) | (xx == 72.), outer_cost, 0.)
         a = (-72., -48.)
-        b = (-48., 8.) if near_terminal else (-72., 48.)
+        b = endpoint or ((-48., 8.) if near_terminal else (-72., 48.))
         grade, reach, lattice = net.writer_batter()
 
         def build(*, extra_forbid=None, extra_guidance=None,

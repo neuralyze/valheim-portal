@@ -2432,7 +2432,7 @@ def _chord_guidance_mask(corr, radii, endpoints):
 
 class _OwnProfileRefusal(ValueError):
     """A measured candidate, not the search domain, violates an owned profile."""
-    def __init__(self, refusal, *, candidate=None):
+    def __init__(self, refusal, *, candidate=None, ends=None):
         self.refusal = refusal
         self.candidate = candidate
         if candidate is not None:
@@ -2440,6 +2440,8 @@ class _OwnProfileRefusal(ValueError):
             hint = _grade_propagated_owned_hint(record, joint)
             if hint is not None:
                 record["profile_constraints"]["grade_propagated"] = hint
+                if ends and _fixed_entry_grade_conflict(record, ends):
+                    self.candidate = None
         super().__init__(refusal)
 
 
@@ -2766,6 +2768,29 @@ def _route_crosses_forbid(corr, points, extra_forbid):
                 return True
         x, z = end_x, end_z
     return False
+
+
+def _fixed_entry_grade_conflict(record, ends):
+    """A different A* interior cannot change two stations on the same owned spur."""
+    hint = record["profile_constraints"].get("grade_propagated")
+    if not hint:
+        return False
+    conflict = hint["grade_conflict"]
+    if "movable_terrain" not in conflict:
+        return False
+    bank = conflict["declared_bank"]
+    end = bank["end"]
+    contact = ends.get(end)
+    if not isinstance(contact, dict) or contact["owner"]["node"] != bank["node"]:
+        return False
+    stations = _owned_approach_stations(contact["bank_path"])
+    nodes = record["nodes"]
+    n = len(stations)
+    first = 0 if end == "a" else len(nodes) - n
+    if not all(first <= k < first + n for k in conflict["stations"]):
+        return False
+    actual = nodes[:n] if end == "a" else nodes[-n:][::-1]
+    return np.array_equal(actual, stations)
 
 
 def _bank_path_allowed(corr, path, extra_forbid, *, shore=False, base_forbid=None):
@@ -3098,7 +3123,10 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
             if owned is not None and result.get("abutments"):
                 if fixed_pts is not None:
                     raise ValueError(owned["why"])
-                last_owned_refusal = _OwnProfileRefusal(owned["why"], candidate=(result, state))
+                # Still try every other contact. Never send an immutable
+                # connector back as a cost for the free route to avoid.
+                last_owned_refusal = _OwnProfileRefusal(
+                    owned["why"], candidate=(result, state), ends=ends)
                 first_refusal = first_refusal or last_owned_refusal
                 if (first_guidable_refusal is None
                         and _refused_adjacency_candidate(last_owned_refusal) is not None):
@@ -5021,8 +5049,8 @@ def _refused_adjacency_candidate(error):
     return None
 
 
-def _movable_overlap_foot(rec, joint):
-    """Return the later searchable foot, or the other foot if the later is fixed."""
+def _movable_overlap_foot(rec, joint, previous=None):
+    """Prefer the later free foot, alternating repeated costs only between free feet."""
     witness = rec["self_adjacency"].get("worst_before") or {}
     points, arcs = witness.get("xz"), witness.get("foot_arc_m")
     if not points or len(points) != 2 or not arcs or len(arcs) != 2:
@@ -5032,10 +5060,17 @@ def _movable_overlap_foot(rec, joint):
     if owned and (not stations or len(stations) != 2):
         return None
     later = 0 if arcs[0] > arcs[1] else 1
+    repeated = None
     for i in (later, 1 - later):
-        if not owned or stations[i] not in owned:
-            return list(map(float, points[i]))
-    return None
+        if owned and stations[i] in owned:
+            continue
+        point = list(map(float, points[i]))
+        if repeated is not None and tuple(point) == tuple(rec["nodes"][0]):
+            continue
+        if point != previous:
+            return point
+        repeated = point
+    return repeated
 
 
 def adjacency_reroute(corr: routemod.Corridor, one, *,
@@ -5081,8 +5116,20 @@ def adjacency_reroute(corr: routemod.Corridor, one, *,
 
     def next_hint():
         hint = _owned_profile_hint(last)
+        if (hint and hints and "crossing_id" not in hint and "grade_conflict" not in hint
+                and hints[-1].get("kind") == hint["kind"]
+                and "binding_xz" not in hints[-1] and hints[-1]["xz"] == hint["xz"]):
+            # A trim can leave both level runs claiming a fixed spur. Pricing
+            # the spur again cannot buy more length between the approaches.
+            # Alternate with a soft cost on the actual pre-trim search path.
+            trace = last.get("search_trace") or {}
+            path = trace.get("nodes")
+            if (trace.get("source") == "Corridor.search" and path and len(path) > 2
+                    and trace.get("grid") == [corr.x0, corr.z0, corr.m, corr.cell_m]):
+                hint["binding_xz"] = hint["xz"]
+                hint["xz"] = list(path[len(path) // 2])
         if hint is None:
-            foot = _movable_overlap_foot(last, last_joint)
+            foot = _movable_overlap_foot(last, last_joint, hints[-1]["xz"] if hints else None)
             if foot is None:
                 return None
             hint = {"xz": foot}
@@ -5320,7 +5367,8 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
 
             try:
                 cand, j = adjacency_reroute(
-                    corr, one, initial=(cand, j) if arrival_error is None else None)
+                    corr, one, initial=(cand, j) if arrival_error is None else None,
+                    checkpoint_ready=lambda: getattr(fld, "coverage_failure", None) is None)
             except ValueError as exc:
                 tried.append({"by": by, "unbuildable": str(exc)[:200]})
                 return None
