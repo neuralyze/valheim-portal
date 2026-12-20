@@ -63,6 +63,14 @@ class ShoreLandingFootprintTests(unittest.TestCase):
         self.assertIn((x, float(field.world_z(n // 2 - inset))), candidates)
         self.assertNotIn((x, float(field.world_z(n // 2 + 1))), candidates)
         self.assertNotIn((x, float(field.world_z(n // 2 - 20))), candidates)
+        # The ordered root population is part of the resume contract.
+        self.assertEqual(candidates, sorted(candidates, key=lambda p: (
+            p[0] ** 2 + (p[1] + 40.) ** 2, p[1], p[0])))
+        south, _ = S._shore_candidates(field, (0., -1.), landing_half_m=R.footprint_half_m(4.),
+                                        south=True, component_mask=heights > S.W.WATER_LEVEL)
+        self.assertTrue(south)
+        self.assertTrue(all(z < -1. and x*x + (z+1.)**2 <= S.SEARCH_RADIUS_M**2
+                            for x, z in south))
 
 
     def test_missing_mandatory_shoulder_is_unread_not_measured_clear(self):
