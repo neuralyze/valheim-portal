@@ -1223,8 +1223,16 @@ No ferry is inserted into the walking component graph as a pretend bridge.
                             raise ValueError("water remedy excludes the measured deck contact")
                         kw["search_from"] = contact
                     j = {}
-                    rec = net.build_segment(f, edge, corr, obstacles, census=census,
-                                            joint=j, line_out=searched, **kw)
+                    try:
+                        rec = net.build_segment(f, edge, corr, obstacles, census=census,
+                                                joint=j, line_out=searched, **kw)
+                    except ValueError as exc:
+                        # Adjacency retries preserve the failed road's endpoints,
+                        # not the requested dock. Don't anchor them off the dock.
+                        failed = net._refused_adjacency_candidate(exc)
+                        if failed is not None and (gap := detached_landing(failed[0])):
+                            raise ValueError(f"detached_landing: {gap}; {exc}") from None
+                        raise
                     rec["patch"] = f.id
                     return rec, j
 
@@ -2315,6 +2323,22 @@ def _joint_field_role_regression(source_xz=(0.0, 0.0), *, blocked=None, overlap=
                 for stations in (1, 5):
                     candidate, _ = build(trim={end: stations})
                     trims[end, stations] = refusal(candidate)
+            # A failed owner fit can carry geometry past the ordinary return
+            # path. A water retry must not start from an already lost landing.
+            for stations in (1, 5):
+                candidate, state = build(trim={"b": stations})
+                candidate["profile_constraints"] = {"bindings": [
+                    dict(station=1, xz=candidate["nodes"][1], lower_y=35., upper_y=34.)]}
+                error = net._OwnProfileRefusal("conflicting bench", candidate=(candidate, state))
+                assert net._refused_adjacency_candidate(error) is not None
+                with patch.object(net, "build_segment", side_effect=error):
+                    try:
+                        build(trim={"b": stations})
+                    except ValueError as exc:
+                        retryable = net._refused_adjacency_candidate(exc) is not None
+                        assert retryable == (stations == 1), (stations, retryable)
+                    else:
+                        raise AssertionError("failed bench was accepted")
             return water_route(field, corridor, road, joint, build=build, refusal=refusal)
 
         with patch.object(poi, "load", return_value=[]), \
