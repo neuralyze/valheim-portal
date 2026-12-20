@@ -1653,6 +1653,48 @@ def _offshore_routes(pair, plans):
         yield [start, *bends[0], *via, *reversed(bends[1]), end]
 
 
+def _channel_routes(pair, plans, surface):
+    """Propose direct-lane detours only. The full swept hull still decides."""
+    if len(pair["sea_route"]) != 2:
+        return
+    from types import SimpleNamespace
+    from scipy import ndimage
+    import shore_transport as shore
+
+    start, end = map(_berth_exit, plans)
+    roots = [p["root_xz"] for p in plans]
+    # Two dock lengths of search room on either side of the crossing.
+    x0, z0 = (math.floor(min(axis) - 192) for axis in zip(*roots))
+    x1, z1 = (math.ceil(max(axis) + 192) for axis in zip(*roots))
+    xs, zs = np.arange(x0, x1, 4), np.arange(z0, z1, 4)
+    covered = np.zeros((len(zs), len(xs)), dtype=bool)
+    for f in surface.fields.values():
+        left, right = xs.searchsorted([f.x0 + 1, f.x0 + f.n - 1])
+        bottom, top = zs.searchsorted([f.z0 + 1, f.z0 + f.n - 1])
+        covered[bottom:top, left:right] = True
+    need, beam = shore._vessel_clearance(plans[0]["boats"][0]["prefab"])
+    for i, j in zip(*np.nonzero(covered)):
+        covered[i, j] = 30.0 - surface.at(int(xs[j]), int(zs[i]))[0] >= need
+    distance = ndimage.distance_transform_edt(covered) * 4
+    crop = SimpleNamespace(x0=x0, z0=z0, id=pair["id"])
+    previous = None
+    for margin in (12, 8, 4, 0):
+        components, _ = ndimage.label(distance >= beam + margin)
+        try:
+            route = shore._water_route(crop, components, start, end)
+        except shore._WaterRouteRefusal:
+            continue
+        if route == previous:
+            continue
+        previous = route
+        points = [start]
+        for point in (*route, end):
+            if math.dist(points[-1], point) > 0.01:
+                points.append(point)
+        if len(points) >= 2:
+            yield points
+
+
 def select_voyage_vessel(doc, pair, fields, *, surface):
     """Choose one measured hull for BOTH berths and the continuous sea lane.
 
@@ -1672,7 +1714,9 @@ def select_voyage_vessel(doc, pair, fields, *, surface):
             try:
                 report = NT.measure_passage(pair, plans, fields, surface=surface)
             except NT.PassageRefusal:
-                for route in _offshore_routes(pair, plans):
+                from itertools import chain
+                for route in chain(_offshore_routes(pair, plans),
+                                   _channel_routes(pair, plans, surface)):
                     try:
                         report = NT.measure_passage({**pair, "sea_route": route}, plans,
                                                     fields, surface=surface)
@@ -2086,6 +2130,9 @@ def _measured_vessel_regression(kind):
         heights[(abs(xx) <= 8) & (zz == -13)] = NT.W.WATER_LEVEL
     elif kind == "egress":
         heights[(abs(xx+48) <= 1) & (abs(zz+16) <= 1)] = NT.W.WATER_LEVEL
+    elif kind == "channel":
+        heights[(abs(xx+20) <= 4) & (zz <= 28)] = NT.W.WATER_LEVEL
+        heights[(abs(xx-20) <= 4) & (zz >= 0)] = NT.W.WATER_LEVEL
     elif kind == "direct_headland":
         heights[(abs(xx) <= 5) & (zz <= 12)] = NT.W.WATER_LEVEL
     elif kind in ("headland", "return_headland"):
@@ -2182,6 +2229,11 @@ def _measured_vessel_regression(kind):
                 return kind == "blocked" and "swept sea passage" in str(exc) and all(
                     "vessel" not in t for t in terminals.values())
             if kind == "blocked":
+                return False
+        if kind == "channel":
+            if max(p[1] for p in pair["sea_route"]) <= 28.0:
+                return False
+            if report != NT.measure_passage(pair, plans, fields, surface=surface):
                 return False
         if kind == "direct_headland":
             if max(p[1] for p in pair["sea_route"]) <= 12.0:
@@ -2930,6 +2982,7 @@ def selftest():
             ("beam", "a measured narrower hull survives a real sea-lane beam obstruction"),
             ("journey", "deep endpoint berths cannot excuse a shallower sea journey"),
             ("egress", "leave measured berths bow-first around a shallow coastal marker"),
+            ("channel", "navigate opposing headlands through a measured winding channel"),
             ("direct_headland", "round a headland between two berths without an intermediate waypoint"),
             ("headland", "round a departure headland without dropping the offshore waypoint"),
             ("return_headland", "round an arrival headland and remeasure the published voyage"),
