@@ -764,10 +764,10 @@ def _require_forward_departure(seg, segments):
         raise CandidateRefusal("source_retrace", {"id": seg["id"], "overlap_m": 0.})
     dx, dz = dx / length, dz / length
 
-    def straight_run(points):
+    def straight_run(points, origin):
         reach = 0.
         for point in points:
-            u, v = point[0] - x, point[1] - z
+            u, v = point[0] - origin[0], point[1] - origin[1]
             along = u * dx + v * dz
             if along < reach or abs(u * dz - v * dx) > 1e-8:
                 break
@@ -778,13 +778,18 @@ def _require_forward_departure(seg, segments):
         if prior is seg or prior.get("to") != seg["from"]:
             continue
         end = prior["nodes"][-1]
-        if end[0] != x or end[1] != z:
+        offset = math.hypot(end[0] - x, end[1] - z)
+        half = seg["width_m"] / 2
+        if offset > half:
             continue
-        distance = straight_run(reversed(prior["nodes"]))
-        if distance > 0:
+        distance = straight_run(reversed(prior["nodes"]), end)
+        if not distance:
+            continue
+        along = (end[0] - x) * dx + (end[1] - z) * dz
+        overlap = min(distance + along, straight_run(nodes, nodes[0])) - max(0., along)
+        if overlap > (half if offset else 0.):
             raise CandidateRefusal("source_retrace", {
-                "id": seg["id"], "predecessor": prior["id"],
-                "overlap_m": min(distance, straight_run(nodes))})
+                "id": seg["id"], "predecessor": prior["id"], "overlap_m": overlap})
 
 
 def _require_source_connection(seg: dict, source_xz, *, fields: dict,
@@ -998,6 +1003,21 @@ def _north_corridor(doc, edge, fields, net, obstacles):
     return corr
 
 
+def _avoid_return_lane(corr, incoming, start, target, width):
+    """Keep the common junction, but route around the approach behind it."""
+    radius = math.ceil(width / corr.cell_m)
+    for point in reversed(incoming["nodes"]):
+        if min(math.dist(point[:2], start), math.dist(point[:2], target)) <= width + corr.cell_m:
+            continue
+        i, j = corr.cell_of(*point[:2])
+        rows = slice(max(0, i - radius), min(corr.m, i + radius + 1))
+        cols = slice(max(0, j - radius), min(corr.m, j + radius + 1))
+        if rows.stop <= rows.start or cols.stop <= cols.start:
+            continue
+        ii, jj = np.ogrid[rows, cols]
+        corr.forbid[rows, cols] |= (ii - i)**2 + (jj - j)**2 <= radius**2
+
+
 def _overlap_windows(fields, primary, a, b):
     """Only extend the search over matching samples of the same north survey."""
     if not primary.id.startswith("north-search-"):
@@ -1206,9 +1226,26 @@ No ferry is inserted into the walking component graph as a pretend bridge.
 
             incoming = arrivals.get(edge["a"])
             span = _terminal_deck(incoming) if incoming is not None else None
+            if incoming is None and edge["a"] == doc["attachment"]["node"]:
+                incoming = next((r for r in base["segments"] if r.get("to") == edge["a"]), None)
+
+            def fit_departure():
+                road, profile = fit()
+                if incoming is None:
+                    return road, profile
+                try:
+                    _require_forward_departure(road, [incoming])
+                    return road, profile
+                except CandidateRefusal:
+                    _avoid_return_lane(corr, incoming, doc["nodes"][edge["a"]]["xz"],
+                                       doc["nodes"][edge["b"]]["xz"], road["width_m"])
+                road, profile = fit()
+                _require_forward_departure(road, [incoming])
+                return road, profile
+
             if span is None:
                 try:
-                    sg, joint = fit()
+                    sg, joint = fit_departure()
                 except ValueError:
                     primary = f
                     source, target = (doc["nodes"][edge[k]]["xz"] for k in ("a", "b"))
@@ -1219,7 +1256,7 @@ No ferry is inserted into the walking component graph as a pretend bridge.
                             net.specmod.NODES[nid]["patch"] = f.id
                         corr = _north_corridor(doc, edge, fields, net, obstacles)
                         try:
-                            sg, joint = fit()
+                            sg, joint = fit_departure()
                         except ValueError:
                             continue
                         break
@@ -2108,7 +2145,8 @@ def _root_attachment_regression(kind):
     return doc["terminals"][doc["final_departure"]]["xz"] == [0.0, 70.0]
 
 
-def _joint_field_role_regression(source_xz=(0.0, 0.0), *, blocked=None, overlap=None):
+def _joint_field_role_regression(source_xz=(0.0, 0.0), *, blocked=None, overlap=None,
+                                 turn_back=False):
     """A real joint/writer pass joins canonical north fields to a role-named base."""
     from unittest.mock import patch
     import network as net
@@ -2135,6 +2173,9 @@ def _joint_field_role_regression(source_xz=(0.0, 0.0), *, blocked=None, overlap=
             "phase": {"allowed_biomes": ["meadows"]}, "frontier": {},
             "final_departure": "end", "transport": []}
         fields = {f.id: f}
+        if turn_back:
+            doc["nodes"]["numeric-b"]["xz"] = [-60., 0.]
+            doc["terminals"]["end"]["xz"] = [-60., 0.]
         if overlap:
             from dataclasses import replace
             f = replace(f, id="north-search-first")
@@ -2181,6 +2222,13 @@ def _joint_field_role_regression(source_xz=(0.0, 0.0), *, blocked=None, overlap=
                 doc, fields, {"segments": [base]}, {}, net, None,
                 plan_state=state)
         roads = {s["id"]: s for s in result["segments"]}
+        if turn_back:
+            road = roads.get("numeric-north")
+            return (not doc["route_refusals"] and road is not None
+                    and road["nodes"][0] == [0., 0.] and road["nodes"][-1] == [-60., 0.]
+                    and min(abs(z - base["nodes"][-1][1]) for x, z in road["nodes"]
+                            if -28. <= x <= -12.) >= road["width_m"]
+                    and road["writer_water"]["final_verdict"] == "CLEAR")
         if overlap == "foreign":
             return "numeric-north" not in roads and bool(doc["route_refusals"])
         if overlap:
@@ -2607,6 +2655,8 @@ def selftest():
          _joint_field_role_regression)
     case("fractional source joins through real routing, joint and writer gates",
          lambda: _joint_field_role_regression((0.38, 0.38)))
+    case("north road turns clear rather than retracing its incoming road",
+         lambda: _joint_field_role_regression(turn_back=True))
     for overlap in ("matching", "foreign"):
         case(f"north detour around a clipped biome barrier ({overlap})",
              lambda overlap=overlap: _joint_field_role_regression(overlap=overlap))
