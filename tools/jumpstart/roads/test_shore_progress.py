@@ -263,6 +263,35 @@ class ShoreProgressTests(unittest.TestCase):
         self.assertEqual(document["version"], 1)
         self.assertEqual(self.progress().load_completed(), {})
 
+    def test_interruption_replays_only_unfinished_lengths_in_the_same_root(self):
+        self.basis["immutable_writer_patches_sha256"] = "a" * 64
+        roots = [((1, 2), True)]
+        def start(progress, scope):
+            counts, notes = {"water": 0}, {}
+            search = progress.search_roots(scope, roots, counts, notes)
+            next(search)
+            lengths = range(20, 26, 2)
+            lengths = progress.search_lengths(lengths, counts, notes)
+            return search, iter(lengths), counts, notes
+
+        first = self.progress()
+        search, lengths, counts, notes = start(first, "east")
+        self.assertEqual(next(lengths), 20)
+        counts["water"] = 71
+        notes["passage"] = "shoal"
+        self.assertEqual(next(lengths), 22)
+        counts["water"] += 2
+        first({"requirement_id": "ferry", "phase": "failed"})
+        search.close()
+        resumed, remaining, counts, notes = start(self.progress(), "east")
+        self.assertEqual(next(remaining), 22)
+        self.assertEqual(counts, {"water": 71})
+        self.assertEqual(notes, {"passage": "shoal"})
+        resumed.close()
+        other, lengths, _, _ = start(self.progress(), "west")
+        self.assertEqual(next(lengths), 20)
+        other.close()
+
     def test_resumes_after_exhausted_roots_not_after_interrupted_root(self):
         self.basis["immutable_writer_patches_sha256"] = "a" * 64
         roots = (((0, 1), True), ((1, 1), True), ((2, 1), False))
