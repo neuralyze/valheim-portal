@@ -1593,6 +1593,30 @@ def _berth_exit(plan):
     return [x + 16.0 * math.sin(yaw), z + 16.0 * math.cos(yaw)]
 
 
+def _offshore_routes(pair, plans):
+    """Keep offshore waypoints fixed; extend the approach past a headland."""
+    start, end = map(_berth_exit, plans)
+    via = pair["sea_route"][1:-1]
+    yield [start, *via, end]
+    if not via:
+        return
+    for reach in (32., 64., 120., 180., 240., 300., 360., 420., 480.):
+        bends = []
+        for tip, target, plan in ((start, via[0], plans[0]), (end, via[-1], plans[1])):
+            x, _, z = plan["boats"][0]["pos"]
+            direction = (tip[0] - x, tip[1] - z)
+            # Follow the bow, then parallel the coast until abreast of
+            # the original lane. Never move a berth or skip a sea marker.
+            outer = [p + reach * d / 16. for p, d in zip(tip, direction)]
+            axis = int(abs(direction[1]) > abs(direction[0]))
+            turn = list(target)
+            turn[axis] = outer[axis]
+            bends.append([outer, turn] if math.dist(outer, turn) > 1. else [outer])
+        yield [start, *bends[0], *via, end]
+        yield [start, *via, *reversed(bends[1]), end]
+        yield [start, *bends[0], *via, *reversed(bends[1]), end]
+
+
 def select_voyage_vessel(doc, pair, fields, *, surface):
     """Choose one measured hull for BOTH berths and the continuous sea lane.
 
@@ -1612,13 +1636,16 @@ def select_voyage_vessel(doc, pair, fields, *, surface):
             try:
                 report = NT.measure_passage(pair, plans, fields, surface=surface)
             except NT.PassageRefusal:
-                # A laterally offset berth may have to turn through shallows
-                # to reach the coarse shore marker. Keep every offshore leg.
-                route = [_berth_exit(plans[0]), *pair["sea_route"][1:-1],
-                         _berth_exit(plans[1])]
-                report = NT.measure_passage({**pair, "sea_route": route}, plans,
-                                            fields, surface=surface)
-                pair["sea_route"] = route
+                for route in _offshore_routes(pair, plans):
+                    try:
+                        report = NT.measure_passage({**pair, "sea_route": route}, plans,
+                                                    fields, surface=surface)
+                    except NT.PassageRefusal:
+                        continue
+                    pair["sea_route"] = route
+                    break
+                else:
+                    raise
         except (ValueError, SystemExit) as exc:
             failures.append({"vessel": vessel, "reason": str(exc)})
             continue
@@ -2023,6 +2050,9 @@ def _measured_vessel_regression(kind):
         heights[(abs(xx) <= 8) & (zz == -13)] = NT.W.WATER_LEVEL
     elif kind == "egress":
         heights[(abs(xx+48) <= 1) & (abs(zz+16) <= 1)] = NT.W.WATER_LEVEL
+    elif kind in ("headland", "return_headland"):
+        side = -1 if kind == "headland" else 1
+        heights[(abs(xx-side*24) <= 5) & (zz <= 12)] = NT.W.WATER_LEVEL
     elif kind in ("journey", "blocked"):
         # Endpoint berths remain deep. Only the actual sea journey sees this
         # shoal, which cannot be evaded by checking the two spawn poses.
@@ -2051,6 +2081,8 @@ def _measured_vessel_regression(kind):
             "sea_route": [[-48.0, -16.0], [48.0, -16.0]]}
     if kind == "egress":
         pair["sea_route"].insert(1, [0.0, 12.0])
+    if kind in ("headland", "return_headland"):
+        pair["sea_route"].insert(1, [0.0, 24.0])
     doc = {"schema_version": 1, "seed": "Contract", "world": "Contract",
            "provisional": False, "nodes": nodes, "road_edges": edges,
            "terminals": terminals, "transport": [pair],
@@ -2115,6 +2147,11 @@ def _measured_vessel_regression(kind):
                 return False
         if kind == "egress":
             if pair["sea_route"][1:-1] != [[0.0, 12.0]]:
+                return False
+            if report != NT.measure_passage(pair, plans, fields, surface=surface):
+                return False
+        if kind in ("headland", "return_headland"):
+            if [0.0, 24.0] not in pair["sea_route"]:
                 return False
             if report != NT.measure_passage(pair, plans, fields, surface=surface):
                 return False
@@ -2811,6 +2848,8 @@ def selftest():
             ("beam", "a measured narrower hull survives a real sea-lane beam obstruction"),
             ("journey", "deep endpoint berths cannot excuse a shallower sea journey"),
             ("egress", "leave measured berths bow-first around a shallow coastal marker"),
+            ("headland", "round a departure headland without dropping the offshore waypoint"),
+            ("return_headland", "round an arrival headland and remeasure the published voyage"),
             ("blocked", "all measured hulls refuse a shoal on the actual voyage"),
             ("mismatched", "different feasible boats at each endpoint are not one usable ferry"),
             ("retry", "failed earlier hulls cannot skip a physically feasible higher shore")):
