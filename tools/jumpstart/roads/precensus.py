@@ -81,7 +81,7 @@ import math
 import os
 import sys
 import time
-from dataclasses import dataclass, field as dc_field
+from dataclasses import dataclass, field as dc_field, replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -570,7 +570,7 @@ class Census:
         zones: list[tuple[int, int]] = []
         seen_zones: set[tuple[int, int]] = set()
         bodies: list[Body] = []
-        seen_bodies: set[str] = set()
+        seen_bodies: dict[str, Body] = {}
         gen: dict[str, str] = {}
         read: dict[str, str] = {}
         failed: list[dict] = []
@@ -589,13 +589,22 @@ class Census:
                     seen_zones.add(t)
                     zones.append(t)
             for b in p.bodies:
-                # A body straddling two segments' bands is ONE body and is
-                # censused by both. Keyed on its own name, which
-                # `bodies_from_objects` makes unique per prefix and cluster.
+                # Cluster numbers restart in each survey. Only collapse a
+                # repeated reading when its protected footprint also matches.
                 key = b.name
-                if key not in seen_bodies:
-                    seen_bodies.add(key)
-                    bodies.append(b)
+                suffix = 1
+                while key in seen_bodies:
+                    old = seen_bodies[key]
+                    if (old.x, old.z, old.y, old.declared_m, old.pieces,
+                        old.blocking, old.prefabs) == (
+                            b.x, b.z, b.y, b.declared_m, b.pieces, b.blocking, b.prefabs):
+                        break
+                    suffix += 1
+                    key = f"{b.name}#{suffix}"
+                else:
+                    body = b if key == b.name else replace(b, name=key)
+                    seen_bodies[key] = body
+                    bodies.append(body)
             if observed is not None:
                 for obj in p.observed_objects:
                     key = (obj["prefab"], obj["x"], obj["y"], obj["z"])

@@ -44,6 +44,19 @@ class ObservedGroundTests(unittest.TestCase):
                 self.assertEqual(R.delta_at(protected["_comps"], x, 6.0), 0.0)
                 self.assertGreater(R.delta_at(centroid_only["_comps"], x, 6.0), 1.0)
 
+    def test_reused_cluster_numbers_keep_both_protected_footprints(self):
+        from dataclasses import replace
+        a = self.census([self.object(10., 6.)])
+        b = self.census([self.object(42., 6.)], cell=(2, 0))
+        b.bodies[0] = replace(b.bodies[0], x=42.)
+        merged = C.Census.merge([a, b, b], instrument="overlapping surveys")
+        saved = C.Census.from_json(json.loads(json.dumps(merged.to_json())))
+        self.assertEqual(sorted(p.x for p in saved.pois()), [10., 42.])
+        self.assertEqual(len({p.name for p in saved.pois()}), 2)
+        self.assertEqual(a.bodies[0].name, b.bodies[0].name)
+        again = C.Census.merge([saved, b], instrument="resumed survey")
+        self.assertEqual(again.bodies, saved.bodies)
+
     def test_one_unobserved_part_cannot_become_measured_empty_on_merge(self):
         complete = self.census([])
         unknown = self.census(None, cell=(1, 0))
