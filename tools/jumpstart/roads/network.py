@@ -4968,6 +4968,18 @@ def adjacency_reroute(corr: routemod.Corridor, one, *,
 
     def next_hint(last):
         hint = _owned_profile_hint(last)
+        if (hint and hints and "crossing_id" not in hint and "grade_conflict" not in hint
+                and hints[-1].get("kind") == hint["kind"]
+                and "binding_xz" not in hints[-1] and hints[-1]["xz"] == hint["xz"]):
+            # A trim can leave both level runs claiming a fixed spur. Pricing
+            # the spur again cannot buy more length between the approaches.
+            # Alternate with a soft cost on the actual pre-trim search path.
+            trace = last.get("search_trace") or {}
+            path = trace.get("nodes")
+            if (trace.get("source") == "Corridor.search" and path and len(path) > 2
+                    and trace.get("grid") == [corr.x0, corr.z0, corr.m, corr.cell_m]):
+                hint["binding_xz"] = hint["xz"]
+                hint["xz"] = list(path[len(path) // 2])
         if hint is None:
             witness = last["self_adjacency"].get("worst_before") or {}
             worst, arcs = witness.get("xz"), witness.get("foot_arc_m")
