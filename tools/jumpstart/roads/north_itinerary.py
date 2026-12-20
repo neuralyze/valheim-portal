@@ -591,6 +591,17 @@ def _north_gate_diagnostic(net, rec, gate, fld, pois):
     raise ValueError(f"unclassified canonical north road gate {gate!r}")
 
 
+def _held_bank_exit(road, joint):
+    """Only a continuous fixed-height run back to a deck owns the dry lip."""
+    level = joint["lo"][-1]
+    for k in range(len(road["is_bridge"]) - 1, -1, -1):
+        if joint["lo"][k] != level or joint["hi"][k] != level:
+            return None
+        if road["is_bridge"][k]:
+            return level
+    return None
+
+
 def _joint_routed_profiles(base, segments, joints, fields, net, plan_state,
                            *, provisional):
     """Keep provisional base survey debt; never authorize it for construction."""
@@ -598,6 +609,25 @@ def _joint_routed_profiles(base, segments, joints, fields, net, plan_state,
     base_ids = {s["id"] for s in base["segments"]}
     combined = base["segments"] + segments
     all_joints = {**plan_state["joints"], **joints}
+    # A dry cap can overlap the last level run beyond a bridge. Fit it
+    # before publishing shared readings: even a small offset can turn the
+    # existing bank's outer slope into a new impassable terrain step.
+    arrivals = {road["to"]: road for road in combined if "to" in road}
+    for road in segments:
+        incoming = arrivals.get(road.get("from"))
+        if incoming is None or road["is_bridge"][0] or incoming["is_bridge"][-1]:
+            continue
+        level = _held_bank_exit(incoming, all_joints[incoming["id"]])
+        if level is None:
+            continue
+        joint = all_joints[road["id"]]
+        reach = joint["rung"] * np.asarray(joint["s"])
+        lo = np.maximum(joint["lo"], level - reach)
+        hi = np.minimum(joint["hi"], level + reach)
+        if np.any(lo > hi):
+            continue
+        all_joints[road["id"]] = {**joint, "lo": lo, "hi": hi,
+                                  "y0": np.clip(joint["y0"], lo, hi)}
     for seg in combined:
         sid = seg["id"]
         joint = all_joints[sid]
@@ -2309,8 +2339,11 @@ def _joint_phase_regression(kind, provisional):
         np.full((129, 129), 40.0, np.float32),
         np.ones((129, 129), np.uint8))
     base_height = 42.0 if kind == "base_writer" else 40.0
+    bank_exit = kind == "bank_exit"
     north_height = (43.8 if kind == "base_grade" else
                     42.0 if kind in ("north_writer", "base_joint") else 40.0)
+    if bank_exit:
+        north_height = base_height + 0.09
     base, bj = net._jd_fixture(
         "numeric-base", [(float(x), 0.0) for x in range(-32, 1)],
         [base_height] * 33, t=[40.0] * 33, pri=3,
@@ -2323,6 +2356,9 @@ def _joint_phase_regression(kind, provisional):
         pin=(0, 0, north_height) if kind in ("base_joint", "base_grade") else None)
     base.update(patch="mainland", **{"from": "numeric-source", "to": "numeric-split"})
     north.update(patch=f.id, **{"from": "numeric-split", "to": "numeric-end"})
+    if bank_exit:
+        base["is_bridge"][16:29] = [True] * 13
+        bj["lo"][16:] = bj["hi"][16:] = base_height
     state = {"pads": [], "pads_missing": [], "joints": {base["id"]: bj},
              "water_cache": {}}
     saved = net._PLAN_PATCHES, net._PLAN_KEEPOUTS, net._PLAN_PAD_KEEPOUTS
@@ -2335,6 +2371,9 @@ def _joint_phase_regression(kind, provisional):
         kept, refused, debt = _joint_routed_profiles(
             doc, [north], {north["id"]: nj}, {f.id: f}, net, state,
             provisional=provisional)
+        if bank_exit:
+            return (not refused and not debt and kept == [north]
+                    and abs(north["profile_y"][0] - base["profile_y"][-1]) < 1e-9)
         north_fails = kind == "north_writer"
         expected_id = "numeric-north" if north_fails else "numeric-base"
         diagnostic_kind = {"base_joint": "joint", "base_grade": "joint"}.get(
@@ -2684,6 +2723,8 @@ def selftest():
                  lambda kind=kind, provisional=provisional:
                  _joint_phase_regression(kind, provisional))
     for provisional in (True, False):
+        case(f"dry exit stays flush with the held bridge bank with provisional={provisional}",
+             lambda provisional=provisional: _joint_phase_regression("bank_exit", provisional))
         case(f"dry north frontier grade remains binding with provisional={provisional}",
              lambda provisional=provisional: _north_final_grade_regression(provisional))
     case("pre-kall uses actual preset Fader key and excludes Deep North",
