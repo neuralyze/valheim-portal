@@ -1033,8 +1033,17 @@ def _north_corridor(doc, edge, fields, net, obstacles):
     return corr
 
 
-def _avoid_return_lane(corr, incoming, start, target, width):
+def _avoid_return_lane(corr, incoming, start, target, rejected):
     """Keep the common junction, but route around the approach behind it."""
+    width = rejected["width_m"]
+    # The width mask skips the junction itself. A short incoming run
+    # can lie entirely inside it, leaving the reverse first step open.
+    i, j = corr.cell_of(*rejected["nodes"][0][:2])
+    u, v = corr.cell_of(*rejected["nodes"][1][:2])
+    endpoints = (corr.cell_of(*start), corr.cell_of(*target), (i, j))
+    for cell in ((u, v), (i + int(np.sign(u - i)), j + int(np.sign(v - j)))):
+        if cell not in endpoints:
+            corr.forbid[cell] = True
     radius = math.ceil(width / corr.cell_m)
     for point in reversed(incoming["nodes"]):
         if min(math.dist(point[:2], start), math.dist(point[:2], target)) <= width + corr.cell_m:
@@ -1268,7 +1277,7 @@ No ferry is inserted into the walking component graph as a pretend bridge.
                     return road, profile
                 except CandidateRefusal:
                     _avoid_return_lane(corr, incoming, doc["nodes"][edge["a"]]["xz"],
-                                       doc["nodes"][edge["b"]]["xz"], road["width_m"])
+                                       doc["nodes"][edge["b"]]["xz"], road)
                 road, profile = fit()
                 _require_forward_departure(road, [incoming])
                 return road, profile
@@ -2213,7 +2222,7 @@ def _root_attachment_regression(kind):
 
 
 def _joint_field_role_regression(source_xz=(0.0, 0.0), *, blocked=None, overlap=None,
-                                 turn_back=False):
+                                 turn_back=False, short_approach=False):
     """A real joint/writer pass joins canonical north fields to a role-named base."""
     from unittest.mock import patch
     import network as net
@@ -2272,7 +2281,7 @@ def _joint_field_role_regression(source_xz=(0.0, 0.0), *, blocked=None, overlap=
             # Keep the terminal survey box inside the exact field.
             doc["terminals"]["end"] = {"node_id": "numeric-c", "xz": [56., 0.]}
         base, _ = net._ww_leg(
-            f, net._ww_corridor(f), (-32.0, 0.0), (0.0, 0.0))()
+            f, net._ww_corridor(f), (-6.0 if short_approach else -32.0, 0.0), (0.0, 0.0))()
         base.update(id="numeric-base", patch="mainland", cls="trunk", pri=1,
                     station_m=1.0, terrain_stations=len(base["nodes"]),
                     grade_max_measured=0.0, zones_carriageway=[],
@@ -2291,6 +2300,11 @@ def _joint_field_role_regression(source_xz=(0.0, 0.0), *, blocked=None, overlap=
         roads = {s["id"]: s for s in result["segments"]}
         if turn_back:
             road = roads.get("numeric-north")
+            if short_approach:
+                return (not doc["route_refusals"] and road is not None
+                        and road["nodes"][0] == [0., 0.] and road["nodes"][-1] == [-60., 0.]
+                        and road["nodes"][1][1] != 0.
+                        and road["writer_water"]["final_verdict"] == "CLEAR")
             return (not doc["route_refusals"] and road is not None
                     and road["nodes"][0] == [0., 0.] and road["nodes"][-1] == [-60., 0.]
                     and min(abs(z - base["nodes"][-1][1]) for x, z in road["nodes"]
@@ -2733,6 +2747,8 @@ def selftest():
          lambda: _joint_field_role_regression((0.38, 0.38)))
     case("north road turns clear rather than retracing its incoming road",
          lambda: _joint_field_role_regression(turn_back=True))
+    case("short approach does not force a reverse first step inside the junction",
+         lambda: _joint_field_role_regression(turn_back=True, short_approach=True))
     for overlap in ("matching", "foreign"):
         case(f"north detour around a clipped biome barrier ({overlap})",
              lambda overlap=overlap: _joint_field_role_regression(overlap=overlap))
