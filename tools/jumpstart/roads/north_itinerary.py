@@ -1228,14 +1228,34 @@ No ferry is inserted into the walking component graph as a pretend bridge.
                     rec["patch"] = f.id
                     return rec, j
 
+                def detached_landing(rec):
+                    if edge["b"] not in pinned:
+                        return None
+                    import ribbon
+                    target = doc["nodes"][edge["b"]]["xz"]
+                    gap = math.dist(rec["nodes"][-1][:2], target)
+                    if gap > ribbon.footprint_half_m(rec["width_m"]) + ribbon.EDGE_EPS_M:
+                        return {"target": target, "end": rec["nodes"][-1], "gap_m": gap}
+                    return None
+
                 def refusal(rec):
                     reason = net.plan_refusal(rec, pois, worldseed.seed(), fld=f, coverage=False)
-                    if not reason and lip is not None:
-                        try:
+                    if reason:
+                        return reason
+                    if not {edge["a"], edge["b"]} <= net._served_nodes(rec):
+                        return "released_endpoints"
+                    if detached_landing(rec):
+                        return "detached_landing"
+                    # A dry trim cannot relinquish the junction to win on water
+                    # score. Possible deck connections still need post-joint proof.
+                    try:
+                        if lip is not None:
                             _require_source_footprint(rec, lip)
-                        except ValueError:
-                            return "detached_deck_lip"
-                    return reason
+                        elif not rec.get("crossings"):
+                            _require_root_candidate(rec, doc["nodes"][edge["a"]]["xz"], crossings)
+                    except ValueError:
+                        return "detached_deck_lip" if lip is not None else "detached_source"
+                    return None
 
                 sg, joint, rebuild = _north_route_builders(net, corr, raw_north)
                 sg, joint = net.water_route(f, corr, sg, joint, build=rebuild, refusal=refusal)
@@ -1254,13 +1274,8 @@ No ferry is inserted into the walking component graph as a pretend bridge.
                 if released:
                     raise CandidateRefusal("released_endpoints", {
                         "nodes": sorted(released), "water": public_water})
-                if edge["b"] in pinned:
-                    import ribbon
-                    target = doc["nodes"][edge["b"]]["xz"]
-                    gap = math.dist(sg["nodes"][-1][:2], target)
-                    if gap > ribbon.footprint_half_m(sg["width_m"]) + ribbon.EDGE_EPS_M:
-                        raise CandidateRefusal("detached_landing", {
-                            "target": target, "end": sg["nodes"][-1], "gap_m": gap})
+                if detached := detached_landing(sg):
+                    raise CandidateRefusal("detached_landing", detached)
                 return sg, joint
 
             incoming = arrivals.get(edge["a"])
@@ -2222,7 +2237,7 @@ def _root_attachment_regression(kind):
 
 
 def _joint_field_role_regression(source_xz=(0.0, 0.0), *, blocked=None, overlap=None,
-                                 turn_back=False, short_approach=False):
+                                 turn_back=False, short_approach=False, check_trims=False):
     """A real joint/writer pass joins canonical north fields to a role-named base."""
     from unittest.mock import patch
     import network as net
@@ -2292,11 +2307,25 @@ def _joint_field_role_regression(source_xz=(0.0, 0.0), *, blocked=None, overlap=
                  "joints": {base["id"]: joint}, "water_cache": {}}
         # Empty environmental populations; routing, joint fitting and the
         # terrain writer remain the real implementations over the numeric bed.
+        water_route = net.water_route
+        trims = {}
+
+        def measure_trims(field, corridor, road, joint, *, build, refusal):
+            for end in ("a", "b"):
+                for stations in (1, 5):
+                    candidate, _ = build(trim={end: stations})
+                    trims[end, stations] = refusal(candidate)
+            return water_route(field, corridor, road, joint, build=build, refusal=refusal)
+
         with patch.object(poi, "load", return_value=[]), \
-                patch.object(net, "pad_claims", return_value=[]):
+                patch.object(net, "pad_claims", return_value=[]), \
+                patch.object(net, "water_route", measure_trims if check_trims else water_route):
             result, _ = append_routes(
                 doc, fields, {"segments": [base]}, {}, net, None,
                 plan_state=state)
+        if check_trims:
+            assert trims == {("a", 1): None, ("b", 1): None,
+                             ("a", 5): "detached_source", ("b", 5): "detached_landing"}, trims
         roads = {s["id"]: s for s in result["segments"]}
         if turn_back:
             road = roads.get("numeric-north")
@@ -2743,6 +2772,8 @@ def selftest():
              lambda kind=kind: _root_attachment_regression(kind))
     case("joint north writer resolves the base road's field role",
          _joint_field_role_regression)
+    case("water remedies retain source and pinned landing footprints",
+         lambda: _joint_field_role_regression(check_trims=True))
     case("fractional source joins through real routing, joint and writer gates",
          lambda: _joint_field_role_regression((0.38, 0.38)))
     case("north road turns clear rather than retracing its incoming road",
