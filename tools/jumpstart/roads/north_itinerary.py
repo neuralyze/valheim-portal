@@ -998,6 +998,29 @@ def _north_corridor(doc, edge, fields, net, obstacles):
     return corr
 
 
+def _overlap_windows(fields, primary, a, b):
+    """Only extend the search over matching samples of the same north survey."""
+    if not primary.id.startswith("north-search-"):
+        return
+    for key, other in sorted(_aligned_fields(fields)):
+        if (key != other.id or not key.startswith("north-search-")
+                or other.id == primary.id or other.n != primary.n
+                or not other.contains(*a, margin=32.) or not other.contains(*b, margin=32.)):
+            continue
+        dx, dz = int(other.x0 - primary.x0), int(other.z0 - primary.z0)
+        if max(abs(dx), abs(dz)) >= primary.n:
+            continue
+
+        def overlap(x, z):
+            return (slice(max(0, z), primary.n + min(0, z)),
+                    slice(max(0, x), primary.n + min(0, x)))
+
+        left, right = overlap(dx, dz), overlap(-dx, -dz)
+        if (np.array_equal(primary.h[left], other.h[right])
+                and np.array_equal(primary.biome[left], other.biome[right])):
+            yield other
+
+
 def _retry_frozen_links(doc, base, segments, original, refused, fields, net,
                         census, state, pois, obstacles, deck_sources):
     """Recover dry links without treating cut-off proposals as fixed ground."""
@@ -1172,12 +1195,39 @@ No ferry is inserted into the walking component graph as a pretend bridge.
                 if released:
                     raise CandidateRefusal("released_endpoints", {
                         "nodes": sorted(released), "water": public_water})
+                if edge["b"] in pinned:
+                    import ribbon
+                    target = doc["nodes"][edge["b"]]["xz"]
+                    gap = math.dist(sg["nodes"][-1][:2], target)
+                    if gap > ribbon.footprint_half_m(sg["width_m"]) + ribbon.EDGE_EPS_M:
+                        raise CandidateRefusal("detached_landing", {
+                            "target": target, "end": sg["nodes"][-1], "gap_m": gap})
                 return sg, joint
 
             incoming = arrivals.get(edge["a"])
             span = _terminal_deck(incoming) if incoming is not None else None
             if span is None:
-                sg, joint = fit()
+                try:
+                    sg, joint = fit()
+                except ValueError:
+                    primary = f
+                    source, target = (doc["nodes"][edge[k]]["xz"] for k in ("a", "b"))
+                    for f in _overlap_windows(fields, primary, source, target):
+                        searched = []
+                        edge["patch"] = f.id
+                        for nid in (edge["a"], edge["b"]):
+                            net.specmod.NODES[nid]["patch"] = f.id
+                        corr = _north_corridor(doc, edge, fields, net, obstacles)
+                        try:
+                            sg, joint = fit()
+                        except ValueError:
+                            continue
+                        break
+                    else:
+                        edge["patch"] = primary.id
+                        for nid in (edge["a"], edge["b"]):
+                            net.specmod.NODES[nid]["patch"] = primary.id
+                        raise
             else:
                 sg, joint = _route_deck_successor(
                     incoming, span, [*base["segments"], *segments], fields,
@@ -2058,7 +2108,7 @@ def _root_attachment_regression(kind):
     return doc["terminals"][doc["final_departure"]]["xz"] == [0.0, 70.0]
 
 
-def _joint_field_role_regression(source_xz=(0.0, 0.0), *, blocked=None):
+def _joint_field_role_regression(source_xz=(0.0, 0.0), *, blocked=None, overlap=None):
     """A real joint/writer pass joins canonical north fields to a role-named base."""
     from unittest.mock import patch
     import network as net
@@ -2085,6 +2135,18 @@ def _joint_field_role_regression(source_xz=(0.0, 0.0), *, blocked=None):
             "phase": {"allowed_biomes": ["meadows"]}, "frontier": {},
             "final_departure": "end", "transport": []}
         fields = {f.id: f}
+        if overlap:
+            from dataclasses import replace
+            f = replace(f, id="north-search-first")
+            f.biome[:, 170:183] = 2
+            other = net.fieldmod.Field(
+                "north-search-second", 0., 100., f.half, f.step, f.n,
+                f.h.copy(), np.ones_like(f.biome))
+            other.biome[:221] = f.biome[100:]
+            if overlap == "foreign":
+                other.biome[100, 176] = 1
+            fields.update({f.id: f, other.id: other})
+            doc["road_edges"][0]["patch"] = f.id
         if blocked is not None:
             for nid, x in (("numeric-c", 56.), ("numeric-d", 88.)):
                 doc["nodes"][nid] = {**nodes["numeric-b"], "xz": [x, 0.]}
@@ -2119,6 +2181,12 @@ def _joint_field_role_regression(source_xz=(0.0, 0.0), *, blocked=None):
                 doc, fields, {"segments": [base]}, {}, net, None,
                 plan_state=state)
         roads = {s["id"]: s for s in result["segments"]}
+        if overlap == "foreign":
+            return "numeric-north" not in roads and bool(doc["route_refusals"])
+        if overlap:
+            return (not doc["route_refusals"] and roads["numeric-north"]["patch"] == other.id
+                    and max(z for x, z in roads["numeric-north"]["nodes"]) > 160.
+                    and roads["numeric-north"]["writer_water"]["final_verdict"] == "CLEAR")
         if blocked is not None:
             prefix = {"numeric-base", "numeric-north"}
             if not blocked:
@@ -2539,6 +2607,9 @@ def selftest():
          _joint_field_role_regression)
     case("fractional source joins through real routing, joint and writer gates",
          lambda: _joint_field_role_regression((0.38, 0.38)))
+    for overlap in ("matching", "foreign"):
+        case(f"north detour around a clipped biome barrier ({overlap})",
+             lambda overlap=overlap: _joint_field_role_regression(overlap=overlap))
     for blocked in (False, True):
         case(f"north walking chain preserves its real predecessor (blocked={blocked})",
              lambda blocked=blocked: _joint_field_role_regression(blocked=blocked))
