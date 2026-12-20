@@ -184,6 +184,12 @@ def validate_itinerary(doc, *, seed, world, for_write=False, path="<itinerary>")
         paired.update((pair["a"], pair["b"]))
     if set(terminals) - paired - {final}:
         raise SystemExit(f"{path}: unpaired transport terminals {sorted(set(terminals) - paired - {final})}")
+    if for_write:
+        from roads.north_connectivity import require_connected_itinerary
+        try:
+            require_connected_itinerary(doc)
+        except ValueError as exc:
+            raise SystemExit(f"{path}: {exc}") from exc
     return doc
 
 
@@ -893,6 +899,7 @@ def selftest():
     """Pure known-bad contract regressions; never opens a ledger/server."""
     import copy
     doc = dict(schema_version=1, seed="Selftest", world="Selftest", provisional=False,
+               attachment=dict(node="a", segment_id="trunk"),
                nodes={"a": dict(xz=[0, 0]), "b": dict(xz=[0, 20]), "c": dict(xz=[100, 0]), "d": dict(xz=[100, 20])},
                road_edges=[dict(id="r0", a="a", b="b"), dict(id="r1", a="c", b="d")],
                terminals={"north-dock-000": dict(xz=[0, 20], sea_xz=[0, 40], segment_id="r0", final_departure=False), "north-dock-001": dict(xz=[100, 20], sea_xz=[100, 40], segment_id="r1", final_departure=True)},
@@ -934,7 +941,11 @@ def selftest():
     def standalone_final(state):
         state["terminals"].pop("north-dock-000")
         state["transport"] = []
-    expect("standalone final departure before Deep North", standalone_final, False)
+    expect("disconnected final departure cannot authorize writes", standalone_final, True)
+    def continuous_final(state):
+        standalone_final(state)
+        state["road_edges"][1]["a"] = "b"
+    expect("standalone final departure before Deep North", continuous_final, False)
     for name, depths, want in (
             ("deep centre but shallow full hull", (1.0, 8.0, True, 50), False),
             ("deep landlocked pocket", (8.0, 8.0, False, 50), False),

@@ -751,6 +751,7 @@ def _measure(ctx):
 # corpus is borrowed by these fixtures, and none is executed at import time.
 def _itinerary():
     return {"schema_version": 1, "seed": "ExampleSeed", "world": "ExampleWorld",
+            "attachment": {"node": "a", "segment_id": "trunk"},
             "provisional": False,
             "nodes": {"a": {"xz": [0, 0]}, "b": {"xz": [0, 2]},
                       "c": {"xz": [20, 0]}, "d": {"xz": [20, 2]}},
@@ -917,6 +918,7 @@ def _contiguous_case():
     def contiguous(doc):
         doc["transport"] = []
         doc["terminals"].pop("north-dock-000")
+        doc["road_edges"][1]["a"] = "b"
     return _schema_case(contiguous)
 
 
@@ -1155,6 +1157,10 @@ CASES = [
          lambda: _schema_case(lambda d: d.update(
              route_refusals=[{"id": "N0-a-b", "kind": "joint"}]))),
     Case("empty north cannot hide behind core roads", True, lambda: _schema_case(lambda d: d.update(road_edges=[]))),
+    Case("disconnected road cannot hide behind paired docks", True,
+         lambda: _schema_case(lambda d: (
+             d["nodes"].update(x={"xz": [50, 0]}, y={"xz": [50, 2]}),
+             d["road_edges"].append(dict(id="isolated", a="x", b="y", cls="trunk"))))),
     Case("terminal must be exact serving road endpoint", True, lambda: _schema_case(lambda d: d["terminals"]["north-dock-000"].update(xz=[0, 1]))),
     Case("unpaired endpoint is not a crossing", True, lambda: _schema_case(lambda d: d.update(transport=[]))),
     Case("departure flag cannot disappear", True, lambda: _schema_case(lambda d: d["terminals"]["north-dock-001"].update(final_departure=False))),

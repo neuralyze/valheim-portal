@@ -3537,6 +3537,12 @@ def north_itinerary_errors(doc) -> list[str]:
               if isinstance(t, dict) and t.get("final_departure") is True]
     if finals != [final]:
         errors.append("exactly one final departure terminal must be named")
+    if not errors:
+        from roads.north_connectivity import require_connected_itinerary
+        try:
+            require_connected_itinerary(doc)
+        except ValueError as exc:
+            errors.append(str(exc))
     return errors
 
 

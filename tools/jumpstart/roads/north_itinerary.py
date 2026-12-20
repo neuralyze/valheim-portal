@@ -504,6 +504,8 @@ def load_itinerary(path, *, provisional_ok=False) -> dict:
             doc.get("route_refusals") or doc.get("base_route_refusals")
             or set(doc.get("routed_road_ids") or []) != set(edges)):
         raise ValueError(f"{path}: final itinerary omits or refuses required road-ground")
+    from roads.north_connectivity import require_connected_itinerary
+    require_connected_itinerary(doc)
     return doc
 
 
@@ -1558,6 +1560,11 @@ def _route_from_rooted_attachment(candidate, fields, base, crossings, net, censu
             doc["attachment_refusals"] = refused
         if doc["route_refusals"]:
             raise CandidateRefusal("road", json.dumps(doc["route_refusals"], sort_keys=True))
+        from roads.north_connectivity import require_connected_itinerary
+        try:
+            require_connected_itinerary(doc)
+        except ValueError as exc:
+            raise CandidateRefusal("road", exc) from exc
         return doc, base, crossings
 
 
@@ -2666,6 +2673,7 @@ def selftest():
             and any(w.cx > 500.0 for w in route_windows(search)))
     case("shared predecessor tree preserves and covers an alternative corridor", reconstructible)
     valid = {"schema_version": 1, "seed": "Contract", "world": "Contract",
+             "attachment": {"node": "a", "segment_id": "trunk"},
              "provisional": False, "nodes": {"a": {"xz": [0, 0]}, "b": {"xz": [0, 10]}},
              "road_edges": [{"id": "r", "a": "a", "b": "b", "patch": "fine"}],
              "routed_road_ids": ["r"], "route_refusals": [], "transport": [],
@@ -2682,6 +2690,9 @@ def selftest():
             except (ValueError, SystemExit):
                 return True
         return False
+    case("complete trunk to final departure is readable", lambda: not rejected(lambda d: None))
+    case("unattached trunk cannot authorize a northern route",
+         lambda: rejected(lambda d: d["attachment"].update(node="detached")))
     case("foreign itinerary refuses instead of borrowing fixture geography",
          lambda: rejected(lambda d: d.update(seed="Foreign")))
     case("provisional itinerary cannot be built",
