@@ -1468,6 +1468,14 @@ class CandidateRefusal(ValueError):
         self.reason = reason
 
 
+def _berth_exit(plan):
+    """Project one dock length ahead along the measured ship's bow."""
+    boat, = plan["boats"]
+    x, _, z = boat["pos"]
+    yaw = math.radians(boat["yaw_deg"])
+    return [x + 16.0 * math.sin(yaw), z + 16.0 * math.cos(yaw)]
+
+
 def select_voyage_vessel(doc, pair, fields, *, surface):
     """Choose one measured hull for BOTH berths and the continuous sea lane.
 
@@ -1484,7 +1492,16 @@ def select_voyage_vessel(doc, pair, fields, *, surface):
         try:
             plans = [NT.plan_terminal(trial, tid, fields, surface=surface)
                      for tid in (pair["a"], pair["b"])]
-            report = NT.measure_passage(pair, plans, fields, surface=surface)
+            try:
+                report = NT.measure_passage(pair, plans, fields, surface=surface)
+            except NT.PassageRefusal:
+                # A laterally offset berth may have to turn through shallows
+                # to reach the coarse shore marker. Keep every offshore leg.
+                route = [_berth_exit(plans[0]), *pair["sea_route"][1:-1],
+                         _berth_exit(plans[1])]
+                report = NT.measure_passage({**pair, "sea_route": route}, plans,
+                                            fields, surface=surface)
+                pair["sea_route"] = route
         except (ValueError, SystemExit) as exc:
             failures.append({"vessel": vessel, "reason": str(exc)})
             continue
@@ -1887,6 +1904,8 @@ def _measured_vessel_regression(kind):
     elif kind == "beam":
         # The east-west lane is deep, but a wide beam clips the north bank.
         heights[(abs(xx) <= 8) & (zz == -13)] = NT.W.WATER_LEVEL
+    elif kind == "egress":
+        heights[(abs(xx+48) <= 1) & (abs(zz+16) <= 1)] = NT.W.WATER_LEVEL
     elif kind in ("journey", "blocked"):
         # Endpoint berths remain deep. Only the actual sea journey sees this
         # shoal, which cannot be evaded by checking the two spawn poses.
@@ -1913,6 +1932,8 @@ def _measured_vessel_regression(kind):
     pair = {"id": "measured-ferry", "a": "north-dock-0000",
             "b": "north-dock-0001",
             "sea_route": [[-48.0, -16.0], [48.0, -16.0]]}
+    if kind == "egress":
+        pair["sea_route"].insert(1, [0.0, 12.0])
     doc = {"schema_version": 1, "seed": "Contract", "world": "Contract",
            "provisional": False, "nodes": nodes, "road_edges": edges,
            "terminals": terminals, "transport": [pair],
@@ -1974,6 +1995,11 @@ def _measured_vessel_regression(kind):
                 return kind == "blocked" and "swept sea passage" in str(exc) and all(
                     "vessel" not in t for t in terminals.values())
             if kind == "blocked":
+                return False
+        if kind == "egress":
+            if pair["sea_route"][1:-1] != [[0.0, 12.0]]:
+                return False
+            if report != NT.measure_passage(pair, plans, fields, surface=surface):
                 return False
         if kind == "freeboard":
             for plan in plans:
@@ -2622,6 +2648,7 @@ def selftest():
             ("depth", "a measured shallower Odin hull must fit BOTH ferry endpoints"),
             ("beam", "a measured narrower hull survives a real sea-lane beam obstruction"),
             ("journey", "deep endpoint berths cannot excuse a shallower sea journey"),
+            ("egress", "leave measured berths bow-first around a shallow coastal marker"),
             ("blocked", "all measured hulls refuse a shoal on the actual voyage"),
             ("mismatched", "different feasible boats at each endpoint are not one usable ferry"),
             ("retry", "failed earlier hulls cannot skip a physically feasible higher shore")):
