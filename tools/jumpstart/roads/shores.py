@@ -816,9 +816,11 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
     from shore_rays import ShoreRays
     roots = zip(candidates, reachable)
     checkpoint_roots = getattr(progress, "search_roots", None)
+    checkpoint_lengths = None
     if resume_scope is not None and checkpoint_roots is not None and surface is None:
         ordered = checkpoint_roots([resume_scope, requirement, node, anchor, fld.id],
                                    roots, rejected, notes)
+        checkpoint_lengths = getattr(progress, "search_lengths", None)
         checkpoint_contact = getattr(progress, "preview_contact", None)
         if checkpoint_contact is not None and native_writer:
             from functools import partial
@@ -835,7 +837,10 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
         # The fixed landing does not change with jetty length. Share only
         # within this immutable generated root, never across custom/live reads.
         landing_cache = {} if rays is not None else None
-        for length in range(24 if requirement["kind"] in ("slip", "harbour") else 20, 98, 2):
+        lengths = range(24 if requirement["kind"] in ("slip", "harbour") else 20, 98, 2)
+        if checkpoint_lengths is not None:
+            lengths = checkpoint_lengths(lengths, rejected, notes)
+        for length in lengths:
             if rays is not None:
                 aims = rays.aims(length, need)
                 rejected["water"] += 72 - len(aims)

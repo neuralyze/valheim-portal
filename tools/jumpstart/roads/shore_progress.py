@@ -245,6 +245,36 @@ class ShoreProgress:
                 "through": index + 1, "counters": counters.copy(), "details": details.copy()}
             self._contact_refusals.pop(key, None)
 
+    def _root_record(self, scope, rank):
+        record = self._contact_refusals.get(scope)
+        if (type(record) is not dict or type(record.get("root_rank")) is not int
+                or record["root_rank"] != rank or type(record.get("queries")) is not list):
+            record = {"root_rank": rank, "queries": []}
+            self._contact_refusals[scope] = record
+        return record
+
+    def search_lengths(self, lengths: range, counters, details):
+        """Seal a length only after every bearing and level has been refused."""
+        if self._active_root is None:
+            yield from lengths
+            return
+        record = self._root_record(*self._active_root)
+        saved = record.get("length_prefix")
+        start = 0
+        if (type(saved) is dict and type(saved.get("through")) is int
+                and saved["through"] in lengths and type(saved.get("details")) is dict
+                and type(saved.get("counters")) is dict and saved["counters"].keys() == counters.keys()
+                and all(type(n) is int and n >= counters[k] for k, n in saved["counters"].items())):
+            start = lengths.index(saved["through"]) + 1
+            counters.update(saved["counters"])
+            details.update(saved["details"])
+        for length in lengths[start:]:
+            yield length
+            # Persist with the next ordinary heartbeat or contact checkpoint.
+            # Closing the generator mid-bearing never seals the current length.
+            record["length_prefix"] = dict(through=length, counters=counters.copy(),
+                                            details=details.copy())
+
     def preview_contact(self, preview, *, graph, surf, **query):
         """Reuse a finished native read without skipping later site validation."""
         if self._active_root is None:
@@ -254,10 +284,7 @@ class ShoreProgress:
         # Contact geometry and ownership metadata may differ for the same root.
         signature = hashlib.sha256(json.dumps(query, sort_keys=True,
             separators=(",", ":"), allow_nan=False).encode()).hexdigest()
-        record = self._contact_refusals.get(scope)
-        if (type(record) is not dict or type(record.get("root_rank")) is not int
-                or record["root_rank"] != rank or type(record.get("queries")) is not list):
-            record = {"root_rank": rank, "queries": []}
+        record = self._root_record(scope, rank)
         refused = record["queries"]
         if signature in refused:
             return None

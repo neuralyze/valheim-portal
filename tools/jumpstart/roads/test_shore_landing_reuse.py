@@ -37,6 +37,37 @@ def plain_graph(field, cls):
 
 
 class LandingReuseTests(unittest.TestCase):
+    def test_resume_restarts_only_the_incomplete_length_on_an_immutable_coast(self):
+        from tempfile import TemporaryDirectory
+        from shore_progress import ShoreProgress
+        from shore_rays import ShoreRays
+
+        fields = constructed_coast()
+        requirement = dict(id='pier', anchor='source', kind='jetty', cls='spur', width_tiles=2)
+        nodes = {'source': dict(xz=(0., -40.), patch='coast', island='spawn')}
+        basis = dict(requirement_ids=['pier'], immutable_writer_patches_sha256='a' * 64)
+        visited = []
+
+        def interrupt(ray, length, need):
+            visited.append(length)
+            if length == 24:
+                raise InterruptedError
+            return []
+
+        with TemporaryDirectory() as directory, \
+                patch.object(S, '_shore_candidates', return_value=([(0., -3.)], None)), \
+                patch.object(ShoreRays, 'aims', interrupt):
+            for scope, expected in (('first', [20, 22, 24]), ('first', [24]),
+                                    ('different', [20, 22, 24])):
+                visited.clear()
+                progress = ShoreProgress(Path(directory) / 'shore.json', basis)
+                with self.assertRaises(InterruptedError):
+                    S.solve_site(requirement, nodes, fields, graph_factory=plain_graph,
+                                 resume_scope=scope, progress=progress)
+                progress({'phase': 'failed'})
+                self.assertEqual(visited, expected)
+                self.assertFalse(progress.load_completed())
+
     def test_generated_landing_work_is_bounded_across_actual_hull_retries(self):
         fields = constructed_coast()
         counts = Counter()
