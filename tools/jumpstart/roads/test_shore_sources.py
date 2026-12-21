@@ -133,6 +133,13 @@ class RootedExteriorApproachTests(unittest.TestCase):
         self.assertNotIn("level_y", node)
         self.assertIsNone(S._station_datum(node, None))
 
+    def test_low_pad_checks_adjacent_landings_before_distant_detours(self):
+        roots = [((0., 0.), True), ((1., 0.), True), ((50., 0.), True)]
+        exits = [dict(handoff_xz=(x, 0.), semantic_xz=(30., 0.)) for x in (5., 55.)]
+        offered = S._station_passes(lambda phase: enumerate(roots, 1),
+                                    exits, 6., .11, S.W.WATER_LEVEL - .1)
+        self.assertEqual([(r, a) for _, r, a in offered], [(r, exits) for r in roots])
+
     def test_descent_needing_a_detour_scouts_a_face_not_a_corner(self):
         roots = [((0., 0.), True)]
         exits = [dict(handoff_xz=p, semantic_xz=(60., 60.))

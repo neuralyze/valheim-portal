@@ -720,6 +720,12 @@ def _station_datum(node, pad_keepouts):
 
 def _station_passes(ordered, approaches, width, grade, datum):
     """Try one independent exit per landing area before the exhaustive pass."""
+    # A low pad needs a short transition UP to road freeboard, not a long
+    # descent. Adjacent landings can reach different sides of that transition.
+    if datum < W.WATER_LEVEL + route.ROAD_FREEBOARD_M:
+        for index, pair in ordered("complete"):
+            yield index, pair, approaches
+        return
     sampled = set()
     spacing = 3 * width
     runway = max(0., datum - DECK_Y) / grade + BANK_LEVEL_M
