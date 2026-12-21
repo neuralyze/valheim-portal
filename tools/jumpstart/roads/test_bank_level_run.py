@@ -323,6 +323,27 @@ class DeclaredWetCrossingTests(unittest.TestCase):
         self.assertLessEqual(a["measured"]["span_m"], geography.BRIDGE_MAX_SPAN_M)
         self.assertEqual(physical.vertex(0, 12), 28.)
 
+    def test_offset_reachable_banks_are_not_lost_to_nearest_projection(self):
+        import geography
+
+        near, far, physical, _ = self.fixture()
+        import route
+        field, = physical.fields
+        corridor = route.Corridor(field, cell_m=4., grade_max=route.GRADE["trunk"])
+        graph = geography.RoadGraph(field, cls="trunk",
+            forbid=np.zeros((corridor.m, corridor.m), dtype=bool))
+        physical.bind_approach_graphs(graph, graph)
+        crossing = geography.CROSSING_PLAN[0]
+        nodes, absent = geography.crossing_nodes(
+            near, far, {}, plan=(crossing,), reach_near=lambda x, z: x == -4.,
+            reach_far=lambda x, z: x == 4., physical=physical,
+            roots=((0., -60.), (0., 84.)), workers=1)
+        self.assertFalse(absent, [row["reason"] for row in absent])
+        a, b = (nodes[crossing[side]] for side in ("near", "far"))
+        self.assertEqual((a["xz"][0], b["xz"][0]), (-4., 4.))
+        self.assertTrue(a["measured"]["physical"]["approach"]["ok"])
+        self.assertEqual(physical.vertex(0, 12), 28.)
+
     def test_wet_crossing_and_road_share_the_verified_datum(self):
         import geography
         from road_requirements import measure_ground_grade

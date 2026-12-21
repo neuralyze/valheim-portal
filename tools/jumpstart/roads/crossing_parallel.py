@@ -41,11 +41,12 @@ def _candidate_worker(physical, crossing, connection, inherited_connections):
         connection.send(("ready", None))
         while True:
             try:
-                near_bank, far_bank, datum = connection.recv()
+                near_bank, far_bank, datum, local = connection.recv()
             except EOFError:
                 return
             try:
-                proof = physical.candidate(crossing, near_bank, far_bank, datum)
+                evaluate = physical._local_candidate if local else physical.candidate
+                proof = evaluate(crossing, near_bank, far_bank, datum)
             except BaseException as error:
                 if terminating:
                     raise
@@ -95,8 +96,8 @@ def ordered_candidates(physical, crossing, requests, workers):
     requests = iter(requests)
     if workers == 1:
         for request in requests:
-            yield request, physical.candidate(crossing, request['near_bank'],
-                                             request['far_bank'], request['datum'])
+            evaluate = physical._local_candidate if request.get('local') else physical.candidate
+            yield request, evaluate(crossing, request['near_bank'], request['far_bank'], request['datum'])
         return
     context = mp.get_context()
     if context.get_start_method() != 'fork':
@@ -120,7 +121,7 @@ def ordered_candidates(physical, crossing, requests, workers):
             pending.append([None, (False, error)])
             return
         try:
-            payload = request['near_bank'], request['far_bank'], request['datum']
+            payload = request['near_bank'], request['far_bank'], request['datum'], request.get('local', False)
             # A slot has at most one request: its preceding outcome has been
             # drained before it becomes idle, so its child is ready to recv.
             connections[slot].send(payload)

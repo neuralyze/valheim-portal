@@ -1124,6 +1124,76 @@ CROSSING_LANDING_DEPENDS_ON = (
     "boardwalk.prepare_geometry emitted pieces and every physical guard")
 
 
+def _offset_seats(fld, labels, components, reaches, graphs, datum):
+    """Rank dry, reachable lattice pairs missed by nearest-shore projection.
+
+    Relief is only a proposal score. Neither this grid nor a successful
+    reach lookup can certify a deck, landing, or road profile.
+    """
+    import numpy as np
+    from scipy.spatial import cKDTree
+    from crossing_contract import BANK_LEVEL_M, WIDTH_M
+    import route
+
+    def seats(component, reach, graph):
+        i, j = np.nonzero((labels == component) & (np.abs(fld.heights - datum) < 1.1))
+        xy = np.column_stack((fld.x0 + j*fld.step, fld.z0 + i*fld.step))
+        snapped = np.copysign(np.floor(np.abs(xy)/NODE_SNAP_M + .5)*NODE_SNAP_M, xy)
+        points = np.unique(snapped, axis=0)
+        if reach is not None:
+            points = points[reach(*points.T)]
+        x, z = points.T
+        i = np.floor((z-fld.z0)/fld.step + .5).astype(int)
+        j = np.floor((x-fld.x0)/fld.step + .5).astype(int)
+        keep = (i >= 0) & (j >= 0) & (i < fld.n) & (j < fld.n)
+        keep[keep] = labels[i[keep], j[keep]] == component
+        points = points[keep]
+        if graph is None:
+            return points
+        corr = graph.corr
+        x, z = points.T
+        i = np.rint((z-corr.z0)/corr.cell_m).astype(int)
+        j = np.rint((x-corr.x0)/corr.cell_m).astype(int)
+        keep = (i >= 0) & (j >= 0) & (i < corr.m) & (j < corr.m)
+        cells = i[keep], j[keep]
+        keep[keep] = (graph.ok[cells] & ~corr.water[cells] & (graph.land_lab[cells] != 0)
+                      & (graph.lab[cells] == graph.network_id))
+        return points[keep]
+
+    def relief(points, opposite):
+        axis = points - opposite
+        axis /= np.linalg.norm(axis, axis=1)[:, None]
+        normal = np.column_stack((-axis[:, 1], axis[:, 0]))
+        score = np.zeros(len(points))
+        half = WIDTH_M['trunk']/2 + 1.
+        for run in (-1., 0., BANK_LEVEL_M/2, BANK_LEVEL_M, 1.5*BANK_LEVEL_M, 2*BANK_LEVEL_M):
+            allowance = max(0., run-BANK_LEVEL_M)*route.GRADE['trunk']
+            for offset in (-half, -half/2, 0., half/2, half):
+                x, z = (points + run*axis + offset*normal).T
+                i = np.floor((z-fld.z0)/fld.step + .5).astype(int)
+                j = np.floor((x-fld.x0)/fld.step + .5).astype(int)
+                inside = (i >= 0) & (j >= 0) & (i < fld.n) & (j < fld.n)
+                h = np.full(len(points), np.inf)
+                h[inside] = fld.heights[i[inside], j[inside]]
+                # A level deck fixes both lips; the inland exit can bend.
+                score = np.maximum(score, (np.abs(h-datum)-allowance)*(2 if run <= 0 else .45))
+                if run >= 0:
+                    score[h < ABUTMENT_MIN_Y] = np.inf
+        return score
+
+    near, far = (seats(*args) for args in zip(components, reaches, graphs))
+    hits = cKDTree(near).sparse_distance_matrix(cKDTree(far), BRIDGE_MAX_SPAN_M,
+                                               output_type='ndarray')
+    scores = np.empty(len(hits))
+    for start in range(0, len(hits), 32768):
+        block = hits[start:start+32768]
+        a, b = near[block['i']], far[block['j']]
+        left, right = relief(a, b), relief(b, a)
+        scores[start:start+len(block)] = np.maximum(left, right) + .25*(left+right) + .004*block['v']
+    order = np.lexsort((hits['j'], hits['i'], scores))
+    return near, far, hits, order[np.isfinite(scores[order])]
+
+
 def crossing_nodes(near_fld, far_fld, anchors: dict[str, tuple[float, float]],
                    plan: tuple[dict, ...] = CROSSING_PLAN,
                    seed_varying: set | None = None,
@@ -1188,23 +1258,7 @@ def crossing_nodes(near_fld, far_fld, anchors: dict[str, tuple[float, float]],
     # builder below authorise one. No gap-only top-2000 crop hides candidates.
     n_reach = (int((near_ok & far_ok).sum())
                if near_ok is not None and far_ok is not None else len(gaps))
-    if n_reach == 0 and _CROSSING_REACH_MODE != "land":
-        return {}, [dict(c, node_ids=[c["near"], c["far"]],
-                         reason=(f"TRANSPORT UNMET: none of {len(gaps)} candidate "
-                                 f"bridge sites between the two trunk "
-                                 f"landmasses has both banks inside the "
-                                 f"router's reachable component "
-                                 f"({int(near_ok.sum())} near / "
-                                 f"{int(far_ok.sum())} far banks reachable "
-                                 f"alone), so no road can arrive at a bridge "
-                                 f"here (CROSSING_REACH_DEPENDS_ON). The west "
-                                 f"landmass remains a transport obligation."),
-                         measured=dict(verdict["measured"],
-                                       candidates=len(gaps),
-                                       reachable_pairs=0),
-                         unmet_need={"kind": "transport", "required": True,
-                                     "crossing": c["id"], "status": "unserved"})
-                    for c in plan]
+    offsets = None
 
     # Nearest land is often a low beach. A bridge may span the beach,
     # but the protected channel must not be raised to meet a high deck.
@@ -1241,7 +1295,7 @@ def crossing_nodes(near_fld, far_fld, anchors: dict[str, tuple[float, float]],
         pending_refusals = deque()
 
         def ranked_sites():
-            nonlocal shelves
+            nonlocal shelves, offsets
             for rank, index in enumerate(ordered, 1):
                 k = int(index)
                 if not np.isfinite(cost[k]):
@@ -1249,6 +1303,21 @@ def crossing_nodes(near_fld, far_fld, anchors: dict[str, tuple[float, float]],
                 yield (rank, float(gaps[k]), float(cost[k]),
                        (float(near_x[k]), float(near_z[k])),
                        (float(far_x[k]), float(far_z[k])))
+            if offsets is None:
+                offsets = _offset_seats(near_fld, lab, (a_id, b_id), (reach_near, reach_far),
+                    getattr(physical, 'approach_graphs', (None, None)), deck_y)
+            near, far, pairs, priority = offsets
+            # Try a wave of local landings before committing to long graph
+            # searches. A miss never removes a pair from the full search.
+            nonlocal local_end
+            wave = min(32, len(priority)) if all(physical.approach_graphs) else 0
+            local_end = len(ordered) + wave
+            for first, indices in ((len(ordered), priority[:wave]), (local_end, priority)):
+                for rank, k in enumerate(indices, first+1):
+                    i, j, span = pairs[k]
+                    start, end = tuple(near[i].tolist()), tuple(far[j].tolist())
+                    price = span if c['rule'] == 'narrowest' else span + math.dist(start, (ax, az))
+                    yield rank, float(span), float(price), start, end
             if shelves is None:
                 level = np.abs(near_fld.heights - deck_y) <= .35
                 shelves = cs.approaches(near_fld, level & (lab == a_id),
@@ -1262,13 +1331,15 @@ def crossing_nodes(near_fld, far_fld, anchors: dict[str, tuple[float, float]],
             prices = spans
             if c["rule"] == "cheapest_from_anchor":
                 prices = spans + np.hypot(x - ax, z - az)
-            for rank, k in enumerate(np.argsort(prices, kind="stable"), len(ordered)+1):
+            for rank, k in enumerate(np.argsort(prices, kind="stable"), local_end+len(priority)+1):
                 yield (rank, float(spans[k]), float(prices[k]), (float(x[k]), float(z[k])),
                        (float(near_fld.x0 + bj[k]*near_fld.step),
                         float(near_fld.z0 + bi[k]*near_fld.step)))
 
+        local_end = len(ordered)
         def requests():
             for rank, gap, price, nxz, fxz in ranked_sites():
+                local = len(ordered) < rank <= local_end
                 try:
                     near_bank = walk_to_bank(near_fld, (snap(nxz[0]), snap(nxz[1])), fxz)
                     far_bank = walk_to_bank(far_fld, (snap(fxz[0]), snap(fxz[1])), nxz)
@@ -1278,7 +1349,8 @@ def crossing_nodes(near_fld, far_fld, anchors: dict[str, tuple[float, float]],
                 pair = (*near_bank["xz"], *far_bank["xz"])
                 if pair in seen_banks:
                     continue
-                seen_banks.add(pair)
+                if not local:
+                    seen_banks.add(pair)
                 reached = [
                     fn(np.array([bank["xz"][0]]), np.array([bank["xz"][1]]))[0]
                     for fn, bank in ((reach_near, near_bank), (reach_far, far_bank))
@@ -1299,10 +1371,12 @@ def crossing_nodes(near_fld, far_fld, anchors: dict[str, tuple[float, float]],
                     raise SystemExit("crossing_nodes requires the current rendered "
                         "Heightmap physical context, not a half-grid water.Field")
                 total = len(ordered) + (len(shelves[0]) if shelves else 0)
+                if offsets is not None:
+                    total += len(offsets[3]) + local_end - len(ordered)
                 print(f"crossing {c['id']}: ranked pair {rank}/{total}, "
                       f"walked banks {pair}", file=sys.stderr, flush=True)
                 yield dict(rank=rank, gap=gap, price=price, nxz=nxz, fxz=fxz, pair=pair,
-                    near_bank=near_bank, far_bank=far_bank, datum=deck_y,
+                    near_bank=near_bank, far_bank=far_bank, datum=deck_y, local=local,
                     started=monotonic())
 
         try:
@@ -1319,6 +1393,8 @@ def crossing_nodes(near_fld, far_fld, anchors: dict[str, tuple[float, float]],
                         raise SystemExit("physical crossing query returned no consistent "
                                          "verified/refused/unverified_coverage status")
                     if not proof["ok"]:
+                        if request["local"]:
+                            continue
                         target = unverified if status == "unverified_coverage" else rejected
                         target.append({"banks":list(request["pair"]), **proof})
                         continue
@@ -1334,7 +1410,7 @@ def crossing_nodes(near_fld, far_fld, anchors: dict[str, tuple[float, float]],
             rejected.extend(refusal for _rank, refusal in pending_refusals)
         if selected is None:
             query_status = "unverified_coverage" if unverified else "refused"
-            total = len(gaps) + (len(shelves[0]) if shelves else 0)
+            total = len(gaps) + len(offsets[3]) + (len(shelves[0]) if shelves else 0)
             absent.append(dict(c, node_ids=[c["near"], c["far"]],status=query_status,
                 reason=f"TRANSPORT UNMET: no covered independent {c['id']} "
                        f"construction was verified among {total} measured "
@@ -1344,7 +1420,8 @@ def crossing_nodes(near_fld, far_fld, anchors: dict[str, tuple[float, float]],
                        "west landmass remains an explicit transport obligation; "
                        "no fake bridge or portal substitution is authorised.",
                 measured=dict(verdict["measured"], candidates=total,
-                    shelf_candidates=total-len(gaps),
+                    shelf_candidates=len(shelves[0]) if shelves else 0,
+                    offset_candidates=len(offsets[3]),
                     reachable_pairs=n_reach, distinct_walked_pairs=len(seen_banks),
                     query_status=query_status,
                     physical_refused_pairs=sum(r.get("status") == "refused" for r in rejected),

@@ -691,11 +691,11 @@ class PhysicalFields:
                     if path is not None:
                         yield path
 
-    def _side_options(self, crossing, bank, other_bank, graph, datum, side, stats):
+    def _side_options(self, crossing, bank, other_bank, graph, datum, side, stats, local_only):
         from itertools import chain
 
         local = self._landing_paths(graph, bank, other_bank, datum, stats) if graph is not None else ()
-        ordinary = self._route_paths(graph, dict(bank,level_y=datum), stats)
+        ordinary = () if local_only else self._route_paths(graph, dict(bank,level_y=datum), stats)
         seen = set()
         for path in chain(local, ordinary):
             key = np.asarray(path["nodes"],dtype="<f8").tobytes()
@@ -720,6 +720,12 @@ class PhysicalFields:
                 stats.setdefault("representative_refusals",{}).setdefault(stage,plan)
 
     def candidate(self, crossing, near_bank, far_bank, datum):
+        return self._candidate(crossing, near_bank, far_bank, datum, local_only=False)
+
+    def _local_candidate(self, crossing, near_bank, far_bank, datum):
+        return self._candidate(crossing, near_bank, far_bank, datum, local_only=True)
+
+    def _candidate(self, crossing, near_bank, far_bank, datum, *, local_only):
         import copy
         from itertools import chain
         import boardwalk
@@ -786,7 +792,7 @@ class PhysicalFields:
                          "base_search_expansions", "route_catalog_reuses"}
             return [{k:v for k,v in row.items() if k not in execution} for row in stats]
         generators = [iter(self._side_options(crossing,bank,other,graph,datum,side,
-            stats[side])) for side,(bank,other,graph) in enumerate((
+            stats[side],local_only)) for side,(bank,other,graph) in enumerate((
                 (near_bank,far_bank,self.approach_graphs[0]),
                 (far_bank,near_bank,self.approach_graphs[1])))]
         plans, exhausted = [[],[]], [False,False]
@@ -878,7 +884,8 @@ class PhysicalFields:
                                     routed_pairs_tested=actual_pairs,
                                     equivalent_groups_pruned=equivalent_groups,
                                     banks=bank_evidence(),seating_dependencies=memo.summary(),
-                                    frontier="all covered same-landmass graph goals; no radius/candidate cap")
+                                    frontier="local landings" if local_only else
+                                        "all covered same-landmass graph goals; no radius/candidate cap")
                                 return proof
                             stage = proof["stage"]
                             counts[stage] = counts.get(stage,0)+1
