@@ -145,6 +145,17 @@ class NorthSourcePreviewTests(unittest.TestCase):
         road["nodes"] = [(0, 0), (0, 2), (1, 4)]
         N._require_forward_departure(road, [incoming])
 
+    def test_return_crossing_is_independent_of_station_spacing(self):
+        for approach in ([(-40, 0), (0, 0)], [(-40, 0), (-20, 0), (0, 0)]):
+            incoming = {"id": "in", "to": "join", "nodes": approach}
+            for middle in ([], [(-20, 0)]):
+                road = {"id": "out", "from": "join", "width_m": 6.,
+                        "nodes": [(0, 0), (0, 10), (-20, 10), *middle, (-20, -10)]}
+                with self.subTest(approach=approach, middle=middle):
+                    with self.assertRaises(N.CandidateRefusal) as refusal:
+                        N._require_forward_departure(road, [incoming])
+                    self.assertAlmostEqual(refusal.exception.reason["crossing_back_m"], 20.)
+
     def test_wide_return_cannot_cross_the_approach_beyond_the_join(self):
         incoming = {"id": "in", "to": "join", "nodes": [(x, 0) for x in range(-40, 1, 2)]}
         road = {"id": "out", "from": "join", "width_m": 6.,

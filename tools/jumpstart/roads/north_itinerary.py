@@ -872,8 +872,10 @@ def _require_forward_departure(seg, segments):
             for i in (i for cell in cells(a, b) for i in index.get(cell, ())):
                 c, d = nodes[i], nodes[i + 1]
                 start_side, end_side = side(c, d, a), side(c, d, b)
-                if (start_side * end_side >= 0
-                        or side(a, b, c) * side(a, b, d) >= 0):
+                # A resampling station can land exactly on either chord.
+                # Parallel chords have no unique intersection to measure.
+                if (start_side == end_side or start_side * end_side > 0
+                        or side(a, b, c) * side(a, b, d) > 0):
                     continue
                 # Snapped endpoints can meet inside the shared junction.
                 back = travelled + chord * start_side / (start_side - end_side)
