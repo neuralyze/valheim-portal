@@ -328,6 +328,11 @@ def _shortcuts(net, corr, left, right, grade):
         if (np.linalg.norm(np.diff(path, axis=0), axis=1).sum() >= minimum
                 and net._bank_path_allowed(corr, path, None)):
             yield path
+    # Short legs may have no usable chord after grade and mask checks.
+    # Fit a new curve between their fixed ends instead of retaining the fold.
+    if max(left['length_m'], right['length_m']) <= 2 * left['width_m']:
+        yield from _detours(net, corr.fld, corr, left['nodes'][0], right['nodes'][-1],
+                            left['width_m'], grade, left['profile_y'][0], left['nodes'][-1])
 
 
 def _refit_ends(road, start, end):
