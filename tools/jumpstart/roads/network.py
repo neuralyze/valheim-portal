@@ -2090,6 +2090,7 @@ def _measure_writer_water(seg, patches, zones, pads, discs, placed):
         "drained": int(sign["drained_samples"]),
         "drained_at": [list(k) for k in sign["drained"][:4]],
         "water_fill_clips": int(st.get("batter_clipped_water_fill", 0)),
+        "_collar_attempted": st["connection_collar_attempted"],
         "keepout_steps": len(keep_rows),
         "pad_steps": len(pad_rows),
         "arrival_failures": arrivals,
@@ -2131,7 +2132,8 @@ def writer_water(seg: dict, fld, keepouts=None, *, _once=None) -> dict:
     took = bool(seg.get("connection_collar", True))
     ww = once(seg, fld, keepouts)
     ww["collar"] = took
-    if (_COLLAR_CHOICE_MODE != "best" or not took or _water_score(ww) == 0):
+    if (_COLLAR_CHOICE_MODE != "best" or not took or _water_score(ww) == 0
+            or ww.get("_collar_attempted") is False):
         return ww
     off = once({**seg, "connection_collar": False}, fld, keepouts)
     off["collar"] = False

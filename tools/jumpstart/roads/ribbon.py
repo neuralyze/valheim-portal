@@ -5336,9 +5336,12 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
                               for dx, dz in cardinal if (x + dx, z + dz) in road_cells)
     st["connection_collar_samples"] = 0
     collar_moved: dict = {}
-    if (_CONNECTION_COLLAR and seg.get("connection_collar", True)
-            and (approach_cells if _COLLAR_GATE == "approach"
-                 else (fixed or approach_cells))):
+    # A collar that ran and was later peeled is not the same as one
+    # that never ran. Only the latter makes a second stamp redundant.
+    st["connection_collar_attempted"] = bool(
+        _CONNECTION_COLLAR and seg.get("connection_collar", True)
+        and (approach_cells if _COLLAR_GATE == "approach" else (fixed or approach_cells)))
+    if st["connection_collar_attempted"]:
         import heapq                                       # noqa: PLC0415
         # Reserve the collar as well as its fixed face.  Otherwise a pad
         # near the end of the original road mask closes one cliff by
