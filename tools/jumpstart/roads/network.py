@@ -5813,6 +5813,7 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
         extra |= keepout_standoff_forbid(
             corr, cur.get("_keepout") or (), half_m=half, grade=grade, reach_m=reach)
         guidance = None
+        best_span = math.inf
         rnd = 0
         while True:
             rnd += 1
@@ -5830,8 +5831,20 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
                 if hint is None:
                     break
                 previous = np.zeros((corr.m, corr.m), dtype=np.float64) if guidance is None else guidance
+                # Once a single overlap costs a whole leg, doubling it again
+                # can dominate every other route choice. If this didn't shorten
+                # the best span, move on to the other remedies, still refused.
+                worst = span_worst(last_refused[0])
+                prior_prices = previous[hint]
+                if (worst >= best_span and
+                        float(prior_prices.max()) * corr.cell_m >= seg["length_m"]):
+                    tried[-1]["guidance_refusal"] = (
+                        f"span progress stalled: best {best_span:.2f}m, "
+                        f"latest {worst:.2f}m, ceiling {MAX_BRIDGE_SPAN_M:g}m")
+                    break
+                best_span = min(best_span, worst)
                 with np.errstate(over="ignore"):
-                    prices = np.maximum(1.0, previous[hint] * 2.0)
+                    prices = np.maximum(1.0, prior_prices * 2.0)
                 if not np.all(np.isfinite(prices)):
                     tried[-1]["guidance_refusal"] = "finite span-cost range exhausted"
                     break
@@ -5858,6 +5871,7 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
             if np.array_equal(combined, extra):
                 break
             extra = combined
+            best_span = math.inf
 
     def on_top(by: str) -> str:
         return by if base_by == "as routed" else f"{base_by} + {by}"

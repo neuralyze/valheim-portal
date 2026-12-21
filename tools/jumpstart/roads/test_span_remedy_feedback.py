@@ -54,6 +54,29 @@ class SpanRemedyFeedbackTests(unittest.TestCase):
             with self.subTest(physical_array=name):
                 np.testing.assert_array_equal(getattr(corr, name), values)
 
+    def test_unavoidable_span_returns_a_refusal_instead_of_runaway_prices(self):
+        corr = _corridor()
+        road = dict(id="trunk", width_m=6., length_m=320., cls="trunk",
+                    nodes=[[-160., 0.], [160., 0.]], crossings=[],
+                    is_bridge=[False, False], profile_y=[50., 50.],
+                    **{"from": "a", "to": "b"})
+        water = dict(steps=1, drained=0, verdict="REFUSED", worst_m=3.,
+                     worst_at=[0, 0], _seeds=[(0, 0, 50.)], _drops={}, _feet={})
+
+        def build(**kw):
+            guide = kw.get("extra_guidance")
+            if guide is not None:
+                self.assertLess(guide.max(), 1e6, "runaway span price")
+            return dict(road, crossings=[dict(span_m=150., stations=[0, 1])]), {}
+
+        result, _ = net.water_route(
+            None, corr, road, {}, build=build, refusal=lambda _: "span",
+            _read_water=lambda *_: water)
+        report = result["writer_water"]
+        self.assertEqual(report["verdict"], "REFUSED")
+        self.assertIn("150.00m", report["tried"][-1]["guidance_refusal"])
+        self.assertEqual(result["crossings"], [])
+
     def test_sparse_bent_spans_cover_their_geometry_not_chords_or_other_runs(self):
         corr = _corridor()
         rec = dict(width_m=6.0, nodes=[
