@@ -11922,14 +11922,21 @@ def main(*, plan_state: dict | None = None) -> int:
             fld_p, corridors[key], seg, joint, build=leg_build, dry_banks=True,
             refusal=lambda cand: plan_refusal(cand, pois, SEED, fld=fld_p))
         if seg["writer_water"].get("pad_steps") and not seg.get("terminal_owners"):
-            alternative = _pad_writer_retry(
-                seg, corridors[key], fld_p, keep_trim(build_leg, base_trim),
-                lambda cand: plan_refusal(cand, pois, SEED, fld=fld_p))
-            if alternative is not None:
-                from functools import partial
-                seg, joint, contacts = alternative
-                build_leg = partial(build_leg, _pad_contacts=contacts)
-                leg_build.used[id(seg)] = {}
+            from functools import partial
+            # Move the pad contact without discarding the detour that cleared
+            # the rest of the road. If that confines every exit, try afresh.
+            context = leg_build.used.get(id(seg)) or {}
+            contexts = (context, {}) if any(v is not None for v in context.values()) else ({},)
+            for basis in contexts:
+                alternative = _pad_writer_retry(
+                    seg, corridors[key], fld_p,
+                    partial(keep_trim(build_leg, base_trim), **basis),
+                    lambda cand: plan_refusal(cand, pois, SEED, fld=fld_p))
+                if alternative is not None:
+                    seg, joint, contacts = alternative
+                    build_leg = partial(build_leg, _pad_contacts=contacts)
+                    leg_build.used[id(seg)] = basis
+                    break
         retry_memo = None
         # WATER_REREMEDY_DEPENDS_ON: the leg's own remedies, kept with the
         # remedy its solo line took, for the pass after the joint solve.
