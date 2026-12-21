@@ -1298,7 +1298,7 @@ def _shortcut_folds(doc, segments, joints, fields, net, census, pads, pois, obst
                 or doc["nodes"][mid].get("island") != "north-generated"
                 or left["from"] in protected or right["to"] in protected
                 or before["to"] != left["from"] or after["from"] != right["to"]
-                or left["patch"] != right["patch"] or left["cls"] != right["cls"]
+                or left["cls"] != right["cls"]
                 or any(r["id"] in deck_sources or r.get("arrival_contracts")
                        or r.get("crossings") or any(r["is_bridge"]) for r in (left, right))):
             continue
@@ -1310,7 +1310,11 @@ def _shortcut_folds(doc, segments, joints, fields, net, census, pads, pois, obst
     except ValueError:
         # Incomplete native records still go to the authoritative joint gate.
         return
-    for i, expected in reversed(candidates):
+    # Work downstream: a replacement can itself be the incoming leg
+    # of the next fold. Each successful splice removes one earlier row.
+    removed = 0
+    for position, expected in candidates:
+        i = position - removed
         if i+2 >= len(segments) or segments[i+1]["id"] != expected:
             continue
         before, left, right, after = segments[i-1:i+3]
@@ -1320,11 +1324,28 @@ def _shortcut_folds(doc, segments, joints, fields, net, census, pads, pois, obst
         if lid in returns or lid not in by_id or rid not in by_id:
             continue
         edge = dict(by_id[rid], a=left["from"])
+        if left["patch"] != right["patch"]:
+            # Cross a survey seam only on a window covering the entire
+            # replacement and agreeing with both original measurements.
+            ends = left["nodes"][0], right["nodes"][-1]
+            def covering(patch):
+                primary = fields[patch]
+                if all(primary.contains(*p, margin=32.) for p in ends):
+                    yield primary.id
+                for other in _overlap_windows(fields, primary, *ends):
+                    yield other.id
+
+            options = set(covering(left["patch"]))
+            patch = next((p for p in covering(right["patch"]) if p in options), None)
+            if patch is None:
+                continue
+            edge["patch"] = patch
         corr = _north_corridor(doc, edge, fields, net, obstacles)
 
         def valid(road):
             _require_forward_departure(road, [before])
-            _require_forward_departure(after, [road])
+            if after["id"] not in returns:
+                _require_forward_departure(after, [road])
             _require_source_footprint(road, sources[lid])
             return ({edge["a"], edge["b"]} <= net._served_nodes(road)
                     and not net.plan_refusal(road, pois, worldseed.seed(), fld=corr.fld, coverage=False)
@@ -1335,7 +1356,8 @@ def _shortcut_folds(doc, segments, joints, fields, net, census, pads, pois, obst
         # Carry the actual incoming datum into the native bank-level run.
         # Do not turn the generated waypoint into a permanent height pin.
         source = net.specmod.NODES[edge["a"]]
-        net.specmod.NODES[edge["a"]] = dict(source, level_y=left["profile_y"][0])
+        net.specmod.NODES[edge["a"]] = dict(source, patch=edge["patch"],
+                                            level_y=left["profile_y"][0])
         try:
             road = _shortcut_road(net, corr, edge, left, right, obstacles, census, valid)
         finally:
@@ -1346,6 +1368,15 @@ def _shortcut_folds(doc, segments, joints, fields, net, census, pads, pois, obst
         road["zones_carriageway"] = sorted(map(list, net.zones_of_segment(road)))
         road["zdo_cost"] = len(road["zones_carriageway"])
         segments[i:i+2] = [road]
+        removed += 1
+        if after["id"] in returns:
+            try:
+                _require_forward_departure(after, [road])
+            except CandidateRefusal as failure:
+                returns[after["id"]] = dict(id=after["id"], kind=failure.stage,
+                                            diagnostic=failure.reason, error=str(failure))
+            else:
+                returns.pop(after["id"])
         by_id[rid].update(edge)
         edges.remove(by_id.pop(lid))
         doc["nodes"].pop(left["to"])
