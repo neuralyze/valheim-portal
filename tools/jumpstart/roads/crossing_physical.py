@@ -291,8 +291,8 @@ class PhysicalFields:
             corr.forbid = corr.forbid | extra
             rounds += 1
 
-    def _bank_datum_refusal(self, graph, bank, datum):
-        """A measured centre probe alone can disprove the fixed bank level."""
+    def _exact_bank_station(self, graph, bank):
+        """Can we prove the route must start on this exact lattice vertex?"""
         if (type(self) is not PhysicalFields or self._tiles is not self._exact_tiles
                 or not self._native_generated_samples()
                 or getattr(self.sample_many, "__func__", None) is not PhysicalFields.sample_many
@@ -314,8 +314,15 @@ class PhysicalFields:
                 or max(abs(x), abs(z), abs(corr.x0)+span,
                        abs(corr.z0)+span, corr.cell_m) >= 2**50):
             return None
+        return x, z
+
+    def _bank_datum_refusal(self, graph, bank, datum):
+        """A measured centre probe alone can disprove the fixed bank level."""
+        station = self._exact_bank_station(graph, bank)
+        if station is None:
+            return None
         try:
-            height = self.vertex(x, z)
+            height = self.vertex(*station)
         except CoverageError:
             return None
         cap = route.CUT_FILL_MAX
@@ -724,7 +731,7 @@ class PhysicalFields:
             return dict(ok=False,status="refused",stage="banks",why=["coincident walked banks"])
         # Fixed canonical construction request, independent of optional goals.
         # Missing here is REQUIRED coverage and still refuses immediately.
-        self.patches(boardwalk.span_zones(span))
+        span_patches = self.patches(boardwalk.span_zones(span))
         bank_graphs = tuple(zip((near_bank, far_bank), self.approach_graphs))
         for side, (bank, graph) in enumerate(bank_graphs):
             certificate = self._bank_datum_refusal(graph, bank, datum)
@@ -750,6 +757,24 @@ class PhysicalFields:
                     why=[f"bank {bank['xz']}: every approach orientation has a "
                          f"required probe at or below {upper:.6f} m "
                          f"(water {water:g} m)"],
+                    banks=banks, routed_pairs_tested=0)
+        # Neither the held join height nor protected deck ground depends
+        # on the optional road goal. A road overwriting its own join at
+        # another height cannot satisfy the required level bank either.
+        under_deck = deck_ground_mask(near_bank["xz"], far_bank["xz"])
+        for side, (bank, graph) in enumerate(bank_graphs):
+            station = self._exact_bank_station(graph, bank)
+            if station is None:
+                continue
+            edges = self._mandatory_deck_rim(station, datum, span_patches, under_deck)
+            if edges:
+                banks = [{}, {}]
+                banks[side]["mandatory_deck_rim"] = edges
+                worst = edges[0]
+                return dict(ok=False, status="refused", stage="bank_deck_rim",
+                    why=[f"bank {bank['xz']}: required {datum:g} m join causes "
+                         f"{worst['step_after_m']} m step at {worst['rim_xz']} "
+                         f"(limit {worst['limit_m']} m)"],
                     banks=banks, routed_pairs_tested=0)
         memo = SeatingRefusals(span,datum)
         self._compiler_pool = {}
@@ -883,12 +908,8 @@ class PhysicalFields:
             seating_dependencies=memo.summary())
 
 
-    def _mandatory_deck_rim(self, bank, datum, points, profile, bridge, edge, patches, under_deck):
-        """Refuse an exact carriageway vertex against an unchanged deck edge.
-
-        A fractional bank, ambiguous raster claim or missing reading stays
-        with the full writer. This is a sufficient refusal, never approval.
-        """
+    def _mandatory_deck_rim(self, bank, datum, patches, under_deck):
+        """Measure a required join against unchanged cardinal deck neighbours."""
         x, z = map(float, bank)
         if not (x.is_integer() and z.is_integer()) or under_deck(x, z):
             return []
@@ -920,14 +941,7 @@ class PhysicalFields:
 
         rim = route._junction().rim_transfer({centre: after[centre]}, read(before),
                                              height_after=read(after))
-        if not rim["caused"]:
-            return []
-        lat, y, *_ = ribbon.lateral_and_y_grid(
-            points, profile, bridge, np.array([[x]], dtype=float),
-            np.array([[z]], dtype=float), edge, edge_m=edge)
-        # Ask the same rasterizer, not a guessed bank bearing: a different
-        # branch of the road may win this vertex on some alignments.
-        return rim["caused_rows"] if lat[0, 0] == 0. and y[0, 0] == datum else []
+        return rim["caused_rows"]
 
     def _compile_side(self,crossing,bank,other_bank,datum,path,side):
         """One actual approach road, fitted/rasterised ONCE, not once per pair.
@@ -1006,9 +1020,7 @@ class PhysicalFields:
         pads = ribbon.PadKeepOut([],[])
         discs = ribbon.poi_standoff_discs(zones) if self.keepout_discs is None else list(self.keepout_discs)
         under_deck = deck_ground_mask(bank["xz"], other_bank["xz"])
-        edge = width / 2. + ribbon.SHOULDER_M
-        if mandatory_rim := self._mandatory_deck_rim(
-                bank["xz"], datum, points, fitted["y"], bridge, edge, patches, under_deck):
+        if mandatory_rim := self._mandatory_deck_rim(bank["xz"], datum, patches, under_deck):
             return dict(ok=False,stage="approach_writer",why={"mandatory_deck_rim": mandatory_rim})
 
         def deck_ground(x, z):

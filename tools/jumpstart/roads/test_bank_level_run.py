@@ -108,6 +108,34 @@ class BankLevelRunTests(unittest.TestCase):
         unknown = physical.candidate({"id": "unproved-bank-root"}, near, far, datum)
         self.assertNotEqual(unknown["stage"], "bank_datum", unknown)
 
+    def test_fixed_join_refuses_a_worsened_deck_edge_before_goal_search(self):
+        from crossing_reachability_cases import fixture, isolate
+
+        source, graph, near = fixture()
+        field, = source.fields
+        far = {"xz": [8., -2.]}
+        isolate(graph, near)
+        for side, vertex in ((0, (1, 0)), (1, (7, -2))):
+            with self.subTest(side=side):
+                field.h[:] = 40.
+                x, z = vertex
+                field.h[64+z, 64+x] = 39.5
+                physical = P.PhysicalFields({field.id: field}, {}, keepout_discs=[])
+                physical.bind_approach_graphs(graph, graph)
+                proof = physical.candidate({"id": "skew"}, near, far, 40.5)
+                self.assertEqual(proof["stage"], "bank_deck_rim")
+                self.assertEqual(proof["routed_pairs_tested"], 0)
+                witness, = proof["banks"][side]["mandatory_deck_rim"]
+                self.assertEqual(witness["rim_xz"], list(vertex))
+                self.assertEqual(witness["step_after_m"], 1.)
+                # The same half-metre rise must not be refused when it
+                # improves a pre-existing drop rather than worsening it.
+                field.h[64+z, 64+x] = 41.5
+                physical = P.PhysicalFields({field.id: field}, {}, keepout_discs=[])
+                physical.bind_approach_graphs(graph, graph)
+                better = physical.candidate({"id": "skew"}, near, far, 40.5)
+                self.assertNotEqual(better["stage"], "bank_deck_rim")
+
     def test_skewed_approach_cannot_grade_the_deck_bed(self):
         result, _ = self.approach(deck_skew=.65, ground_y=42.)
         self.assertFalse(result["ok"], "a crossing approach may not grade under the deck")
