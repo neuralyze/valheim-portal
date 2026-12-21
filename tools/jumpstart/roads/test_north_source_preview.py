@@ -133,6 +133,18 @@ class NorthSourcePreviewTests(unittest.TestCase):
         road["nodes"] = [(0, 0), (2, 0), (4, 2), (4, 6), (2, 8), (0, 8)]
         N._require_forward_departure(road, [])
 
+    def test_departure_cannot_cross_back_over_the_incoming_bend(self):
+        incoming = {"id": "in", "to": "join",
+                    "nodes": [(3, -6), (1, -4), (-1, -2), (-2, -1), (0, 0)]}
+        road = {"id": "out", "from": "join", "width_m": 6.,
+                "nodes": [(0, 0), (0, -2), (0, -4), (-1, -6)]}
+        with self.assertRaises(N.CandidateRefusal) as refusal:
+            N._require_forward_departure(road, [incoming])
+        self.assertEqual(refusal.exception.stage, "source_retrace")
+        self.assertEqual(refusal.exception.reason["predecessor"], "in")
+        road["nodes"] = [(0, 0), (0, 2), (1, 4)]
+        N._require_forward_departure(road, [incoming])
+
     def test_departure_cannot_retrace_an_incoming_ground_leg(self):
         incoming = {"id": "in", "to": "join", "nodes": [(6, 0), (3, 0), (0, 0)]}
         road = {"id": "out", "from": "join", "nodes": [(0, 0), (2, 0), (8, 0)],
