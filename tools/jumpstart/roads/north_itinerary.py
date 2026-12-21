@@ -1159,6 +1159,7 @@ def _retry_frozen_links(doc, base, segments, original, refused, fields, net,
 
     candidates = {road["id"]: road for road in segments}
     predecessors = {e["b"]: e["id"] for e in doc["road_edges"]}
+    successors = {road["from"]: road for road in segments}
     survivors = {}
     for edge in doc["road_edges"]:
         sid, prior = edge["id"], predecessors.get(edge["a"])
@@ -1239,9 +1240,19 @@ def _retry_frozen_links(doc, base, segments, original, refused, fields, net,
 
         dock = next((t for t in doc["terminals"].values()
                      if t["node_id"] == edge["b"] and t["segment_id"] == sid), None)
+        fixed = [*base["segments"], *survivors.values()]
         road = recover(net, fld, corr, edge, obstacles, census, state["pads"],
-                       [*base["segments"], *survivors.values()], predecessor, original[sid],
-                       witness, check, dock=dock)
+                       fixed, predecessor, original[sid], witness, check, dock=dock)
+        outgoing = successors.get(edge["b"])
+        if (road is None and dock is None and outgoing is not None
+                and outgoing["id"] not in survivors and failure["kind"] == "joint"):
+            def check_bend(candidate):
+                _require_forward_departure(outgoing, [candidate])
+                return check(candidate)
+
+            road = recover(net, fld, corr, edge, obstacles, census, state["pads"],
+                           fixed, predecessor, original[sid], witness, check_bend,
+                           outgoing=outgoing)
         if road is None:
             continue
         road["write_gate"] = net.write_gate(road, pois, worldseed.seed())

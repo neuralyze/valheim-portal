@@ -199,6 +199,30 @@ class NorthSourcePreviewTests(unittest.TestCase):
                                 4/.11 + 2*network.BANK_LEVEL_M)
         self.assertTrue(network._bank_path_allowed(corr, path, None))
 
+    def test_short_descent_earns_distance_between_two_fixed_roads(self):
+        import network
+        import north_detour
+        import numpy as np
+        import route
+
+        h = np.full((161, 161), 40., dtype=np.float32)
+        fld = network.fieldmod.Field("ridge", 80., 80., 80., 1., 161, h,
+                                     np.ones_like(h, dtype=np.uint8))
+        corr = route.Corridor(fld, cell_m=1., grade_max=.11)
+        corr.forbid = np.zeros_like(corr.Hmin, dtype=bool)
+        incoming = dict(nodes=[[95., 50.], [95., 80.]], profile_y=[42., 42.])
+        outgoing = dict(nodes=[[64., 77.], [35., 60.]], profile_y=[37.8, 37.8])
+        corr.forbid[86:, :] = True
+        path = next(north_detour._between_turns(network, corr, incoming, outgoing, 6., .11))
+        self.assertEqual(path[0], incoming['nodes'][-1])
+        self.assertEqual(path[-1], outgoing['nodes'][0])
+        self.assertGreaterEqual(np.linalg.norm(np.diff(path, axis=0), axis=1).sum(),
+                                4.2/.11 + network.BANK_LEVEL_M)
+        self.assertTrue(all(not corr.forbid[corr.cell_of(*p)] for p in path))
+        for p in path:
+            if p[1] < 66.:
+                self.assertLess(p[0], 89.)
+
     def test_internal_fold_cannot_earn_extra_grade_distance(self):
         road = {"id": "bend", "from": "join", "width_m": 6.,
                 "nodes": [(0., 0.), (2., 0.), (4., 0.), (2.1, .2), (1., .4)]}

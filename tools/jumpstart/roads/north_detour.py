@@ -8,7 +8,7 @@ import numpy as np
 import field
 import route
 from crossing_contract import footprint_offsets, transverse_window
-from profile_refit import require_native_profile
+from profile_refit import accept_native_profile, refit_native_profile, require_native_profile
 
 
 def _grade_gap(points, low_ground, high_ground, grade, datum):
@@ -308,13 +308,69 @@ def _seaward_turns(net, corr, incoming, target, sea, width, grade, level):
                     yield path
 
 
+def _between_turns(net, corr, incoming, outgoing, width, grade):
+    """Rank dry bends with room for the descent and both neighbouring ribbons."""
+    from scipy.ndimage import distance_transform_edt
+    from scipy.spatial import cKDTree
+
+    start, end = np.asarray(incoming['nodes'][-1]), np.asarray(outgoing['nodes'][0])
+    distance = np.linalg.norm(end-start)
+    if not 0 < distance <= 96:
+        return
+    run = abs(incoming['profile_y'][-1]-outgoing['profile_y'][0])/grade + net.BANK_LEVEL_M
+    if run <= distance:
+        return
+    direction = (end-start)/distance
+    normal = np.array([-direction[1], direction[0]])
+    prior, following = cKDTree(incoming['nodes']), cKDTree(outgoing['nodes'])
+    wet = distance_transform_edt(~(corr.water | corr.wet | corr.water_forbidden))*corr.cell_m
+    corr.forbid_all_water = True
+    t = np.linspace(0., 1., 81)[:, None]
+    radii = np.arange(12., 53., 8.)
+    offers = []
+    for sign in (1, -1):
+        angles = np.deg2rad(np.arange(0, 131, 10))[:, None]
+        vectors = -np.cos(angles)*direction + sign*np.sin(angles)*normal
+        controls = end + (vectors[:, None, :]*radii[None, :, None]).reshape(-1, 2)
+        tail = 3*t*t*(1-t)*controls[:, None, :] + t**3*end
+        for angle in np.deg2rad(np.arange(-20, 101, 10)):
+            axis = np.cos(angle)*direction + sign*np.sin(angle)*normal
+            for radius in radii:
+                paths = (1-t)**3*start + 3*t*(1-t)**2*(start+radius*axis) + tail
+                legs = np.linalg.norm(np.diff(paths, axis=1), axis=2)
+                for k in np.flatnonzero((legs.sum(axis=1) >= run) & (legs.min(axis=1) > .15)):
+                    path = paths[k]
+                    arc = np.r_[0., legs[k].cumsum()]
+                    back = prior.query(path)[0]
+                    ahead = following.query(path[arc < arc[-1]-1.5*width])[0]
+                    if min(back[arc > 1.5*width].min(initial=np.inf), ahead.min(initial=np.inf)) < width-.5:
+                        continue
+                    cells = (path-[corr.x0, corr.z0])/corr.cell_m
+                    if cells.min() < 0 or cells.max() >= corr.m:
+                        continue
+                    j, i = cells.astype(np.intp).T
+                    gap = wet[i, j]
+                    clearance = back[arc > 2*width+net.STATION_M].min(initial=np.inf)
+                    score = (abs(arc[-1]-round(run+width+net.STATION_M))
+                             + 4*max(0., 2*width-1-clearance)
+                             + 8*max(0., 2*width+1-gap.min())
+                             + np.maximum(0., 2*width+4-gap).mean())
+                    offers.append((score, radius*axis, controls[k]))
+    for _, offset, control in sorted(offers, key=lambda item: item[0]):
+        path = ((1-t)**3*start + 3*t*(1-t)**2*(start+offset)
+                + 3*t*t*(1-t)*control + t**3*end).tolist()
+        if net._bank_path_allowed(corr, path, None):
+            yield path
+
+
 def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, failed, witness, check,
-            *, dock=None):
+            *, dock=None, outgoing=None):
     """Return a fully joint- and writer-judged replacement, or retain refusal."""
     if any(failed['is_bridge']) or failed.get('arrival_contracts'):
         return None
-    if any(not dock or not (a['node'] == edge['b'] or
-                            (a['node'] == edge['a'] and a['level_y'] == incoming['profile_y'][-1]))
+    if any(not ((dock and a['node'] == edge['b']) or
+                ((dock or outgoing) and a['node'] == edge['a']
+                 and a['level_y'] == incoming['profile_y'][-1]))
            for a in failed.get('abutments', ())):
         return None
     if type(fld) is not field.Field or incoming['nodes'][-1] != failed['nodes'][0]:
@@ -334,6 +390,12 @@ def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, fail
         held[0] = True
         return route.fit_ladder(t, s, lo, hi, free, [grade], **{**opts, 'held': held})
 
+    if outgoing is not None:
+        if (outgoing['is_bridge'][0] or failed['nodes'][-1] != outgoing['nodes'][0]
+                or outgoing['from'] != edge['b']):
+            return None
+        fixed = [*fixed, outgoing]
+
     # The native solver validates pinned profiles but does not republish
     # those records. Only the new candidate can change during the trial.
     try:
@@ -341,7 +403,9 @@ def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, fail
     except ValueError:
         return None
     nodes = failed['nodes']
-    if dock:
+    if outgoing is not None:
+        offers = islice(_between_turns(net, corr, incoming, outgoing, width, grade), 96)
+    elif dock:
         offers = _dock_turns(net, corr, incoming, dock['xz'], dock['sea_xz'], width, grade,
                              net.specmod.NODES[edge['b']]['level_y'])
     else:
@@ -352,7 +416,7 @@ def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, fail
     for points in offers:
         try:
             joint = {}
-            if dock:
+            if dock or outgoing is not None:
                 def align(grid, start, end):
                     if (np.linalg.norm(np.subtract(start, points[0])) > grid.cell_m
                             or np.linalg.norm(np.subtract(end, points[-1])) > grid.cell_m
@@ -360,8 +424,10 @@ def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, fail
                         raise ValueError('dock turn lost its endpoints or clearance')
                     return points
                 candidate = net._build_with_chord_clearance(
-                    fld, edge, corr, obstacles, census=census, joint=joint, _route_search=align)
-                if (not np.array_equal(candidate['nodes'][-1], dock['xz'])
+                    fld, edge, corr, obstacles, census=census, joint=joint, _route_search=align,
+                    _profile_fit=fit if outgoing is not None else None)
+                target = outgoing['nodes'][0] if outgoing is not None else dock['xz']
+                if (not np.array_equal(candidate['nodes'][-1], target)
                         or not np.array_equal(candidate['nodes'][0], incoming['nodes'][-1])):
                     continue
             else:
@@ -372,6 +438,15 @@ def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, fail
             if candidate['crossings'] or any(candidate['is_bridge']):
                 continue
             candidate['patch'] = fld.id
+            if outgoing is not None:
+                model = require_native_profile(candidate)
+                proposal = refit_native_profile(candidate, [
+                    dict(s=0., h=datum, slack=0.),
+                    dict(s=model['inputs']['s'][-1], h=outgoing['profile_y'][0], slack=0.)])
+                if not proposal['feasible']:
+                    continue
+                accept_native_profile(candidate, proposal)
+                joint = frozen_joints([candidate])[candidate['id']]
             if not check(candidate):
                 continue
             joint['ladder'] = [g for g in joint['ladder'] if g <= grade]
