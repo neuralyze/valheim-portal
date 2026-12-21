@@ -49,6 +49,30 @@ def site_on_coast(kind):
 
 
 class ShoreFoundationConsumerTests(unittest.TestCase):
+    def test_ferry_arrival_can_shift_along_pier_but_not_beyond_it(self):
+        import shore_transport as transport
+        site, _, fields, surface = site_on_coast("jetty")
+        before = dict(site["boat"])
+        along = before["z"]
+        # Dry the inshore end of the reversed bow, leaving the next slot free.
+        reversed_boat = transport._reverse_arrival(site, surface, [])
+        self.assertIsNotNone(reversed_boat)
+        hull = S.WF.measured_hulls(surface)[before["prefab"]]
+        from accept.sections import harbours
+        bow = min(harbours.footprint(hull, before["x"], along, 180.), key=lambda p: p[1])
+        field = next(iter(fields.values()))
+        field.heights[field.index(*bow)] = 32.
+        surface = S.GeneratedSurface(fields)
+        self.assertIsNone(transport._reverse_arrival(site, surface, []))
+        arrival = transport._reverse_arrival(site, surface, [], offset=2.)
+        self.assertIsNotNone(arrival)
+        self.assertEqual(arrival["boat"]["z"], float(S.A.fmt(along + 2.)))
+        self.assertEqual(site["boat"], before)
+        short = dict(site, length_m=along + 3.)
+        self.assertIsNone(transport._fairway_arrival(
+            site, short, surface, [], lambda *_: self.fail("ran off the pier"),
+            hull.radius_m, None))
+
     def test_construction_refuses_depth_clear_voyage_through_buildable_dock(self):
         source, _, fields, surface = site_on_coast("jetty")
         source.update(id="ferry-terminal-east", node="ferry-east")

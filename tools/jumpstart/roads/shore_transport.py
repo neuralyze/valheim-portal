@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from copy import copy
 from dataclasses import replace
 from functools import lru_cache
 import heapq
@@ -151,9 +152,10 @@ def _vessel_clearance(vessel):
     return depth, ship["hull_w"] / 2 + 0.75
 
 
-def _water_clearance(field, vessel, radius_m):
+def _water_clearance(field, vessel, radius_m, *, turn_radius=0.):
     """Build a conservative four-metre mask on this exact measured crop."""
     need, beam = _vessel_clearance(vessel)
+    beam = max(beam, turn_radius)
     wet = np.empty(field.heights.shape, dtype=bool)
     if radius_m is not None:
         xs2 = field.world_x(np.arange(field.n)) ** 2
@@ -237,9 +239,10 @@ class _SharedClearance:
 
     tile = 512
 
-    def __init__(self, field, vessel, radius_m):
+    def __init__(self, field, vessel, radius_m, *, turn_radius=0.):
         self.heights = field.heights
         self.need, self.beam = _vessel_clearance(vessel)
+        self.beam = max(self.beam, turn_radius)
         self.halo = math.ceil(self.beam) + 2
         self.tiles = {}
         self.radius_sq = None if radius_m is None else radius_m ** 2
@@ -549,13 +552,18 @@ def _dock_contact(source, far, surface):
     return contact
 
 
-def _reverse_arrival(site, surface, occupied):
+def _reverse_arrival(site, surface, occupied, *, offset=0.):
     """Offer the opposite facing only at a clear, measured arrival berth."""
     import north_transport as NT
     import shores as S
     from shore_solids import boat_clearance
 
     boat = dict(site["boat"], yaw=(site["boat"]["yaw"] + 180) % 360)
+    if offset:
+        ux, uz = S.A._unit(site["bearing"])
+        boat["x"] = float(S.A.fmt(boat["x"] + offset * ux))
+        boat["z"] = float(S.A.fmt(boat["z"] + offset * uz))
+        boat["bed_y"] = surface.at(boat["x"], boat["z"])[0]
     depths = surface.hull_depths(boat["yaw"], boat["x"], boat["z"], boat["prefab"])
     if not NT._hull_usable(depths, boat["prefab"]):
         return None
@@ -571,11 +579,49 @@ def _reverse_arrival(site, surface, occupied):
     return alternate if S.clears_sites(alternate, occupied) else None
 
 
-def _measure_docked_pair(source, far, fields, surface, occupied, propose, seed, world):
+def _fairway_arrival(source, far, surface, occupied, propose, radius, measure):
+    """Leave and approach parallel to the pier; make the turns in open water."""
+    from north_transport import PassageRefusal
+
+    def lead(site):
+        boat = site["boat"]
+        angle = math.radians(site["bearing"])
+        run = min(_BERTH_ENVELOPE_M, 8 * math.ceil(3 * radius / 8))
+        return [boat["x"] + math.sin(angle) * run, boat["z"] + math.cos(angle) * run]
+
+    start = lead(source)
+    # The regular berth is 60% along the jetty. Keep the boarding point
+    # alongside the same deck, with at least one full deck tile beyond it.
+    angle = math.radians(far["bearing"])
+    along = ((far["boat"]["x"] - far["root"][0]) * math.sin(angle)
+             + (far["boat"]["z"] - far["root"][1]) * math.cos(angle))
+    for offset in range(0, math.floor(far["length_m"] - along) - 1, 2):
+        arrival = _reverse_arrival(far, surface, occupied, offset=offset)
+        if arrival is None:
+            continue
+        end = lead(arrival)
+        try:
+            channel = propose(start, end)
+            # Replace the snapped cells within a turning radius of either
+            # lead. The entire replacement is checked, including both turns.
+            trim = math.ceil(radius / 4.)
+            return arrival, measure(arrival, [start, *channel[trim:-trim], end])
+        except (_WaterRouteRefusal, PassageRefusal):
+            continue
+    return None
+
+
+def _measure_docked_pair(source, far, fields, surface, occupied, propose, seed, world,
+                         *, fairway=None):
     """Retain the structural pose unless a new boat facing passes a full voyage."""
     import north_transport as NT
 
-    contact = _dock_contact(source, far, surface)
+    # Connector retries traverse the same offshore channel. Cache only exact
+    # poses and directed spans within this pair, never across terrain or docks.
+    depths = lru_cache(maxsize=16384)(surface.hull_depths)
+    surface = copy(surface)
+    surface.hull_depths = depths
+    contact = lru_cache(maxsize=16384)(_dock_contact(source, far, surface))
     nominal = None
     destination = far
 
@@ -590,8 +636,18 @@ def _measure_docked_pair(source, far, fields, surface, occupied, propose, seed, 
 
     def try_alternate(exc):
         nonlocal destination
-        # Changing a berth cannot fix an offshore obstruction. The proposal's
-        # first failure can also be at the departure, so check either end.
+        if fairway is not None:
+            def measure(arrival, route):
+                pair = dict(id="ferry-east-isle", a=source["id"], b=arrival["id"], sea_route=route)
+                return pair, NT.measure_passage(pair, endpoint_plans(arrival), fields,
+                                                surface=surface, solid_contact=contact)
+
+            repaired = _fairway_arrival(source, far, surface, [*occupied, source],
+                                         *fairway, measure)
+            if repaired is not None:
+                destination, answer = repaired
+                return answer
+        # Reversing at the same berth cannot fix an offshore obstruction.
         if all(math.dist(exc.position, (s["boat"]["x"], s["boat"]["z"])) > _BERTH_ENVELOPE_M
                for s in (source, far)):
             return None
@@ -724,6 +780,9 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
     source_req = dict(next(r for r in S.REQUIREMENTS if r["node"] == "ferry-east"))
     failures = []
     propose_water_route = _water_router(complete.field, S.VESSEL, radius_m=complete.radius_m)
+    hull = S.WF.measured_hulls(S.GeneratedSurface(fields))[S.VESSEL]
+    fairway = (_water_router(complete.field, S.VESSEL, radius_m=complete.radius_m,
+                              turn_radius=hull.radius_m + .75), hull.radius_m)
     coast = _FerryCoast(complete, S.VESSEL)
     for requirement in search:
         fid = requirement["search_patch"]
@@ -797,7 +856,7 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
                     try:
                         far, pair, proof = _measure_docked_pair(
                             source, far, fields, surface, occupied, propose_water_route,
-                            worldseed.seed(), worldseed.world())
+                            worldseed.seed(), worldseed.world(), fairway=fairway)
                     except (NT.PassageRefusal, _WaterRouteRefusal) as exc:
                         far_notes["passage"] = str(exc)
                         return False
@@ -1007,12 +1066,12 @@ def water_route(field, start, goal, vessel, *, radius_m=None):
     return _water_router(field, vessel, radius_m=radius_m, shared=False)(start, goal)
 
 
-def _water_router(field, vessel, *, radius_m, shared=True):
+def _water_router(field, vessel, *, radius_m, shared=True, turn_radius=0.):
     """Cache exact crop components and share only their invariant interiors."""
     # A fractional origin may round differently when reconstructing a crop.
     shared = (shared and field.step == 1 and field.n >= 2048
               and float(field.x0).is_integer() and float(field.z0).is_integer())
-    grid = _SharedClearance(field, vessel, radius_m) if shared else None
+    grid = _SharedClearance(field, vessel, radius_m, turn_radius=turn_radius) if shared else None
 
     @lru_cache(maxsize=8)
     def crop(i0, j0, n):
@@ -1021,7 +1080,7 @@ def _water_router(field, vessel, *, radius_m, shared=True):
             heights=field.heights[i0:i0+n, j0:j0+n],
             biomes=field.biomes[i0:i0+n, j0:j0+n])
         mask = (grid.mask(i0, j0, n) if grid is not None and n >= 2048
-                else _water_clearance(view, vessel, radius_m))
+                else _water_clearance(view, vessel, radius_m, turn_radius=turn_radius))
         components, _ = ndimage.label(mask)
         return view, components
 
