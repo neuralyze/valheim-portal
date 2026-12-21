@@ -115,6 +115,17 @@ class NorthSourcePreviewTests(unittest.TestCase):
         corr.forbid[corr.cell_of(107., 80.)] = True
         self.assertEqual(list(options()), [])
 
+    def test_internal_fold_cannot_earn_extra_grade_distance(self):
+        road = {"id": "bend", "from": "join", "width_m": 6.,
+                "nodes": [(0., 0.), (2., 0.), (4., 0.), (2.1, .2), (1., .4)]}
+        with self.assertRaises(N.CandidateRefusal) as refusal:
+            N._require_forward_departure(road, [])
+        self.assertEqual(refusal.exception.stage, "source_retrace")
+        self.assertEqual(refusal.exception.reason["station"], 2)
+        # A switchback reverses direction progressively, not in one station.
+        road["nodes"] = [(0, 0), (2, 0), (4, 2), (4, 6), (2, 8), (0, 8)]
+        N._require_forward_departure(road, [])
+
     def test_departure_cannot_retrace_an_incoming_ground_leg(self):
         incoming = {"id": "in", "to": "join", "nodes": [(6, 0), (3, 0), (0, 0)]}
         road = {"id": "out", "from": "join", "nodes": [(0, 0), (2, 0), (8, 0)],

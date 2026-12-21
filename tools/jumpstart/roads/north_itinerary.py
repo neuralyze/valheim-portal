@@ -807,6 +807,18 @@ def _require_forward_departure(seg, segments):
     length = math.hypot(dx, dz)
     if not length:
         raise CandidateRefusal("source_retrace", {"id": seg["id"], "overlap_m": 0.})
+    # A tight return within a single segment can buy fictitious grade
+    # distance even when the first chord leaves the junction cleanly.
+    ux, uz = dx, dz
+    for station in range(1, len(nodes) - 1):
+        a, b = nodes[station], nodes[station + 1]
+        vx, vz = b[0] - a[0], b[1] - a[1]
+        dot = ux * vx + uz * vz
+        if dot < 0 and abs(ux * vz - uz * vx) <= -dot / 4:
+            overlap = min(math.hypot(ux, uz), math.hypot(vx, vz))
+            raise CandidateRefusal("source_retrace", {
+                "id": seg["id"], "station": station, "overlap_m": overlap})
+        ux, uz = vx, vz
     dx, dz = dx / length, dz / length
 
     def straight_run(points, origin):
