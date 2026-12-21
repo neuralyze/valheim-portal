@@ -18,6 +18,26 @@ from test_native_profile_refit import native_segment
 
 
 class ResumeIntegrationTests(unittest.TestCase):
+    def test_checkpoint_binds_but_does_not_embed_bridge_terrain(self):
+        with tempfile.TemporaryDirectory() as temporary, patch('sys.argv', ['shore-search']):
+            root = Path(temporary)
+            heights = [32.5]
+            nodes = {'bank': {'xz': (1., 2.), 'measured': {'heights': heights}}}
+
+            def basis():
+                return checkpoint_basis(root/'field.bin', {'sha256': 'fixed'}, nodes,
+                                        [dict(id='dock', node='dock', anchor='bank')])
+
+            small = root/'small.json'
+            ShoreProgress(small, basis()).complete_requirement('dock', {'id': 'dock'})
+            heights.extend([32.5] * 10000)
+            path = root/'progress.json'
+            ShoreProgress(path, basis()).complete_requirement('dock', {'id': 'dock'})
+            self.assertLessEqual(path.stat().st_size, small.stat().st_size + 100)
+            self.assertIn('dock', ShoreProgress(path, basis()).load_completed())
+            heights[-1] += .01
+            self.assertEqual(ShoreProgress(path, basis()).load_completed(), {})
+
     def test_changed_resolved_location_dump_invalidates_completed_geometry(self):
         with tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stdout(io.StringIO()):
             root = Path(temporary)

@@ -55,7 +55,12 @@ def checkpoint_basis(field_path, manifest, nodes, requirements, *,
         field=str(Path(field_path).resolve()),
         field_sha256=manifest['sha256'], field_manifest=manifest,
         code=sources, inputs={str(path.resolve()): digest(path) for path in inputs},
-        semantic_nodes=nodes, requirements=requirements,
+        # Bridge nodes include the measured terrain grids. Bind every sample
+        # once rather than rewriting those grids on each progress update.
+        semantic_nodes_sha256=hashlib.sha256(json.dumps(
+            nodes, sort_keys=True, separators=(',', ':'), allow_nan=False
+        ).encode()).hexdigest(),
+        requirements=requirements,
         placed_objects_sha256=(None if placed_objects is None else
             hashlib.sha256(json.dumps(
                 placed_objects, allow_nan=False).encode()).hexdigest()),
@@ -68,5 +73,5 @@ def checkpoint_basis(field_path, manifest, nodes, requirements, *,
         preset=os.environ.get('VH_NORTH_PRESET', 'pre-kall'),
         requirement_ids=[r['id'] for r in requirements if r['node'] != 'ferry-east']
                         + ['ferry-east-isle'])
-    # Canonicalize tuples used by semantic coordinates without lossy rounding.
+    # Canonicalize any remaining tuples without lossy rounding.
     return json.loads(json.dumps(basis, sort_keys=True, allow_nan=False))
