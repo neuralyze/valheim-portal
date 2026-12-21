@@ -479,9 +479,10 @@ class Picker:
     def _site(self, kind: str, blk: Block, iz: int, ix: int, pad_w: float,
               pad_d: float, search_m: float, rise_radius: float,
               yaw_deg: float = 0.0, clearance_half_diag_m: float | None = None,
-              protected_only: bool = False, stride_m: float = 2.0) -> Site | None:
+              protected_only: bool = False, stride_m: float = 2.0,
+              centre: tuple[float, float] | None = None) -> Site | None:
         f = blk.f
-        x, z = blk.world(iz, ix)
+        x, z = blk.world(iz, ix) if centre is None else centre
         fixed_hd = clearance_half_diag_m
 
         def ok(px: float, pz: float, halfdiag: float) -> bool:
@@ -536,6 +537,7 @@ class Picker:
         # BY ROLE, not by Ulfsland's landmass names -- see `trunk_patches`.
         for pid in (patches if patches is not None
                     else trunk_patches(self.fields)):
+            before = len(out)
             blk = self.blocks[pid]
             rel = win_relief(blk, district_m)
             pure = win_biome(blk, mead, district_m)
@@ -563,7 +565,64 @@ class Picker:
                     out.append(s)
                 if len(out) >= limit:
                     break
+            if len(out) == before:
+                out.extend(self._exact_towns(blk, district_m, square_m, purity,
+                                             max_relief, limit))
         return out
+
+    def _exact_towns(self, blk, district_m, square_m, purity, max_relief, limit):
+        """An odd block window can test 184 m for a 176 m district.
+
+        Before refusing a trunk window, measure the requested width at native
+        pitch. Keep the square at the measured centre and suppress neighbours
+        only after a legal square clears the installation and POI checks.
+        """
+        from scipy import ndimage
+
+        f = blk.f
+        width = math.ceil(district_m / f.step)
+        outer = math.ceil(2.2 * district_m / f.step)
+        if outer > f.n:
+            return
+        wet = f.h <= T.WATER_LEVEL_M
+        coast = ndimage.uniform_filter(wet, outer, output=np.float32)
+        ok = (coast > .02) & (f.h > T.WATER_LEVEL_M + 1.)
+        margin = (outer + 1) // 2
+        ok[:margin] = ok[-margin:] = False
+        ok[:, :margin] = ok[:, -margin:] = False
+        low = ndimage.minimum_filter(f.h, width)
+        ok &= low > T.WATER_LEVEL_M
+        relief = ndimage.maximum_filter(f.h, width) - low
+        ok &= relief <= max_relief
+        pure = ndimage.uniform_filter(f.biome == T.BIOME_CODE["Meadows"],
+                                      width, output=np.float64)
+        ok &= pure >= purity
+        rows, cols = np.nonzero(ok)
+        offset = .5 if width % 2 == 0 else 0.
+        xs = f.x0 + (cols - offset) * f.step
+        zs = f.z0 + (rows - offset) * f.step
+        sx, sz = self.loc.spawn
+        score = (pure[ok] * 100 - relief[ok] * 3 - np.hypot(xs-sx, zs-sz) / 300.
+                 + np.minimum(coast[ok], .25) * 40)
+        chosen = []
+        for k in np.argsort(-score, kind="stable"):
+            x, z = float(xs[k]), float(zs[k])
+            if any(math.hypot(x-a, z-b) < 500. for a, b in chosen):
+                continue
+            iz, ix = rows[k], cols[k]
+            site = self._site("town", blk, iz // DECIMATE, ix // DECIMATE,
+                              square_m, square_m, search_m=0., rise_radius=200.,
+                              clearance_half_diag_m=district_m * math.sqrt(2) / 2,
+                              protected_only=True, centre=(x, z))
+            if site:
+                site.notes.update(district_m=district_m, square_m=square_m,
+                                  district_relief_m=round(float(relief[iz, ix]), 1),
+                                  district_meadows_fraction=round(float(pure[iz, ix]), 3),
+                                  coast_fraction_400m=round(float(coast[iz, ix]), 3))
+                yield site
+                chosen.append((x, z))
+                if len(chosen) >= limit:
+                    break
 
     def watchtower(self, pad: float = 16.0, min_rise: float = 12.0,
                    max_relief: float = 7.0, limit: int = 14,
