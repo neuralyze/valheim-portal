@@ -145,6 +145,16 @@ class NorthSourcePreviewTests(unittest.TestCase):
         road["nodes"] = [(0, 0), (0, 2), (1, 4)]
         N._require_forward_departure(road, [incoming])
 
+    def test_wide_return_cannot_cross_the_approach_beyond_the_join(self):
+        incoming = {"id": "in", "to": "join", "nodes": [(x, 0) for x in range(-40, 1, 2)]}
+        road = {"id": "out", "from": "join", "width_m": 6.,
+                "nodes": [(0, 0), (0, 9), (-8, 15), (-21, 9), (-21, -9)]}
+        with self.assertRaises(N.CandidateRefusal):
+            N._require_forward_departure(road, [incoming])
+        # A grade-separated deck needs its own physical clearance verdict.
+        road["is_bridge"] = [False, False, False, True, True]
+        N._require_forward_departure(road, [incoming])
+
     def test_departure_cannot_retrace_an_incoming_ground_leg(self):
         incoming = {"id": "in", "to": "join", "nodes": [(6, 0), (3, 0), (0, 0)]}
         road = {"id": "out", "from": "join", "nodes": [(0, 0), (2, 0), (8, 0)],

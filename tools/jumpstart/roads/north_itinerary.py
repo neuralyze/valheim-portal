@@ -831,14 +831,13 @@ def _require_forward_departure(seg, segments):
             reach = along
         return reach
 
-    def approach(points, reach):
-        a = next(points)
-        for b in points:
-            yield a, b
-            reach -= math.hypot(b[0] - a[0], b[1] - a[1])
-            if reach <= 0:
-                break
-            a = b
+    def cells(a, b):
+        # Index whole chords, including those crossing a bucket boundary.
+        i, j = math.floor(a[0] / bucket), math.floor(a[1] / bucket)
+        k, l = math.floor(b[0] / bucket), math.floor(b[1] / bucket)
+        for cx in range(min(i, k), max(i, k) + 1):
+            for cz in range(min(j, l), max(j, l) + 1):
+                yield cx, cz
 
     def side(a, b, p):
         return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
@@ -851,14 +850,27 @@ def _require_forward_departure(seg, segments):
         half = seg["width_m"] / 2
         if offset > half:
             continue
-        # A curved approach can cut back through its own incoming road
-        # without retracing even one chord. Exclude only proper crossings
-        # near the join, not the shared endpoint or a distant overpass.
-        reach = 2 * seg["width_m"]
+        # A wide bend can return far behind the junction. Check both full
+        # ground legs; deck crossings have separate clearance checks.
+        bucket = max(1., seg["width_m"])
+        index = {}
+        bridges = seg.get("is_bridge")
+        for i in range(len(nodes) - 1):
+            if bridges is not None and bridges[i] and bridges[i + 1]:
+                continue
+            for cell in cells(nodes[i], nodes[i + 1]):
+                index.setdefault(cell, []).append(i)
+        incoming = prior["nodes"]
+        bridges = prior.get("is_bridge")
         travelled = 0.
-        for a, b in approach(reversed(prior["nodes"]), reach):
+        for k in range(len(incoming) - 1, 0, -1):
+            a, b = incoming[k], incoming[k - 1]
             chord = math.hypot(b[0] - a[0], b[1] - a[1])
-            for c, d in approach(iter(nodes), reach):
+            if bridges is not None and bridges[k] and bridges[k - 1]:
+                travelled += chord
+                continue
+            for i in (i for cell in cells(a, b) for i in index.get(cell, ())):
+                c, d = nodes[i], nodes[i + 1]
                 start_side, end_side = side(c, d, a), side(c, d, b)
                 if (start_side * end_side >= 0
                         or side(a, b, c) * side(a, b, d) >= 0):
