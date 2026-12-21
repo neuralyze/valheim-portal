@@ -155,6 +155,20 @@ class FerryAnchorTests(unittest.TestCase):
 
 
 class NativeShorePreviewTests(unittest.TestCase):
+    def test_preview_retains_selected_bank_not_every_rejected_alternative(self):
+        graph, surface, source = mixed_channel_fixture()
+        rejected = [{'rank': k, 'why': 'bank rim'} for k in range(1000)]
+        source['measured'] = dict(span_m=48., earlier_ranked_refusals=rejected,
+                                  earlier_unverified_coverage=[{'rank': 1001}])
+        result = native_call(NativeShorePreview(), graph, surface, source)
+        scope = result['native_approach']['preflight_scope']
+        measured = scope['source_node']['measured']
+        self.assertNotIn('earlier_ranked_refusals', measured)
+        self.assertEqual(measured['earlier_ranked_refusal_count'], 1000)
+        self.assertEqual(measured['span_m'], 48.)
+        self.assertEqual(measured['earlier_unverified_coverage'], [{'rank': 1001}])
+        self.assertEqual(len(source['measured']['earlier_ranked_refusals']), 1000)
+
     def test_unavoidable_inland_channel_uses_native_crossing_and_profile(self):
         graph, surface, source = mixed_channel_fixture()
         self.assertTrue(S.approach(surface, (0., 0.), 0., 4.))

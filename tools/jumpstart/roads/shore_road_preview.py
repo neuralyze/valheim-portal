@@ -37,6 +37,17 @@ def _plain(value):
     return value
 
 
+def _preview_node(node):
+    # Geography owns the complete ranked history; the checkpoint basis
+    # binds it. A local approach needs only the chosen bank and any gaps.
+    measured = node.get("measured")
+    if measured and "earlier_ranked_refusals" in measured:
+        measured = dict(measured)
+        measured["earlier_ranked_refusal_count"] = len(measured.pop("earlier_ranked_refusals"))
+        node = dict(node, measured=measured)
+    return copy.deepcopy(node)
+
+
 class _MeasuredField:
     """Native frame/arrays, but every physical height comes from the real surface."""
 
@@ -278,7 +289,8 @@ class NativeShorePreview:
         angle = math.radians(float(bearing))
         entry = (root[0] - BANK_LEVEL_M * math.sin(angle),
                  root[1] - BANK_LEVEL_M * math.cos(angle))
-        source = copy.deepcopy(source_node)
+        source = _preview_node(source_node)
+        source_snapshot = dict(source)
         source.setdefault("kind", "extremity")
         source.setdefault("patch", graph.corr.fld.id)
         source.setdefault("island", source["patch"])
@@ -303,7 +315,7 @@ class NativeShorePreview:
             for side in ("bank_a", "bank_b"):
                 node_id = crossing[side]["node"]
                 if node_id not in nodes:
-                    nodes[node_id] = copy.deepcopy(self._spec.NODES[node_id])
+                    nodes[node_id] = _preview_node(self._spec.NODES[node_id])
         kernel.specmod.NODES = nodes
         kernel.specmod.DECLARED_CROSSINGS = declared
         # Every candidate replaces ALL native mutable solve context. Never
@@ -543,7 +555,7 @@ class NativeShorePreview:
         source_station = (arrival.get("ends") or {}).get(source_id, {}).get("added_stations", 0)
         record["preflight_scope"] = {
             "kind": "local measured approach preflight",
-            "source_node": copy.deepcopy(source_node),
+            "source_node": source_snapshot,
             "terminal_node": terminal,
             "source_handoff": copy.deepcopy(source_approach),
             "placed_objects": (None if self._placed_objects is None
