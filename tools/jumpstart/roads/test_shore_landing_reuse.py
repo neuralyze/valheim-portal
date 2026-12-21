@@ -65,7 +65,7 @@ class LandingReuseTests(unittest.TestCase):
         fields = constructed_coast()
         field = fields['coast']
         heights = field.heights.copy()
-        heights[field.n//2 + 5:, :] = 0.0  # Neither measured pile design reaches this bed.
+        heights[field.n//2 + 5:, :] = -25.0  # Beyond timber, stone and iron support.
         fields['coast'] = replace(field, heights=heights)
         root = (0., -3.)
         requirement = dict(id='deep-unsupported', anchor='source', kind='jetty',
@@ -81,6 +81,15 @@ class LandingReuseTests(unittest.TestCase):
               patch.object(S, 'road_preview', side_effect=RuntimeError('native road needs Heightmaps')),
               self.assertRaisesRegex(S.ShoreSearchRefusal, 'Last foundation refusal')):
             S.solve_site(requirement, nodes, fields, graph_factory=plain_graph)
+
+        # The original bed is now buildable with iron. It must reach the
+        # road check rather than being discarded as a timber/stone failure.
+        heights[field.n//2 + 5:, :] = 0.0
+        with (patch.object(S, '_shore_candidates', return_value=([root], None)),
+              patch.object(ShoreRays, 'aims', ranked_test_arm)):
+            site = S.solve_site(requirement, nodes, fields, graph_factory=plain_graph)
+        self.assertEqual(site['pile_prefab'], 'woodiron_pole')
+        self.assertTrue(site['structural']['ok'])
 
     def test_native_heightmap_debt_is_requested_only_for_a_usable_berth(self):
         fields = constructed_coast()

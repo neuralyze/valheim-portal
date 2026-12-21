@@ -24,6 +24,8 @@ def continue_component(seed, *, height, band, edge_limit, validate,
     constraint is an actual binding cardinal edge incident to the component.
     ``validate`` must check native refusals and the whole proposed boundary;
     on rejection this function makes no physical-feasibility claim.
+    A blocked result includes the two binding endpoints and the height gap
+    they still owe across real cardinal constraints.
     """
     component = {seed}
     bands = {}
@@ -84,7 +86,8 @@ def continue_component(seed, *, height, band, edge_limit, validate,
                       if c not in component and bounds(c) is not None}
             if not expand:
                 return {"status": "blocked", "cells": tuple(sorted(component)),
-                        "assignment": {}}
+                        "assignment": {}, "conflict": (lower_from[bad],
+                            upper_from[bad], lower[bad] - upper[bad])}
             if len(component | expand) > max_cells:
                 break
             component.update(expand)

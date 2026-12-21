@@ -62,6 +62,7 @@ import re
 import shutil
 import struct
 import sys
+from functools import cache
 from pathlib import Path
 
 import numpy as np
@@ -1660,7 +1661,7 @@ def feather_toe(comps: dict, patches: dict, batter_at: dict,
                 before_at=None, fixed_at=None,
                 resolves_toward_ground: bool = True,
                 pins_hold: bool = True,
-                binds_on_preexisting: bool = False) -> dict:
+                binds_on_preexisting: bool = False, *, release_at=None) -> dict:
     """Lay the batter's outermost samples back down until every 1 m lattice
     edge out of this write is one a walker can take.
 
@@ -1691,6 +1692,10 @@ def feather_toe(comps: dict, patches: dict, batter_at: dict,
     ground where somebody has.  Absent, it is `natural_at` -- the rule that
     shipped, which judged a toe beside another road's batter against ground
     that road had already moved.  See FOREIGN_BATTER_DEPENDS_ON.
+
+    `release_at` returns the actual predecessor height when relaxed optional
+    earthwork would freeze a sample needed by a later foundation. Release
+    removes the compiler bit instead of writing a zero delta over it.
     """
     import junction as _junction                          # noqa: PLC0415
 
@@ -1809,7 +1814,17 @@ def feather_toe(comps: dict, patches: dict, batter_at: dict,
         new = min(max(new, min(h, g)), max(h, g))
         if abs(new - h) <= EDGE_EPS_M:
             continue
-        height[c] = new
+        released_y = None
+        if release_at is not None:
+            zx, zz, gx, gy, gen = batter_at[c]
+            released_y = release_at(*c, gen, new - gen)
+        if released_y is None:
+            height[c] = new
+        else:
+            comps[zx, zz].modified_height[gy * tcdata.PITCH + gx] = False
+            del batter_at[c], height[c]
+            fixed[c] = new = released_y
+            out["released_for_future_pad"] = out.get("released_for_future_pad", 0) + 1
         moved_total += abs(new - h)
         out["feathered"] += 1
         if abs(new - h) > out["worst_m"]:
@@ -2296,6 +2311,7 @@ def close_rim(comps: dict, patches: dict, batter_at: dict, road_cells: set,
                     if movable(c) and violated(c) and coupled_band(c) is not None),
                    key=lambda c: (c not in unclosable, lat_of(c), c))
     visited = set()
+    blocked_profiles = []
     for c in seeds:
         if c in visited or not violated(c):
             continue
@@ -2313,6 +2329,17 @@ def close_rim(comps: dict, patches: dict, batter_at: dict, road_cells: set,
         visited.update(result["cells"] if result["assignment"] else (c,))
         status = result["status"]
         coupled["outcomes"][status] = coupled["outcomes"].get(status, 0) + 1
+        if status == "blocked":
+            high, low, gap = result["conflict"]
+            # Only move a sample authored by this carriageway, against
+            # measured ground outside the component and this road's reach.
+            for core, ground, delta in ((low, high, gap), (high, low, -gap)):
+                if (core in road_cells and after(core) is not None
+                        and ground not in result["cells"] and ground not in claim_of
+                        and after(ground) is None and foreign(*core) is None
+                        and foreign(*ground) is None and (fixed_at is None
+                            or (fixed_at(*core) is None and fixed_at(*ground) is None))):
+                    blocked_profiles.append((c, core, delta))
         for cell, target in result["assignment"].items():
             cur = height(cell)
             if abs(target - cur) <= EDGE_EPS_M:
@@ -2331,6 +2358,15 @@ def close_rim(comps: dict, patches: dict, batter_at: dict, road_cells: set,
                                         if not violated(cell))
         # No re-feather can undo this transaction: all its incident binding
         # edges and affected native rim pairs were already checked together.
+    profile_targets = {}
+    for seed, core, delta in blocked_profiles:
+        if violated(seed):
+            key = core, delta > 0
+            if abs(delta) > abs(profile_targets.get(key, 0.0)):
+                profile_targets[key] = delta
+    if profile_targets:
+        out["profile_targets"] = [{"xz": core, "delta_m": delta}
+                                  for (core, _), delta in sorted(profile_targets.items())]
     out["unclosable"] = len(unclosable)
     st["rim_closure"] = out
     return out
@@ -2525,7 +2561,7 @@ class PadKeepOut:
         return flattenmod.stamps(x - cx, hw) and flattenmod.stamps(z - cz, hd)
 
     __slots__ = ("rects", "unlaid", "discs", "by_id", "levelled",
-                 "undecodable", "routing_claims")
+                 "undecodable", "routing_claims", "_unlaid_tiles")
 
     def __init__(self, rects: list[tuple[str, float, float, float, float]],
                  discs: list[tuple[str, float, float, float]],
@@ -2569,6 +2605,35 @@ class PadKeepOut:
         laid = set(laid_sites) if laid_sites is not None \
             else set(self.levelled.values())
         self.unlaid = [r for r in rects if r[0] not in laid]
+        tiles = {}
+        size = tcdata.ZONE_SIZE
+        # Only narrow the ordered list. Leave the exact footprint decision
+        # to pad_stamps, with a lattice cell of rounding headroom.
+        margin = flattenmod.EDGE_EPS_M + tcdata.SCALE
+        for row in self.unlaid:
+            _, x, z, hw, hd = row
+            bounds = (x - hw - margin, x + hw + margin,
+                      z - hd - margin, z + hd + margin)
+            if not all(math.isfinite(value) for value in bounds):
+                tiles = None
+                break
+            x0, x1, z0, z1 = (math.floor(value / size) for value in bounds)
+            if (x1 - x0 + 1) * (z1 - z0 + 1) > 256:
+                tiles = None
+                break
+            for ix in range(x0, x1 + 1):
+                for iz in range(z0, z1 + 1):
+                    tiles.setdefault((ix, iz), []).append(row)
+        self._unlaid_tiles = tiles
+
+    def _unlaid_near(self, x: float, z: float):
+        tiles = self._unlaid_tiles
+        if tiles is None:
+            return self.unlaid
+        if not tiles or not (math.isfinite(x) and math.isfinite(z)):
+            return ()
+        size = tcdata.ZONE_SIZE
+        return tiles.get((math.floor(x / size), math.floor(z / size)), ())
 
     def contains(self, x: float, z: float) -> str | None:
         """The site whose foundation covers `(x, z)`, or None.
@@ -2605,7 +2670,7 @@ class PadKeepOut:
                         break
             if sid is not None:
                 return sid
-        for sid, cx, cz, hw, hd in self.unlaid:
+        for sid, cx, cz, hw, hd in self._unlaid_near(x, z):
             if self.pad_stamps(x, z, cx, cz, hw, hd):
                 return sid
         for sid, cx, cz, r in self.discs:
@@ -2623,7 +2688,7 @@ class PadKeepOut:
         merely passes -- that pad shapes its own surroundings when built."""
         if only is not None and not only:
             return None
-        for sid, cx, cz, hw, hd in self.unlaid:
+        for sid, cx, cz, hw, hd in self._unlaid_near(x, z):
             if only is not None and sid not in only:
                 continue
             info = self.by_id.get(sid) or {}
@@ -3102,9 +3167,10 @@ _PLANNED_PAD_RIM_MODE = "datum"   # datum | ground (the shipped reading)
 # 1.88 m after) and S8-wtsouth-treesth (3 rows against `wt-south` 82.3 and
 # `tree-sth-2` 75.61: 1.39 -> 0.97 m, 1.28 -> 0.89 m): the writer's own rim gate
 # refuses both at step 4 on a cliff no road could close and the pad owns.
-# THE RULE, two terms, both from the row:
+# THE CLIFF EXCEPTION REQUIRES ALL THREE:
 #   the_taken_sample_was_already_over_the_limit_from_the_datum   before > limit;
-#   the_write_did_not_deepen_it                                  after <= before.
+#   the_write_did_not_deepen_it                                  after <= before;
+#   the_road_did_not_freeze_a_cardinal_step_the_pad_cannot_repair.
 # A write that CUTS a sample from within the limit of the datum to outside it,
 # or deepens a step already over it, stays CAUSED (T8's 1.30 m under 56.0).
 # NEUTER `_PLANNED_PAD_CLIFF_MODE = "caused"`: only the rows within one slide
@@ -3291,20 +3357,23 @@ def built_road_lines(plans_by_write: dict, road_claim_at, my_name: str) -> list:
 
 
 def planned_pad_owed(rows: list[dict], pad_keepouts: "PadKeepOut",
-                     limit_m: float, *, cliff: bool | None = None
+                     limit_m: float, *, taken_after: dict[tuple[int, int], float],
+                     cliff: bool | None = None
                      ) -> tuple[list[dict], list[dict]]:
     """Split caused rim rows into (still caused, owed to a planned pad).
 
     A row is owed when its rim sample lies inside a pad the plan declares and
     nothing has laid (`PadKeepOut.unlaid`, `levelled: False` in `by_id`) and
     either the height this write leaves on the taken side is within `limit_m`
-    of that pad's datum, or the taken sample already stood MORE than `limit_m`
-    from that datum before this write and the write left it no further from it
-    (PLANNED_PAD_CLIFF_DEPENDS_ON): the cliff is the pad's own.  `cliff`
-    None takes that rule from `_PLANNED_PAD_CLIFF_MODE`; False asks only the
-    first term (the reading the plan's remedy search scores on)."""
+    of that pad's datum, or the write did not deepen an existing pad cliff
+    and did not claim the taken side of its cardinal edge. A later apron
+    cannot regrade a road-owned vertex next to its fixed pad stamp. `cliff`
+    None takes the cliff rule from `_PLANNED_PAD_CLIFF_MODE`; False scores the
+    remedy search without the cliff exception.
+    """
     if _PLANNED_PAD_RIM_MODE != "datum":
         return list(rows), []
+    from junction import step_over_limit
     planned = []
     for sid, rx, rz, hw, hd in pad_keepouts.unlaid:
         info = pad_keepouts.by_id.get(sid) or {}
@@ -3319,9 +3388,18 @@ def planned_pad_owed(rows: list[dict], pad_keepouts: "PadKeepOut",
         if hit is None:
             kept.append(r)
             continue
-        step = abs(float(r["taken_height_after_m"]) - hit[5])
+        tx, tz = r["taken_xz"]
+        owned = taken_after.get((tx, tz)) if abs(x - tx) + abs(z - tz) == tcdata.SCALE else None
+        step = abs((float(r["taken_height_after_m"]) if owned is None else owned) - hit[5])
         row = {**r, "planned_pad": hit[0], "pad_y": hit[5],
                "step_after_pad_m": round(step, 4)}
+        if owned is not None:
+            if step_over_limit(step, limit_m):
+                row["immutable_pad_edge"] = True
+                kept.append(row)
+            else:
+                owed.append(row)
+            continue
         if step <= limit_m + 1e-9:
             owed.append(row)
             continue
@@ -4101,39 +4179,65 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
     import junction as _junction                          # noqa: PLC0415
 
     # An optional batter write can freeze a vertex the next foundation needs
-    # for its apron. Only inspect cardinal neighbours of an unlaid pad; the
-    # carriageway and the current decoded rim still have their own gates.
-    halo = 2. * (tcdata.SCALE + flattenmod.EDGE_EPS_M)
+    # for its apron, even with one free vertex between it and the pad.
+    # The carriageway and the current decoded rim keep their own gates.
+    step = tcdata.SCALE
+    cardinal = ((step, 0), (-step, 0), (0, step), (0, -step))
+    halo = 2. * (2. * step + flattenmod.EDGE_EPS_M)
     future_pad_zones = {
         zone for _, cx, cz, hw, hd in pad_keepouts.unlaid
         for zone in flattenmod.zones_for(cx, cz, 2. * hw + halo, 2. * hd + halo)
     } if batter_m else set()
 
+    def predecessor_height(x, z):
+        g = appliedmod.generated_at(patches, x, z)
+        return g if g is None or live_delta_at is None else g + live_delta_at(x, z)
+
     @cache
     def future_pad_edges(x: float, z: float) -> tuple[tuple[float, float], ...]:
         pairs = []
-        step = tcdata.SCALE
-        for nx, nz in ((x + step, z), (x - step, z), (x, z + step), (x, z - step)):
+        for dx, dz in cardinal:
+            nx, nz = x + dx, z + dz
             datum = pad_keepouts.finished_y(nx, nz)
             if datum is None:
                 continue
-            g = appliedmod.generated_at(patches, nx, nz)
-            if g is not None:
-                old = g if live_delta_at is None else g + live_delta_at(nx, nz)
+            old = predecessor_height(nx, nz)
+            if old is not None:
                 pairs.append((old, datum))
         return tuple(pairs)
 
+    @cache
+    def future_pad_chains(x, z):
+        chains = []
+        for dx, dz in cardinal:
+            nx, nz = x + dx, z + dz
+            edges = future_pad_edges(nx, nz)
+            if not edges or pad_keepouts.contains(nx, nz) is not None:
+                continue
+            middle = predecessor_height(nx, nz)
+            if middle is not None:
+                chains.extend((middle, old, datum) for old, datum in edges)
+        return tuple(chains)
+
     def freezes_future_pad(x: float, z: float, generated: float, delta: float) -> bool:
         edges = future_pad_edges(x, z)
-        if not edges:
+        chains = future_pad_chains(x, z)
+        if not (edges or chains):
             return False
         current_delta = 0. if live_delta_at is None else live_delta_at(x, z)
         if abs(delta - current_delta) <= appliedmod.AUTHOR_TOLERANCE_M:
             return False
         target = generated + delta
+        limit = _junction.SLIDE_PER_M
+        if any(_junction.step_over_limit(abs(datum - target), max(limit, abs(old - target)))
+               for old, datum in edges):
+            return True
+        # The later apron measures non-worsening from the terrain the road
+        # leaves behind. A fixed road height and a fixed pad datum cannot
+        # be reconciled if their difference exceeds both edge allowances.
         return any(_junction.step_over_limit(
-            abs(datum - target), max(_junction.SLIDE_PER_M, abs(old - target)))
-            for old, datum in edges)
+            abs(datum - target), max(limit, abs(middle - target)) + max(limit, abs(old - middle)))
+            for middle, old, datum in chains)
 
     def foreign_road(wx: float, wz: float):
         """ANOTHER road's claim on this cell, read as FOREIGN_BATTER_DEPENDS_ON
@@ -5412,10 +5516,16 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
     # derived against a second copy of tan(38 deg) would pass a check keyed
     # on the first only by luck.  See TOE_FEATHER_DEPENDS_ON.
     if feather_toe_on:
+        # Ownership from the compiler's fixed pad snapshot is immutable
+        # across feathering and rim closure. Keep live height reads uncached.
+        fixed_pad_owner = pad_keepouts.contains
+        if type(pad_keepouts) is PadKeepOut:
+            fixed_pad_owner = cache(fixed_pad_owner)
+
         def protected_surface_y(sx: int, sz: int) -> float | None:
             # The reservation prohibits a write; it does not lay the pad.
             # Only arrival shaping may use a prospective foundation datum.
-            if pad_keepouts.contains(sx, sz) is None:
+            if fixed_pad_owner(sx, sz) is None:
                 return None
             x, z = float(sx), float(sz)
             g = appliedmod.generated_at(patches, x, z)
@@ -5427,13 +5537,23 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
                 g = appliedmod.generated_at(patches, float(sx), float(sz))
                 return None if g is None else g + live_delta_at(float(sx),
                                                                 float(sz))
+        released_to_pad = set()
+
+        def release_pad_toe(x, z, generated, delta):
+            if (tcdata.zone_of(x, z) not in future_pad_zones
+                    or not freezes_future_pad(x, z, generated, delta)):
+                return None
+            released_to_pad.add((x, z))
+            return generated if live_delta_at is None else generated + live_delta_at(x, z)
+
         def _feather():
             feather_toe(comps, patches, batter_at, road_cells, st,
                         _junction.SLIDE_PER_M, before_at=_before,
                         fixed_at=protected_surface_y,
                         resolves_toward_ground=feather_toward_ground,
                         pins_hold=feather_pins_hold,
-                        binds_on_preexisting=feather_binds_on_preexisting)
+                        binds_on_preexisting=feather_binds_on_preexisting,
+                        release_at=release_pad_toe if future_pad_zones else None)
         _feather()
         st["rim_closure"] = {"cells": 0, "rounds": 0, "unclosable": 0,
                              "worst_move_m": 0.0, "worst_at": None,
@@ -5478,6 +5598,11 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
                     written.append((float(c[0]), float(c[1])))
                     written_set.add(c)
                     st["samples_batter"] += 1
+        if released_to_pad:
+            released = (released_to_pad & written_set) - batter_at.keys() - road_cells
+            if released:
+                written = [p for p in written if p not in released]
+                st["samples_batter"] -= len(released)
     else:
         st["toe_feather"] = {"feathered": 0, "worst_m": 0.0, "worst_at": None,
                              "earth_given_back_m": 0.0, "passes": 0}
@@ -5698,6 +5823,8 @@ def rim_step_owner(row: dict, refused_at: dict, plan_step=None,
     the rim sample, or None where either side is not a planned carriageway.
     Over the limit is `junction.step_over_limit`, the rim gate's own rule.
     """
+    if row.get("immutable_pad_edge"):
+        return "refused pad_immutable_edge"
     if row.get("rim_authored_by"):
         step = plan_step(row) if plan_step is not None else None
         if step is not None:
@@ -5794,9 +5921,9 @@ def judge_rim(seg: dict, comps: dict, st: dict, patches: dict, live,
                                    top=max(40, 8 * (len(taken_after) + len(minor_after))),
                                    minor_after=minor_after)
     _rim_kept, rim_owed = (planned_pad_owed(rim["caused_rows"], pad_keepouts,
-                                           junctionmod.SLIDE_PER_M)
+                                           junctionmod.SLIDE_PER_M, taken_after=taken_after)
                           if pad_keepouts is not None else (rim["caused_rows"], []))
-    if rim_owed:
+    if pad_keepouts is not None and rim["caused"]:
         _left = rim["caused"] - len(rim_owed)
         rim = {**rim, "caused_rows": _rim_kept, "caused": _left,
                "verdict": "REFUSED" if _left else "CLEAR",
@@ -9286,6 +9413,31 @@ def _compiled_rim_claims(seg: dict, rows: list[dict]) -> list[dict]:
     return claims
 
 
+def _compiled_chain_claims(seg: dict, targets: list[dict]) -> list[dict]:
+    """Project a blocked chain's required core movement onto its native profile."""
+    inputs = seg.get("native_profile_model", {}).get("inputs")
+    if not inputs or not targets:
+        return []
+    nodes, prof, bridges = seg["nodes"], seg["profile_y"], seg["is_bridge"]
+    arcs = node_arcs(nodes, bridges)
+    floor, ceiling = min(inputs["lo"]), max(inputs["hi"])
+    claims = []
+    for target in targets:
+        foot = foot_station(nodes, prof, bridges, arcs, *target["xz"],
+                            terminal_caps=seg.get("terminal_caps"))
+        if foot is None:
+            continue
+        _, y, station = foot
+        delta = target["delta_m"]
+        # Leave a millimetre for compiler quantization; the ordered judge,
+        # not the proposed interval, decides whether the rim cleared.
+        bound = y + delta + math.copysign(0.001, delta)
+        lo, hi = ((bound, max(bound, ceiling)) if delta > 0
+                  else (min(bound, floor), bound))
+        claims.append({"s": station, "h": (lo + hi) / 2, "slack": (hi - lo) / 2})
+    return claims
+
+
 def coupled_rim_readings(seg: dict, rows: list[dict], earlier: dict) -> list[
         tuple[tuple[str, float], tuple[str, float], float, float]]:
     """Propose coupled inequalities from exact earlier road emissions.
@@ -9667,21 +9819,29 @@ def profile_feedback(seg: dict, comps: dict, st: dict, walk: dict,
         rows = cur["judged"]["rim"]["caused_rows"]
         arrival = (arrival_claims(seg, cur["judged"].get("arrivals") or [])
                    + (cur["judged"].get("prior_arrival_claims") or []))
-        claims = rim_claims(seg, rows, cur["judged"]["labels"], limit_m, edge_m) + arrival
-        step = profilerefit.refit_native_profile(seg, claims)
-        basis = "nominal_batter"
-        if (step.get("refusal_kind") == "NATIVE_PROFILE_CLAIMS_INFEASIBLE"
-                or (step["feasible"] and not step["nodes_regraded"])):
-            measured = _compiled_rim_claims(seg, rows)
-            if measured:
-                # Actual batter vertices can be off the nominal plane in
-                # either direction. Retry within the same native model; a
-                # successful fit still owes every cardinal and diagonal row.
-                measured.extend(arrival)
-                trial = profilerefit.refit_native_profile(seg, measured)
-                if trial["feasible"] and trial["nodes_regraded"]:
-                    step, claims = trial, measured
-                    basis = "compiled_cardinal_edges"
+        targets = cur["st"].get("rim_closure", {}).get("profile_targets", ())
+        claims = _compiled_chain_claims(seg, targets) if rows else []
+        step = None
+        if claims:
+            claims.extend(arrival)
+            trial = profilerefit.refit_native_profile(seg, claims)
+            if trial["feasible"] and trial["nodes_regraded"]:
+                step, basis = trial, "compiled_blocked_chain"
+        if step is None:
+            claims = rim_claims(seg, rows, cur["judged"]["labels"], limit_m, edge_m) + arrival
+            step = profilerefit.refit_native_profile(seg, claims)
+            basis = "nominal_batter"
+            if (step.get("refusal_kind") == "NATIVE_PROFILE_CLAIMS_INFEASIBLE"
+                    or (step["feasible"] and not step["nodes_regraded"])):
+                measured = _compiled_rim_claims(seg, rows)
+                if measured:
+                    # Actual batter vertices can be off the nominal plane.
+                    # The trial still owes every cardinal and diagonal row.
+                    measured.extend(arrival)
+                    trial = profilerefit.refit_native_profile(seg, measured)
+                    if trial["feasible"] and trial["nodes_regraded"]:
+                        step, claims = trial, measured
+                        basis = "compiled_cardinal_edges"
         row = {"round": rnd + 1, "claims": len(claims), "claim_basis": basis,
                "claims_active": step["claims_active"],
                "feasible": step["feasible"], "why": step["why"],
@@ -11721,7 +11881,7 @@ def selftest_planned_pad_rim(verbose: bool = True) -> dict:
     try:
         for arm, mode in (("survivor", "datum"), ("shipped", "ground")):
             _PLANNED_PAD_RIM_MODE = mode
-            kept, owed = planned_pad_owed(rows, pk, 0.78128562650672)
+            kept, owed = planned_pad_owed(rows, pk, 0.78128562650672, taken_after={})
             v[arm] = {"caused": [r["rim_xz"] for r in kept],
                       "owed": [(r["planned_pad"], r["step_after_pad_m"])
                                for r in owed]}
@@ -11760,7 +11920,7 @@ def selftest_planned_pad_rim(verbose: bool = True) -> dict:
     try:
         for arm, mode in (("survivor", "owed"), ("neuter", "caused")):
             _PLANNED_PAD_CLIFF_MODE = mode
-            kept, owed = planned_pad_owed(crow, pk2, 0.78128562650672)
+            kept, owed = planned_pad_owed(crow, pk2, 0.78128562650672, taken_after={})
             v["cliff_" + arm] = {"caused": [r["tag"] for r in kept],
                                  "owed": [r["tag"] for r in owed]}
     finally:

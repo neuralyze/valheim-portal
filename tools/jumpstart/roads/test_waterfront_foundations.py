@@ -72,13 +72,13 @@ class WaterfrontFoundationTests(unittest.TestCase):
     def test_deep_timber_refuses_but_stone_supports_identical_deck_and_rails(self):
         bed = flat_bed(20.0)
         choices = {}
-        for prefab in A.JETTY_PILE_PREFABS:
+        for prefab in ("wood_pole_log_4", "stone_pillar"):
             pieces = A.jetty((0.0, 0.0), 0.0, 12.0, A.DECK_Y, bed,
                              pile_prefab=prefab)
             pieces = emitted(pieces)
             self.assert_seated(pieces, bed)
             choices[prefab] = pieces
-        timber, stone = (choices[prefab] for prefab in A.JETTY_PILE_PREFABS)
+        timber, stone = choices["wood_pole_log_4"], choices["stone_pillar"]
         self.assertEqual(
             geometry([p for p in timber if not p.role.endswith("/pile")]),
             geometry([p for p in stone if not p.role.endswith("/pile")]))
@@ -191,8 +191,8 @@ class WaterfrontFoundationTests(unittest.TestCase):
         proof = A.verify(stone, bed)
         self.assertTrue(proof["ok"], proof)
 
-    def test_both_foundations_refuse_an_unreachable_depth_honestly(self):
-        bed = flat_bed(0.0)
+    def test_all_foundations_refuse_an_unreachable_depth_honestly(self):
+        bed = flat_bed(-25.0)
         for prefab in A.JETTY_PILE_PREFABS:
             with self.subTest(prefab=prefab):
                 pieces = emitted(A.jetty((0.0, 0.0), 0.0, 8.0,

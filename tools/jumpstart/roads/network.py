@@ -81,7 +81,7 @@ import boardwalk  # noqa: E402
 import arrival_geometry  # noqa: E402
 import road_requirements  # noqa: E402
 import profile_contract  # noqa: E402
-from shore_progress import take_adjacency_checkpoint  # noqa: E402
+from shore_progress import take_adjacency_checkpoint, take_water_checkpoint, water_adjacency  # noqa: E402
 
 # Seed and world are RESOLVED, not literal: `--seed`/`--world` beat `$VH_SEED`/
 # `$VH_WORLD` beat the Ulfsland defaults.  `main()` rebinds both from the
@@ -1895,6 +1895,8 @@ def _writer_water_once(seg: dict, fld, keepouts=None, *, measure=None) -> dict:
 
 
 def _measure_writer_water(seg, patches, zones, pads, discs, placed):
+    from functools import cache                           # noqa: PLC0415
+    from heights import Patch                             # noqa: PLC0415
     import ribbon as ribbonmod                             # noqa: PLC0415
     J = routemod._junction()
     comps, st = ribbonmod.stamp(seg, patches, list(zones), pads,
@@ -1906,11 +1908,11 @@ def _measure_writer_water(seg, patches, zones, pads, discs, placed):
     def unchanged(_x, _z):
         return 0.0
 
-    def finished(sx, sz):
+    def finished(sx, sz, read_ground=ground):
         pad_y = pads.finished_y(sx, sz)
         if pad_y is not None:
             return pad_y
-        return ribbonmod.rim_height_after(sx, sz, ground(sx, sz), comps, unchanged)
+        return ribbonmod.rim_height_after(sx, sz, read_ground(sx, sz), comps, unchanged)
     tol = ribbonmod.appliedmod.AUTHOR_TOLERANCE_M
     taken_after: dict[tuple[int, int], float] = {}
     taken_gen: dict[tuple[int, int], float] = {}
@@ -1924,11 +1926,24 @@ def _measure_writer_water(seg, patches, zones, pads, discs, placed):
             taken_after[sx, sz], taken_gen[sx, sz] = after, g
         elif after != g:
             minor_after[sx, sz] = after
-    rim = J.rim_transfer(
-        taken_after, lambda sx, sz: ground(float(sx), float(sz)), None,
-        top=1_000_000,
-        minor_after=minor_after,
-        height_after=finished)
+
+    def measure_rim():
+        def height_now(sx, sz):
+            return ground(float(sx), float(sz))
+
+        height_after = finished
+        # Only native immutable post-stamp surfaces permit read elision.
+        # Keep custom patch/pad instruments and later arrivals uncached.
+        if (type(pads) is ribbonmod.PadKeepOut and "finished_y" not in getattr(pads, "__dict__", {})
+                and type(patches) is dict
+                and all(type(patch) is Patch and "at" not in getattr(patch, "__dict__", {})
+                        for patch in patches.values())):
+            height_now = cache(ground)
+            height_after = cache(partial(finished, read_ground=height_now))
+        return J.rim_transfer(taken_after, height_now, None, top=1_000_000,
+                              minor_after=minor_after, height_after=height_after)
+
+    rim = measure_rim()
     refused_at = ribbonmod.refused_at_of(st)
     plane_at: dict[tuple[int, int], float] = {}
     for wx, wz, cause, h in st["clip_at"] + st["closure_refused_at"]:
@@ -1944,7 +1959,7 @@ def _measure_writer_water(seg, patches, zones, pads, discs, placed):
     # leg's FINAL verdict also takes the pad's own cliff
     # (PLANNED_PAD_CLIFF_DEPENDS_ON, `judged` below).
     rim_kept, _owed = ribbonmod.planned_pad_owed(rim["caused_rows"], pads,
-                                                 J.SLIDE_PER_M, cliff=False)
+                                                 J.SLIDE_PER_M, taken_after=taken_after, cliff=False)
     labels = [(r, ribbonmod.rim_step_owner(r, refused_at, None, J.SLIDE_PER_M))
               for r in rim_kept]
     keep_rows = [r for r, lab in labels if "poi" in lab]
@@ -2000,7 +2015,7 @@ def _measure_writer_water(seg, patches, zones, pads, discs, placed):
     # the planned pads' own cliffs are owed to them.  Never fewer than the
     # search's reading would leave on a leg with no planned pad at its rim.
     j_kept, _j_owed = ribbonmod.planned_pad_owed(rim["caused_rows"], pads,
-                                                 J.SLIDE_PER_M)
+                                                 J.SLIDE_PER_M, taken_after=taken_after)
     j_labels = [(r, ribbonmod.rim_step_owner(r, refused_at, None,
                                              J.SLIDE_PER_M))
                 for r in j_kept]
@@ -2944,7 +2959,7 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                   bank_contacts_excluded: list[dict] | None = None,
                   search_from: tuple[float, float] | None = None,
                   line_out: list | None = None,
-                  _profile_fit=None, _terminal_search=None) -> dict:
+                  _profile_fit=None, _terminal_search=None, _contact_cache=None) -> dict:
     """Build/profile against owned terminals; retry another eligible contact.
 
     Local overrides never move another leg's shared anchor or terminal datum.
@@ -3085,17 +3100,45 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
             joint.update(state)
         return result
 
+    # Only the unchanged shore preview owns this memo. Exclusions affect the
+    # queue, not the chord constructor. Never reuse downstream pad/joint fits.
+    if (fixed_pts is not None or ceiling is not None or trim is not None
+            or trim_applied or line_out is not None):
+        _contact_cache = None
+    builds = _contact_cache
+    if builds is not None and (extra_forbid is not None or extra_guidance is not None):
+        # A soft-water round tries several exclusions at the same price.
+        # Keep just the latest priced round alongside the unpriced catalogue.
+        # The caller can change a grid in place between builds.
+        context = tuple(
+            None if grid is None else
+            (grid.shape, grid.dtype.str, hashlib.sha256(np.ascontiguousarray(grid)).digest())
+            for grid in (extra_forbid, extra_guidance))
+        if builds.get("priced_context") != context:
+            builds["priced_context"] = context
+            builds["priced_builds"] = {}
+        builds = builds["priced_builds"]
     while pending:
         ends = pending.popleft()
         state = {}
         try:
-            result = _build_with_chord_clearance(
-                fld, edge, corr, pois, land_only, fixed_pts, census=census,
-                joint=state, extra_forbid=extra_forbid,
-                extra_guidance=extra_guidance, ceiling=ceiling, trim=trim,
-                trim_applied=trim_applied, line_out=line_out,
-                _search_ends=ends if search_from is None else {"a": search_from, **ends},
-                _profile_fit=_profile_fit, _route_search=route_search)
+            if builds is not None:
+                key = land_only, search_from, _terminal_contact_key(ends)
+                saved = builds.get(key)
+            else:
+                saved = None
+            if saved is not None:
+                result, state = copy.deepcopy(saved)
+            else:
+                result = _build_with_chord_clearance(
+                    fld, edge, corr, pois, land_only, fixed_pts, census=census,
+                    joint=state, extra_forbid=extra_forbid,
+                    extra_guidance=extra_guidance, ceiling=ceiling, trim=trim,
+                    trim_applied=trim_applied, line_out=line_out,
+                    _search_ends=ends if search_from is None else {"a": search_from, **ends},
+                    _profile_fit=_profile_fit, _route_search=route_search)
+                if builds is not None and len(builds) < 64:
+                    builds[key] = copy.deepcopy((result, state))
             # Recovery must not price a candidate that already lost its
             # owned landing: another profile cannot repair that geometry.
             landing_failure = None
@@ -3230,7 +3273,7 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                 extra_forbid=extra_forbid, extra_guidance=extra_guidance,
                 ceiling=ceiling, trim=trim, trim_applied=trim_applied,
                 line_out=line_out, bank_contacts_excluded=bank_contacts_excluded,
-                _profile_fit=_profile_fit)
+                search_from=search_from, _profile_fit=_profile_fit, _contact_cache=_contact_cache)
             if result.get("residual_infeasible"):
                 raise ValueError("dry waterfront profile remains infeasible at "
                                  f"{result['residual_infeasible']}")
@@ -4946,7 +4989,13 @@ def _grade_propagated_owned_hint(rec, joint):
                 or rung not in ladder):
             return None
         terrain_rung = float(np.max(ladder))
-        movable = np.flatnonzero(~held & ~free)
+        # The measured approach owns XZ even beyond its level bench. A
+        # guidance price cannot move its contact; keep the physical refusal
+        # and let the bank catalogue try a different approach instead.
+        movable_mask = ~held & ~free
+        for station in joint.get("owned_approach_stations", ()):
+            movable_mask[station] = False
+        movable = np.flatnonzero(movable_mask)
         for end, node, datum, bank_first, bank_last in basis["held_abutment_inputs"]:
             if not 0 <= bank_first <= bank_last < n:
                 continue
@@ -5528,6 +5577,53 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
                 return True
         return False
 
+    water_checkpoint = take_water_checkpoint()
+
+    def contact_attempt(kw, label):
+        """Resume only finished, non-winning negatives on the same native query."""
+        nonlocal last_refused
+        if water_checkpoint is None or getattr(fld, "coverage_failure", None) is not None:
+            return attempt(kw, label)
+        saved, persist = water_checkpoint
+        inputs = {k: (v.shape, v.dtype.str,
+                      hashlib.sha256(np.ascontiguousarray(v)).hexdigest())
+                  if isinstance(v, np.ndarray) else v for k, v in kw.items()}
+        key = hashlib.sha256(json.dumps(plain([
+            label, inputs, _bank_contact_geometry(best["seg"]), best["seg"]["profile_y"],
+            _water_score(best["ww"])]), sort_keys=True, allow_nan=False).encode()).hexdigest()
+        if key in saved:
+            receipt = saved[key]
+            tried.append(copy.deepcopy(receipt["trial"]))
+            last_refused = None
+            if "refused_by_plan" in tried[-1]:
+                last_refused = receipt["road"], tried[-1]["refused_by_plan"]
+                return None
+            # A losing reading guides the next search, never an emitted joint.
+            return receipt["road"], receipt["water"], None
+
+        prior = best["seg"]
+        context = kw.copy()
+        with water_adjacency(water_checkpoint, key, fld):
+            got = attempt(kw, label)
+        if (best["seg"] is not prior or changed_context(context, kw)
+                or getattr(fld, "coverage_failure", None) is not None):
+            return got
+        if got is None and last_refused is None:
+            return None
+        candidate = last_refused[0] if got is None else got[0]
+        # Retain the geometry binding and measured trace needed by the contact
+        # and reservation loops, not the full profile, compiler or joint state.
+        fields = ("id", "from", "to", "cls", "width_m", "nodes", "is_bridge",
+                  "terminal_caps", "terminal_owners", "bank_contacts", "search_trace")
+        receipt = {"trial": tried[-1], "road": {k: candidate.get(k) for k in fields}}
+        if got is not None:
+            reading = got[1]
+            receipt["water"] = {k: reading[k] for k in
+                                ("steps", "drained", "_seeds", "_keepout", "arrival_failures")
+                                if k in reading}
+        persist(key, plain(receipt))
+        return got
+
     def contact_context(current, water, base_kw, label, *, compose=False,
                         soft_masks=None):
         """Exclusions apply only to this one cost/mask/trim context."""
@@ -5556,7 +5652,7 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
                 excluded_keys.add(key)
                 excluded_contacts.append(copy.deepcopy(selected))
                 kw = {**base_kw, "bank_contacts_excluded": excluded_contacts}
-                got = attempt(kw, f"{label} bank contact {len(excluded_contacts)}")
+                got = contact_attempt(kw, f"{label} bank contact {len(excluded_contacts)}")
                 if got is not None:
                     break
                 # A downstream plan refusal does not exhaust the catalogue.
@@ -5640,7 +5736,7 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
                    "water_cells": int(np.count_nonzero(wet)),
                    "hard_keepout_and_base_cells": int(np.count_nonzero(hard))}
             report["rounds"].append(row)
-            got = attempt(kw, f"soft water {row['round']}")
+            got = contact_attempt(kw, f"soft water {row['round']}")
             if got is None:
                 report["stop"] = "constructor_or_plan_refused"
                 return

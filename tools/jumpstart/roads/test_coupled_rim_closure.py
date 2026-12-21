@@ -215,6 +215,36 @@ class CoupledRimTests(unittest.TestCase):
                                      J.SLIDE_PER_M + 1e-8)
 
 
+    def test_blocked_chain_retargets_the_road_core_not_the_rim(self):
+        # The untouched shoulder cannot sit within one step of both the
+        # hillside and the lowered carriageway. Move the owning profile,
+        # then let the same compiler close and judge the shoulder again.
+        core = (2, 0)
+        ground = lambda x, z: 42. - .7 * min(2., max(0., x))
+
+        def surface(y, *, hold=False):
+            return self.setup_surface(
+                ground, {core: y}, {(1, 0): (4., 40.7), core: (0., y)},
+                road=(core,), fixed=(lambda x, z: y if (x, z) == core
+                                    else None) if hold else None, max_rounds=0)
+
+        after, judge, close, stats, _, _ = surface(40.)
+        close()
+        self.assertGreater(judge()['caused'], 0)
+        target, = stats['rim_closure'].get('profile_targets', ())
+        self.assertEqual(target['xz'], core)
+        self.assertAlmostEqual(target['delta_m'], 2. - 2. * J.SLIDE_PER_M)
+        self.assertEqual(after(0, 0), 42.)
+        _, rerender, reclose, _, _, _ = surface(40. + target['delta_m'] + .001)
+        reclose()
+        self.assertEqual(rerender()['caused'], 0)
+
+        _, judge, close, stats, _, _ = surface(40., hold=True)
+        close()
+        self.assertGreater(judge()['caused'], 0)
+        self.assertFalse(stats['rim_closure'].get('profile_targets'))
+
+
 class EmittedRimTests(unittest.TestCase):
     class Predecessor:
         def __init__(self, delta):
@@ -282,6 +312,37 @@ class EmittedRimTests(unittest.TestCase):
         live = self.Predecessor(lambda x, z: 47.0713 - 48.625 if (x, z) == (1, 0) else 0.)
         judged = R.judge_ordered_rim(road, comps, stats, patches, live, pads, {}, [], "factory")
         self.assertEqual(judged["rim"]["verdict"], "CLEAR")
+
+    def test_future_pad_cannot_discharge_an_owned_road_step(self):
+        # West Tower's road froze the apron vertex while still below the fixed pad.
+        generated = 80.43262481689453
+        patch = R._flat_patch(0, 0, lambda x, z: {
+            (0, 0): generated, (1, 0): 80.22129821777344,
+        }.get((x, z), 81.00258386135101))
+        pads = R.pad_keepouts_from_chain([], [], planned=[
+            dict(site_id="house", name="house", x=1., z=0., hw=.25,
+                 hd=.25, datum_y=82.63, role="site_pad", planned=True),
+        ])
+        stats = {"clip_at": [], "ray_skip_at": [], "closure_refused_at": []}
+        i = R.tcdata.PITCH // 2
+
+        def edge(rows):
+            return [r for r in rows if r["taken_xz"] == [0, 0] and r["rim_xz"] == [1, 0]]
+
+        for height, payable in ((81.00258386135101, False), (82.2, True)):
+            with self.subTest(height=height):
+                comp = R.tcdata.Compiler(0, 0)
+                comp.set_height(i, i, height - generated)
+                result = R.judge_rim({}, {(0, 0): comp}, stats, {"z_0_0": patch},
+                                     self.Predecessor(0.), pads, {})
+                if payable:
+                    self.assertFalse(edge(result["rim"]["caused_rows"]))
+                else:
+                    self.assertEqual(result["rim"]["verdict"], "REFUSED")
+                    self.assertFalse(edge(result["rim_owed"]))
+                    unsafe, = edge(result["rim"]["caused_rows"])
+                    self.assertAlmostEqual(unsafe["step_after_m"], 1.6274, places=4)
+                    self.assertIn("refused pad_immutable_edge", result["labels"])
 
     def test_approach_cut_preserves_walkable_side_edge_to_laid_apron(self):
         laid = {(x, z): "site" for x in range(8, 17) for z in range(-4, 5)}

@@ -457,5 +457,32 @@ class RouteGuidanceTests(unittest.TestCase):
                     corr._astar((4, 0), (4, corr.m - 1))
 
 
+    def test_terminal_resnap_rechecks_mutated_unread_and_forbid_masks(self):
+        corr = corridor()
+        corr.forbid = np.zeros((corr.m, corr.m), dtype=bool)
+        corr.forbid[2:5, 2:5] = True
+        corr.forbid[3, 3] = False
+        corr.unread = np.zeros_like(corr.forbid)
+        start, goal = corr.cell_world(0, 0), corr.cell_world(3, 3)
+        expected = corr.search(start, goal)
+        moved = corr.last_terminal
+        self.assertEqual(moved["end"], "goal")
+        self.assertNotEqual(expected[-1], goal)
+
+        retry = TerminalSearch()
+        for _ in range(3):
+            self.assertEqual(retry(corr, start, goal), expected)
+            self.assertEqual(corr.last_terminal, moved)
+        corr.unread[3, 4] = True
+        with self.assertRaisesRegex(ValueError, "no route found"):
+            retry(corr, start, goal)
+        self.assertIsNone(corr.last_terminal)
+        corr.unread[3, 4] = False
+        self.assertEqual(retry(corr, start, goal), expected)
+        corr.forbid[3, 4] = False
+        self.assertEqual(retry(corr, start, goal)[-1], goal)
+        self.assertIsNone(corr.last_terminal)
+
+
 if __name__ == "__main__":
     unittest.main()

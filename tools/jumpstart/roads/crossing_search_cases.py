@@ -225,18 +225,26 @@ def coverage_exhaustion_cases():
     graph = RoadGraph(coarse,forbid=np.zeros((21,21),dtype=bool))
     rows = []
     for n,expected in ((257,'unverified_coverage'),(513,'refused')):
+        incomplete = expected == 'unverified_coverage'
+        # Both centres can hold the datum; every wider approach hits high
+        # ground. The case must reach optional coverage, not bank preflight.
+        heights = np.full((n,n),40.0,dtype=np.float32)
+        for z in (-2,22):
+            heights[n//2+z,n//2] = 30.6
         fine = fieldmod.Field('constructed-integer',0.0,0.0,n/2.0,1.0,n,
-            np.full((n,n),40.0,dtype=np.float32),np.ones((n,n),dtype=np.uint8))
+            heights,np.ones((n,n),dtype=np.uint8))
         physical = PhysicalFields({coarse.id:coarse,fine.id:fine},
             {'constructed':True,'surface':'heightmap'},keepout_discs=())
         physical.bind_approach_graphs(graph,graph)
         proof = physical.candidate({'id':'constructed-coverage'},
             {'xz':[0.0,-2.0]},{'xz':[0.0,22.0]},30.6)
         rows.append(dict(case='exhaustion_'+expected,status=proof['status'],
-            stage=proof['stage'],coverage=proof['coverage'],
+            stage=proof['stage'],coverage=proof.get('coverage'),
             matches_expected=not proof['ok'] and proof['status']==expected
-                and (proof['stage']=='coverage') == (expected=='unverified_coverage')
-                and (proof['skipped_optional_total']>0) == (expected=='unverified_coverage')))
+                and proof['stage']==('coverage' if incomplete else 'routed_approach_search')
+                and (proof.get('skipped_optional_total',0)>0) == incomplete
+                and any(bank.get('refusal_counts',{}).get('pinned_bank_constraint',0)
+                        for bank in proof['banks'])))
     small = fieldmod.Field('constructed-insufficient-required',0.0,0.0,32.5,1.0,65,
         np.full((65,65),40.0,dtype=np.float32),np.ones((65,65),dtype=np.uint8))
     physical = PhysicalFields({small.id:small},

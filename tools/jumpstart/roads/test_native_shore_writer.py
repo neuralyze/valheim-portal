@@ -39,6 +39,44 @@ class NativeShoreWriterTests(unittest.TestCase):
         kernel.writer_keepouts = lambda zones: []
         return preview
 
+    def test_hillside_detour_keeps_the_dock_and_meets_spur_grade(self):
+        from types import SimpleNamespace
+        import ribbon
+        import shores as S
+        from road_requirements import measure_ground_grade
+
+        def ground(x, z):
+            return 31. + .17 * np.clip(-z - 15., 0., 205.)
+
+        n = 513
+        axis = np.arange(n) - n // 2
+        x, z = np.meshgrid(axis, axis)
+        heights = ground(x, z).astype(np.float32)
+        biomes = np.ones_like(heights, dtype=np.uint8)
+        field = S.W.Field('hill', 0., 0., n / 2, 1., n, heights, biomes)
+        native = S.F.Field('hill', 0., 0., n / 2, 1., n, heights, biomes)
+        corr = S.route.Corridor(native, cell_m=1., grade_max=S.route.GRADE_CEILING)
+        # The direct lane passes terrain checks but is too steep. The side
+        # lane adds climbing distance without changing either attachment.
+        ok = ((x == 0) | ((x == 35) & (z >= -175) & (z <= -45))
+              | ((x >= 0) & (x <= 35) & ((z == -175) | (z == -45))))
+        corr.forbid = ~ok
+        preview = self.preview()
+        preview._prepare().writer_patches = lambda field, zones: {
+            f'z_{i}_{j}': ribbon._flat_patch(i, j, ground) for i, j in zones}
+        result = preview(
+            graph=SimpleNamespace(corr=corr, ok=ok, cls='spur'),
+            surf=S.GeneratedSurface({'hill': field}), source_id='ferry-eastisle-inland',
+            source_node=dict(xz=(0., -220.), island='numeric', patch='hill'),
+            terminal_id='ferry-terminal-eastisle', root=(0., 0.), bearing=0.,
+            width_m=4., level_y=31.)
+        road = result['native_approach']
+        self.assertLessEqual(measure_ground_grade(road), S.route.GRADE['spur'] + 1e-6)
+        self.assertEqual(road['nodes'][0], [0., -220.])
+        self.assertEqual(road['nodes'][-1], [0., 0.])
+        self.assertEqual(road['writer_water']['verdict'], 'CLEAR')
+        np.testing.assert_array_equal(corr.forbid, ~ok)
+
     def test_integer_inlet_refuses_a_profile_clear_shore(self):
         graph, surface, source = mixed_channel_fixture(inland_channel=False)
         before = native_call(NativeShorePreview(), graph, surface, source)

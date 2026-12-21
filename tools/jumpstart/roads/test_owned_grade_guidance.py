@@ -90,6 +90,17 @@ class OwnedTerrainContinuationTests(unittest.TestCase):
                 self.assertFalse(N._fixed_entry_grade_conflict(road, {end: contact}))
                 self.assertEqual(road['profile_constraints']['verdict'], 'REFUSED')
 
+    def test_fixed_contact_cannot_be_priced_as_movable_terrain(self):
+        record, joint, _ = self.fixture()
+        joint['owned_approach_stations'] = tuple(range(6))
+        cause = N._OwnProfileRefusal('fixed approach exceeds grade',
+                                     candidate=(record, joint))
+        self.assertIsNone(N._refused_adjacency_candidate(cause))
+        self.assertEqual(record['profile_constraints']['verdict'], 'REFUSED')
+        # The first free station beyond that same bench is still routable.
+        joint['owned_approach_stations'] = tuple(range(5))
+        self.assertEqual(N._grade_propagated_owned_hint(record, joint)['station'], 5)
+
     def test_free_or_held_terrain_never_fabricates_movable_hint(self):
         for flags in ({'free': True}, {'held': True}):
             with self.subTest(**flags):

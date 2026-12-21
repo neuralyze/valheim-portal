@@ -141,6 +141,20 @@ class SettlementPadRimTests(unittest.TestCase):
                                          patches, ground, {}, lambda _x, _z: False)
 
     def test_clear_road_leaves_later_foundation_room_to_grade_its_edge(self):
+        road_rim, pad_rim, datum = self.road_then_foundation(79.94)
+        self.assertEqual(road_rim["rim"]["verdict"], "CLEAR")
+        self.assertEqual(road_rim["arrivals"], [])
+        self.assertEqual(pad_rim["caused"], 0)
+        self.assertAlmostEqual(datum, 80.01, places=5)
+
+    def test_optional_road_earthwork_leaves_a_two_edge_path_to_pad(self):
+        # The lower shoulder used to freeze the far side of a two-edge
+        # transition: the foundation could fit neither edge at any radius.
+        _, pad_rim, datum = self.road_then_foundation(79.7)
+        self.assertEqual(pad_rim["caused"], 0)
+        self.assertAlmostEqual(datum, 80.01, places=5)
+
+    def road_then_foundation(self, profile_y):
         import ribbon
 
         datum = 80.01
@@ -150,7 +164,7 @@ class SettlementPadRimTests(unittest.TestCase):
                  hd=10., datum_y=datum, role="site_pad", planned=True),
         ])
         road = dict(id="trunk", nodes=[[3.4, 29.4], [5.5, 7.5]],
-                    profile_y=[79.94, 79.94], is_bridge=[False, False],
+                    profile_y=[profile_y, profile_y], is_bridge=[False, False],
                     width_m=6., connection_collar=False)
         zones = set(ribbon.segment_zones(road["nodes"], road["is_bridge"], road["width_m"]))
         zones.update(pads.approach_zones(road))
@@ -164,8 +178,6 @@ class SettlementPadRimTests(unittest.TestCase):
         road_comps, stats = ribbon.stamp(road, patches, sorted(zones), pads)
         road_rim = ribbon.judge_ordered_rim(
             road, road_comps, stats, patches, empty, pads, {}, [], "Fixture")
-        self.assertEqual(road_rim["rim"]["verdict"], "CLEAR")
-        self.assertEqual(road_rim["arrivals"], [])
         entries, blobs = [], {}
         for zone, comp in road_comps.items():
             blob = comp.blob()
@@ -181,8 +193,7 @@ class SettlementPadRimTests(unittest.TestCase):
             _, _, _, pad_rim, _, stamps = SB._foundation_compilers(
                 [({"id": "house"}, place, [(0, 0)])], patches, predecessor, {},
                 lambda _x, _z: False)
-        self.assertEqual(pad_rim["caused"], 0)
-        self.assertAlmostEqual(stamps[(2, 2)], datum, places=5)
+        return road_rim, pad_rim, stamps[(2, 2)]
 
     def test_plan_and_apply_refuse_exact_predecessor_rim_before_work(self):
         import schema

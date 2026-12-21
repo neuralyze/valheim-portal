@@ -587,7 +587,7 @@ class PhysicalFields:
             terminal_banks=[])
 
     def _landing_paths(self, graph, bank, other_bank, datum, stats):
-        """Try the shortest local handoff with a deck-aligned level prefix."""
+        """Offer straight and bent local landings before the full handoff search."""
         import copy
         import ribbon
         from crossing_search import fresh_dry_approach_path
@@ -604,9 +604,12 @@ class PhysicalFields:
         if not label:
             return
         length = BANK_LEVEL_M + STATION_M
-        # One cell diagonal beyond the complete landing, not a cap on the
-        # ordinary handoff search. This is only an inexpensive first trial.
-        radius = length + math.sqrt(2.0)*corr.cell_m
+        # Inspect one cell diagonal beyond each local landing, without
+        # restricting the ordinary handoff search on either shore.
+        diagonal = math.sqrt(2.0)*corr.cell_m
+        straight_run = BANK_LEVEL_M - STATION_M
+        turn_run = BANK_LEVEL_M + STATION_M/2
+        radius = straight_run + turn_run + diagonal
         i0, j0 = corr.cell_of(x, z)
         cells = math.ceil(radius/corr.cell_m)
         lo_i, hi_i = max(0, i0-cells), min(corr.m, i0+cells+1)
@@ -616,31 +619,70 @@ class PhysicalFields:
             & (graph.lab[window] == graph.network_id) & (graph.land_lab[window] == label))
         xs, zs = corr.x0+(jj+lo_j)*corr.cell_m, corr.z0+(ii+lo_i)*corr.cell_m
         distances = np.hypot(xs-x, zs-z)
-        candidates = np.flatnonzero((distances >= length) & (distances <= radius))
-        if not candidates.size:
-            return
-        k = candidates[np.argmin(distances[candidates])]
-        goal = float(xs[k]), float(zs[k])
-        # A fixed entry alters the fine geometry; it cannot jump from an
-        # isolated bank into a component the native coarse router cannot reach.
-        if fresh_dry_approach_path(corr, start, corr.cell_of(*goal)) is None:
-            return
+        candidates = np.flatnonzero((distances >= length) & (distances <= length+diagonal))
         ox, oz = other_bank["xz"]
         bearing = math.atan2(z-oz, x-ox)
-        pitch = ribbon.tcdata.SCALE
-        for offset in (0.0, -pitch, pitch):
-            angle = bearing + math.atan2(offset, length)
-            entry = x+length*math.cos(angle), z+length*math.sin(angle)
+        # A fixed prefix must not jump from an isolated bank into a
+        # component the native coarse router cannot reach from that bank.
+        def reachable(goal):
+            return fresh_dry_approach_path(corr, start, goal) is not None
+
+        def routed(prefix, goal):
+            # A local proposal may extend beyond this measured graph.
+            # Its absence must not abort the ordinary in-graph search.
             try:
-                path = self.routed_approach(graph, bank, goal, datum,
-                                            fixed_prefix=((x, z), entry), _base=corr)
+                for point in prefix:
+                    corr.cell_of(*point)
+            except ValueError:
+                return None
+            try:
+                return self.routed_approach(graph, bank, goal, datum,
+                                            fixed_prefix=prefix, _base=corr)
             except CoverageError as error:
                 stats["optional_construction_uncovered"] = stats.get(
                     "optional_construction_uncovered", 0)+1
                 stats.setdefault("representative_optional_construction_coverage", str(error))
+                return None
+
+        if candidates.size:
+            k = candidates[np.argmin(distances[candidates])]
+            goal = float(xs[k]), float(zs[k])
+            if reachable(corr.cell_of(*goal)):
+                pitch = ribbon.tcdata.SCALE
+                for offset in (0.0, -pitch, pitch):
+                    angle = bearing + math.atan2(offset, length)
+                    entry = x+length*math.cos(angle), z+length*math.sin(angle)
+                    path = routed(((x, z), entry), goal)
+                    if path is not None:
+                        yield path
+        # Keep the road aligned at the deck plane, then turn inland. A
+        # skewed tangent at the bank can push a road vertex under the deck.
+        joint = x+straight_run*math.cos(bearing), z+straight_run*math.sin(bearing)
+        for turn in (-65.0, 65.0):
+            angle = bearing + math.radians(turn)
+            dx, dz = math.cos(angle), math.sin(angle)
+            entry = joint[0]+turn_run*dx, joint[1]+turn_run*dz
+            ahead = ((xs-entry[0])*dx + (zs-entry[1])*dz > STATION_M)
+            eligible = np.flatnonzero(ahead & (distances >= length) & (distances <= radius))
+            if not eligible.size:
                 continue
-            if path is not None:
-                yield path
+            try:
+                anchor = corr.cell_of(*entry)
+            except ValueError:
+                continue
+            if (corr.blocked(*anchor) or graph.land_lab[anchor] != label
+                    or not reachable(anchor)):
+                continue
+            offsets = np.hypot(xs[eligible]-entry[0], zs[eligible]-entry[1])
+            # The nearest coarse handoff can disappear under fine wet
+            # feedback. Retain its adjacent alternative rather than the
+            # same bearing with no viable target.
+            for k in eligible[np.argsort(offsets, kind="stable")[:2]]:
+                goal = float(xs[k]), float(zs[k])
+                if reachable(corr.cell_of(*goal)):
+                    path = routed(((x, z), joint, entry), goal)
+                    if path is not None:
+                        yield path
 
     def _side_options(self, crossing, bank, other_bank, graph, datum, side, stats):
         from itertools import chain

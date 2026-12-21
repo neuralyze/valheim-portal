@@ -89,6 +89,61 @@ class WaterBankContactsTests(unittest.TestCase):
                 R.walkability(record, decoded, patches, pads),
                 sum(c.counts()['clamped'] for c in decoded.values()))
 
+    def test_contact_replay_keeps_native_profile_isolated(self):
+        field, corr, edge, _ = self.fixture()
+        cache = {}
+
+        def run(**kw):
+            state = {}
+            record = N.build_segment(field, edge, corr, [], census=None,
+                                     joint=state, _contact_cache=cache, **kw)
+            profile_refit.require_native_profile(record)
+            return record, state
+
+        with patch.object(N, '_build_with_chord_clearance',
+                          wraps=N._build_with_chord_clearance) as construct:
+            first, joint = run()
+            calls = construct.call_count
+            original = first['profile_y'][0]
+            first['profile_y'][0] += 1.
+            joint['lo'][0] -= 1.
+            replay, new = run()
+            self.assertEqual(replay['profile_y'][0], original)
+            self.assertNotEqual(joint['lo'][0], new['lo'][0])
+            self.assertEqual(construct.call_count, calls)
+            other, _ = run(bank_contacts_excluded=[N._read_bank_contacts(replay)])
+            self.assertNotEqual(replay['search_contacts'], other['search_contacts'])
+            calls = construct.call_count
+            run(extra_guidance=np.ones_like(corr.soft))
+            self.assertGreater(construct.call_count, calls)
+
+    def test_priced_retries_share_only_identical_masks_and_costs(self):
+        field, corr, edge, _ = self.fixture()
+        cache = {}
+        guide = np.ones_like(corr.soft)
+        hard = np.zeros_like(corr.forbid)
+
+        def run(cost, mask):
+            return N.build_segment(field, edge, corr, [], census=None, joint={},
+                                   extra_guidance=cost, extra_forbid=mask,
+                                   _contact_cache=cache)
+
+        with patch.object(N, '_build_with_chord_clearance',
+                          wraps=N._build_with_chord_clearance) as construct:
+            first = run(guide, hard)
+            calls = construct.call_count
+            replay = run(guide.copy(), hard.copy())
+            self.assertEqual(replay['nodes'], first['nodes'])
+            self.assertEqual(replay['profile_y'], first['profile_y'])
+            self.assertEqual(construct.call_count, calls)
+            guide[0, 0] += 1.
+            run(guide, hard)
+            self.assertGreater(construct.call_count, calls)
+            calls = construct.call_count
+            hard[-1, -1] = True
+            run(guide, hard)
+            self.assertGreater(construct.call_count, calls)
+
     def test_water_refusal_advances_native_contact_without_moving_landing(self):
         field, corr, edge, pads = self.fixture()
         before = _physical_snapshot(corr)
@@ -165,6 +220,101 @@ class WaterBankContactsTests(unittest.TestCase):
         rim, water, arrivals, walk, clamped = self.decode(result, field, pads)
         self.assertEqual((rim['rim']['caused'], water['drained_samples'], clamped), (0, 0, 0))
         self.assertEqual((arrivals, walk['verdict']), ([], 'WALKABLE'))
+
+    def test_interrupted_water_search_resumes_after_protected_contact(self):
+        import tempfile
+        from shore_progress import ShoreProgress
+
+        field, corr, edge, _ = self.fixture()
+        landmark = N.poimod.Poi('protected mound', -2.5, -18.25, 31.1, 13., True, 1)
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        path = Path(directory) / 'progress.json'
+        basis = {'requirement_ids': ['pier'], 'immutable_writer_patches_sha256': 'a' * 64}
+        attempts = []
+
+        def build(**kw):
+            count = len(kw.get('bank_contacts_excluded', []))
+            if count:
+                attempts.append(count)
+                if count == 2 and attempts.count(2) == 1:
+                    raise InterruptedError
+            joint = {}
+            return N.build_segment(field, edge, corr, [], census=None, joint=joint, **kw), joint
+
+        def preview(**query):
+            initial, state = build()
+            road, _ = N.water_route(field, corr, initial, state, build=build,
+                                    refusal=lambda r: N.plan_refusal(r, [landmark], N.SEED, fld=field))
+            return N.plain(road['writer_water'])
+
+        def run():
+            progress = ShoreProgress(path, basis)
+            progress.load_completed()
+            roots = progress.search_roots(['pier'], [((1, 8), True)], {})
+            next(roots)
+            try:
+                return progress.preview_contact(preview, graph=None, surf=None, bearing=0.)
+            finally:
+                roots.close()
+
+        with redirect_stdout(StringIO()):
+            with self.assertRaises(InterruptedError):
+                run()
+            result = run()
+        self.assertEqual(result['verdict'], 'CLEAR')
+        self.assertEqual(attempts, [1, 2, 2])
+        self.assertTrue(any(row.get('refused_by_plan') == 'write_gate'
+                            for row in result['tried']))
+
+    def test_nested_water_guidance_resumes_at_interrupted_price(self):
+        import tempfile
+        from shore_progress import ShoreProgress, take_adjacency_checkpoint
+        from test_owned_grade_guidance import OwnedGradeGuidanceTests
+
+        field, corr, edge, _ = self.fixture()
+        inner, route, *_ = OwnedGradeGuidanceTests().fixture(chord=True)
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        path = Path(directory) / 'progress.json'
+        basis = {'requirement_ids': ['pier'], 'immutable_writer_patches_sha256': 'a' * 64}
+        prices = []
+
+        def guided(cost):
+            if cost is not None:
+                prices.append(float(cost.max()))
+                if len(prices) == 4:
+                    raise InterruptedError
+            return route(cost)
+
+        def build(**kw):
+            if kw.get('bank_contacts_excluded'):
+                N.adjacency_reroute(inner, guided)
+            joint = {}
+            return N.build_segment(field, edge, corr, [], census=None, joint=joint, **kw), joint
+
+        def preview(**query):
+            take_adjacency_checkpoint()
+            initial, state = build()
+            road, _ = N.water_route(field, corr, initial, state, build=build,
+                                    refusal=lambda r: N.plan_refusal(r, [], N.SEED, fld=field))
+            return N.plain(road['writer_water'])
+
+        def run():
+            progress = ShoreProgress(path, basis)
+            progress.load_completed()
+            roots = progress.search_roots(['pier'], [((1, 8), True)], {})
+            next(roots)
+            try:
+                return progress.preview_contact(preview, graph=None, surf=None, bearing=0.)
+            finally:
+                roots.close()
+
+        with redirect_stdout(StringIO()):
+            with self.assertRaises(InterruptedError):
+                run()
+            result = run()
+        self.assertEqual(result['verdict'], 'CLEAR')
+        self.assertGreater(prices[3], prices[0])
+        self.assertEqual(prices[4], prices[3])
 
     def test_clear_first_native_contact_and_profile_retry_order_stay_unchanged(self):
         field, corr, edge, _pads = self.fixture(wet=False)

@@ -30,6 +30,7 @@ crash-recovery checkpoint, not an authentication mechanism for untrusted files.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 import hashlib
@@ -46,6 +47,37 @@ _VERSION = 1
 _FINAL_PHASES = {"done", "failed", "final"}
 _POSITION_KEYS = ("requirement_id", "root_index", "length", "bearing")
 _adjacency_checkpoint = ContextVar("shore_adjacency_checkpoint", default=None)
+_water_checkpoint = ContextVar("shore_water_checkpoint", default=None)
+
+
+def take_water_checkpoint():
+    """Only the original water search, never its guided detour."""
+    checkpoint = _water_checkpoint.get()
+    if checkpoint is not None:
+        _water_checkpoint.set(None)
+    return checkpoint
+
+
+@contextmanager
+def water_adjacency(checkpoint, key, field):
+    """Scope the native hint prefix to one exact water retry, not its siblings."""
+    saved, persist = checkpoint
+    pending = "guidance:" + key
+
+    def save(state):
+        if getattr(field, "coverage_failure", None) is None:
+            persist(pending, state)
+
+    def claim():
+        # The receipt belongs to this attempt's first alignment alone.
+        _adjacency_checkpoint.set(None)
+        return saved.get(pending), save
+
+    token = _adjacency_checkpoint.set(claim)
+    try:
+        yield
+    finally:
+        _adjacency_checkpoint.reset(token)
 
 
 def take_adjacency_checkpoint():
@@ -271,6 +303,21 @@ class ShoreProgress:
         if type(pending) is not dict:
             pending = record["adjacency"] = {}
 
+        def flush_contact():
+            self._contact_refusals[scope] = record
+            self._last_advancement = self._timestamp()
+            self._advanced_since_flush = True
+            self._persist(self._completed, time.monotonic())
+
+        water = record.setdefault("water", {})
+
+        def save_water(key, receipt):
+            receipts = water.setdefault(signature, {})
+            receipts.pop("guidance:" + key, None)
+            receipts[key] = receipt
+            flush_contact()
+
+        water_token = _water_checkpoint.set((water.get(signature, {}), save_water))
         retry_index = 0
 
         def claim():
@@ -282,10 +329,7 @@ class ShoreProgress:
 
             def save_adjacency(state):
                 pending[key] = state
-                self._contact_refusals[scope] = record
-                self._last_advancement = self._timestamp()
-                self._advanced_since_flush = True
-                self._persist(self._completed, time.monotonic())
+                flush_contact()
 
             return pending.get(key), save_adjacency
 
@@ -294,9 +338,13 @@ class ShoreProgress:
             result = preview(graph=graph, surf=surf, **query)
         finally:
             _adjacency_checkpoint.reset(token)
+            _water_checkpoint.reset(water_token)
         for key in tuple(pending):
             if key == signature or key.startswith(signature + ":"):
                 del pending[key]
+        water.pop(signature, None)
+        if not water:
+            record.pop("water")
         if result is None:
             refused.append(signature)
         else:
