@@ -730,7 +730,18 @@ def _station_passes(ordered, approaches, width, grade, datum):
         if cell in sampled:
             continue
         sampled.add(cell)
-        choice = min(approaches, key=lambda a: abs(math.dist(a["handoff_xz"], root) - runway))
+        # When even the longest chord is too short, a detour is inevitable.
+        # Prefer a perpendicular launch off the pad over gaining a few metres
+        # at a corner where both shoulders have to clear the foundation.
+        def rank(approach):
+            x, z = approach["handoff_xz"]
+            distance = math.dist((x, z), root)
+            if distance >= runway:
+                return (0, distance - runway)
+            cx, cz = approach["semantic_xz"]
+            return (1, min(abs(x - cx), abs(z - cz)), -distance)
+
+        choice = min(approaches, key=rank)
         yield index, (root, reached), [choice]
     for index, pair in ordered("complete"):
         yield index, pair, approaches

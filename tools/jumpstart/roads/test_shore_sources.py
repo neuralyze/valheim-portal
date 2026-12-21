@@ -126,16 +126,25 @@ class RootedExteriorApproachTests(unittest.TestCase):
             dict(pad, x=40., datum_y=70.), dict(pad, site_id="other", datum_y=62.), pad])
         datum = S._station_datum(node, pads)
         roots = [((0., 0.), True), ((50., 0.), True)]
-        exits = [dict(handoff_xz=(5., 0.)), dict(handoff_xz=(55., 0.))]
+        exits = [dict(handoff_xz=(x, 0.), semantic_xz=(30., 0.)) for x in (5., 55.)]
         offered = list(S._station_passes(lambda phase: enumerate(roots, 1),
                                          exits, 4., .12, datum))
         self.assertEqual([row[2] for row in offered], [exits[1:], exits[:1], exits, exits])
         self.assertNotIn("level_y", node)
         self.assertIsNone(S._station_datum(node, None))
 
+    def test_descent_needing_a_detour_scouts_a_face_not_a_corner(self):
+        roots = [((0., 0.), True)]
+        exits = [dict(handoff_xz=p, semantic_xz=(60., 60.))
+                 for p in ((80., 80.), (60., 80.), (60., 40.))]
+        offered = list(S._station_passes(lambda phase: enumerate(roots, 1),
+                                         exits, 4., .12, S.DECK_Y + 30.))
+        self.assertEqual(offered[0][2], [exits[1]])
+        self.assertEqual(offered[-1][2], exits)
+
     def test_station_samples_different_berths_then_restores_all_exits(self):
         roots = [((0., 0.), True), ((1., 0.), True), ((50., 0.), True)]
-        exits = [dict(handoff_xz=(5., 0.)), dict(handoff_xz=(55., 0.))]
+        exits = [dict(handoff_xz=(x, 0.), semantic_xz=(30., 0.)) for x in (5., 55.)]
         offered = list(S._station_passes(lambda phase: enumerate(roots, 1),
                                          exits, 4., .12, S.DECK_Y + 6.))
         self.assertEqual([(r, a) for _, r, a in offered[:2]],
