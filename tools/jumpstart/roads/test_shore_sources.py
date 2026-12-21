@@ -117,6 +117,22 @@ class PhysicalSourceConsumerTests(unittest.TestCase):
 
 
 class RootedExteriorApproachTests(unittest.TestCase):
+    def test_generated_station_without_bank_uses_only_its_planned_height(self):
+        import ribbon
+        node = dict(source_footprint=self.footprint, xz=self.node["xz"])
+        pad = dict(name="station", site_id="station", role="installation_pad",
+                   planned=True, x=0., z=20., hw=32., hd=32., datum_y=S.DECK_Y + 6.)
+        pads = ribbon.pad_keepouts_from_chain([], [], planned=[
+            dict(pad, x=40., datum_y=70.), dict(pad, site_id="other", datum_y=62.), pad])
+        datum = S._station_datum(node, pads)
+        roots = [((0., 0.), True), ((50., 0.), True)]
+        exits = [dict(handoff_xz=(5., 0.)), dict(handoff_xz=(55., 0.))]
+        offered = list(S._station_passes(lambda phase: enumerate(roots, 1),
+                                         exits, 4., .12, datum))
+        self.assertEqual([row[2] for row in offered], [exits[1:], exits[:1], exits, exits])
+        self.assertNotIn("level_y", node)
+        self.assertIsNone(S._station_datum(node, None))
+
     def test_station_samples_different_berths_then_restores_all_exits(self):
         roots = [((0., 0.), True), ((1., 0.), True), ((50., 0.), True)]
         exits = [dict(handoff_xz=(5., 0.)), dict(handoff_xz=(55., 0.))]

@@ -2999,7 +2999,8 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                   bank_contacts_excluded: list[dict] | None = None,
                   search_from: tuple[float, float] | None = None,
                   line_out: list | None = None,
-                  _profile_fit=None, _terminal_search=None, _contact_cache=None) -> dict:
+                  _profile_fit=None, _terminal_search=None, _contact_cache=None,
+                  _pad_contacts=None) -> dict:
     """Build/profile against owned terminals; retry another eligible contact.
 
     Local overrides never move another leg's shared anchor or terminal datum.
@@ -3020,7 +3021,7 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                     else TerminalSearch()) if fixed_pts is None else None
     shore_ends = [end for end in ("a", "b")
                   if specmod.NODES[edge[end]].get("kind") == "waterfront_terminal"]
-    preferred = {}
+    preferred = dict(_pad_contacts or {})
     measured_contacts = {}
     excluded = {_terminal_contact_key(contacts)
                 for contacts in (bank_contacts_excluded or []) if contacts}
@@ -5453,6 +5454,71 @@ def _bank_descent_cost(corr, owner, grade):
     cost = np.zeros_like(corr.S, dtype=float)
     cost[i, j] = np.where(distance < radius, 3. * np.clip(excess, 0., 10.), 0.)
     return cost
+
+
+def _pad_writer_alternatives(road, corr, fld):
+    """Try short handoffs on the same pad when the stamp leaves a cliff."""
+    ww = road["writer_water"]
+    if not ww.get("pad_steps") or road.get("terminal_owners"):
+        return
+    contacts = road.get("search_contacts")
+    if not contacts or ww.get("judged_verdict", ww["verdict"]) == "CLEAR":
+        return
+    edge = {"a": road["from"], "b": road["to"]}
+    readings = road["native_profile_model"]["inputs"]["arrival_readings"]
+    last = len(road["nodes"]) - 1
+    for row in sorted(readings, key=lambda r: math.dist((r["x"], r["z"]), ww["worst_at"])):
+        if row["station"] not in (0, last):
+            continue
+        end = "a" if row["station"] == 0 else "b"
+        # Local ring contacts share the destination pad, not a new node
+        # anchor. Never move an already usable shared search cell.
+        anchor = _NODE_ANCHORS.get(edge[end])
+        if anchor is not None and tuple(contacts[end]) == tuple(anchor):
+            continue
+        destination = dict(pad=row["pad"], datum_y=row["datum"])
+        points = _pad_arrival_candidates(edge, end, destination, corr, fld, road["width_m"], None)
+        centre = specmod.NODES[edge[end]]["xz"]
+        for point in sorted(points, key=lambda p: math.dist(p, centre)):
+            if point != tuple(contacts[end]):
+                yield end, point
+
+
+def _pad_writer_retry(road, corr, fld, build, refusal):
+    """Only replace a refused leg after both physical readings pass."""
+    original = road["native_profile_model"]["inputs"]["arrival_readings"]
+    def arrivals(rows, count):
+        return {(r["station"] == 0, r["pad"], r["datum"]) for r in rows
+                if r["station"] in (0, count - 1)}
+    required = arrivals(original, len(road["nodes"]))
+    for end, point in _pad_writer_alternatives(road, corr, fld):
+        try:
+            candidate, state = build(_pad_contacts={end: point})
+        except (ValueError, OverflowError):
+            continue
+        other = "b" if end == "a" else "a"
+        if (tuple(candidate["search_contacts"][end]) != point
+                or candidate["search_contacts"][other] != road["search_contacts"][other]
+                or refusal(candidate)
+                or road_requirements.ground_grade_refusal(
+                    road_requirements.measure_ground_grade(candidate), road["cls"])):
+            continue
+        rows = candidate["native_profile_model"]["inputs"]["arrival_readings"]
+        if arrivals(rows, len(candidate["nodes"])) != required:
+            continue
+        reading = writer_water(candidate, fld)
+        if (_water_score(reading) or reading["arrival_failures"]
+                or reading["_judged"]["verdict"] != "CLEAR"):
+            continue
+        if not reading["collar"]:
+            candidate["connection_collar"] = False
+        prior = road["writer_water"]
+        candidate["writer_water"] = {
+            **water_public(reading), "as_routed": prior["as_routed"],
+            "depends_on": prior["depends_on"], "remedy": "alternate pad approach",
+            "remedy_order": prior["remedy_order"] + ", then alternate pad approach",
+            "tried": prior["tried"], "previous_contacts": road["search_contacts"]}
+        return candidate, state, {end: point}
 
 
 def _pad_bank_transition(corr, road, build, refusal, read, reach):
@@ -11649,7 +11715,7 @@ def main(*, plan_state: dict | None = None) -> int:
 
         def build_leg(*, extra_forbid=None, extra_guidance=None, trim=None, ceiling=None,
                       fixed_pts=None, trim_applied=False, bank_contacts_excluded=None,
-                      _edge=edge, _fld=fld_p, _corr=corridors[key],
+                      _pad_contacts=None, _edge=edge, _fld=fld_p, _corr=corridors[key],
                       _retry=seg.get("land_only_retry"),
                       _reprice=seg.get("span_reprice"),
                       _adj=seg.get("adjacency_reroute"),
@@ -11672,7 +11738,7 @@ def main(*, plan_state: dict | None = None) -> int:
                                       trim=trim, trim_applied=trim_applied,
                                       ceiling=ceiling,
                                       bank_contacts_excluded=bank_contacts_excluded,
-                                      **(retry_memo or {})))
+                                      _pad_contacts=_pad_contacts, **(retry_memo or {})))
             if _retry is not None:
                 rec["land_only_retry"] = _retry
             if _reprice is not None:
@@ -11686,6 +11752,15 @@ def main(*, plan_state: dict | None = None) -> int:
         seg, joint = water_route(
             fld_p, corridors[key], seg, joint, build=leg_build,
             refusal=lambda cand: plan_refusal(cand, pois, SEED, fld=fld_p))
+        if seg["writer_water"].get("pad_steps") and not seg.get("terminal_owners"):
+            alternative = _pad_writer_retry(
+                seg, corridors[key], fld_p, keep_trim(build_leg, base_trim),
+                lambda cand: plan_refusal(cand, pois, SEED, fld=fld_p))
+            if alternative is not None:
+                from functools import partial
+                seg, joint, contacts = alternative
+                build_leg = partial(build_leg, _pad_contacts=contacts)
+                leg_build.used[id(seg)] = {}
         retry_memo = None
         # WATER_REREMEDY_DEPENDS_ON: the leg's own remedies, kept with the
         # remedy its solo line took, for the pass after the joint solve.

@@ -155,6 +155,30 @@ class PadArrivalProfileTests(unittest.TestCase):
         self.assertTrue(all(row['spread_m'] <= row['slide_allow_m'] + 1e-6
                             for row in rows))
 
+    def test_resnapped_approach_can_change_face_without_moving_shared_anchor(self):
+        self.pad['datum_y'] = 46.
+        self.pads = R.pad_keepouts_from_chain([], [], planned=[self.pad])
+        self.enterContext(patch.object(N, '_PAD_DATUMS', {'terrace': 46.}))
+        original = dict(self.anchors)
+        road = N.build_segment(self.field, self.edge, self.corr, [], census=None)
+        # The shared cell itself must not be displaced for another leg.
+        self.anchors['target'] = tuple(road['search_contacts']['b'])
+        road['writer_water'] = dict(pad_steps=1, verdict='REFUSED',
+                                    worst_at=road['nodes'][-1])
+        self.assertFalse(list(N._pad_writer_alternatives(road, self.corr, self.field)))
+        self.anchors['target'] = tuple(self.nodes['target']['xz'])
+        end, point = next(N._pad_writer_alternatives(road, self.corr, self.field))
+        self.assertEqual(end, 'b')
+        self.assertNotEqual(point, tuple(road['search_contacts']['b']))
+        alternate = N.build_segment(self.field, self.edge, self.corr, [], census=None,
+                                    _pad_contacts={end: point})
+        self.assertEqual(tuple(alternate['search_contacts']['b']), point)
+        self.assertEqual(alternate['search_contacts']['a'], road['search_contacts']['a'])
+        walk, = self.pads.arrival_walks(alternate)
+        self.assertEqual((walk['nums']['destination'], walk['datum']), ('terrace', 46.))
+        self.assertEqual(self.anchors['target'], tuple(self.nodes['target']['xz']))
+        self.anchors.update(original)
+
     def test_pad_contact_search_prefers_authored_grade_to_relaxed_fit(self):
         from road_requirements import measure_ground_grade
 

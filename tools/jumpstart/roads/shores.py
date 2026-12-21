@@ -703,6 +703,21 @@ def _profile_road_preview(surf, sampler, routed, width_m, level_y, level, eviden
         return None
 
 
+def _station_datum(node, pad_keepouts):
+    """Rank exits by the planned pad height, never infer a held bank from it."""
+    if node.get("level_y") is not None:
+        return node["level_y"]
+    footprint = node.get("source_footprint")
+    if not footprint or pad_keepouts is None:
+        return None
+    site = footprint["owner"].rsplit("#", 1)[-1]
+    for pad in pad_keepouts.routing_claims:
+        if (pad.get("planned") and pad["role"] == "installation_pad"
+                and pad["site_id"] == site
+                and (pad["x"], pad["z"]) == tuple(footprint["xz"])):
+            return pad["datum_y"]
+
+
 def _station_passes(ordered, approaches, width, grade, datum):
     """Try one independent exit per landing area before the exhaustive pass."""
     sampled = set()
@@ -889,9 +904,9 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
             from functools import partial
             native_preview = partial(checkpoint_contact, native_preview)
     if (native_writer and source_approaches and requirement["kind"] == "jetty"
-            and node.get("level_y") is not None and ferry_coast is None):
+            and ferry_coast is None and (datum := _station_datum(node, pad_keepouts)) is not None):
         passes = _station_passes(ordered, source_approaches, width,
-                                 route.GRADE[requirement["cls"]], node["level_y"])
+                                 route.GRADE[requirement["cls"]], datum)
     else:
         passes = ((i, pair, source_approaches) for i, pair in ordered("complete"))
     for root_index, (root, reached), exits in passes:
