@@ -12,6 +12,35 @@ from roads import north_itinerary as N
 
 
 class NorthSourcePreviewTests(unittest.TestCase):
+    def test_dry_detour_threads_opposing_protected_faces(self):
+        import numpy as np
+        import network
+        import north_detour
+        import route
+
+        n = 161
+        fld = network.fieldmod.Field("ridge", 80., 80., 80., 1., n,
+                                     np.full((n, n), 45., dtype=np.float32),
+                                     np.ones((n, n), dtype=np.uint8))
+        corr = route.Corridor(fld, cell_m=1., grade_max=.11)
+        corr.forbid = np.zeros((corr.m, corr.m), dtype=bool)
+        corr.forbid[:105, 57:62] = True
+        corr.forbid[55:, 98:103] = True
+        start, end = (36., 80.), (124., 80.)
+
+        def detour():
+            return next(north_detour._detours(network, fld, corr, start, end,
+                                               6., .11, 45., (60., 80.)), None)
+        path = detour()
+        self.assertIsNotNone(path)
+        np.testing.assert_allclose([path[0], path[-1]], [start, end])
+        self.assertTrue(network._bank_path_allowed(corr, path, None))
+        self.assertGreater(max(z for x, z in path), 104.)
+        self.assertLess(min(z for x, z in path), 55.)
+        corr.forbid[:, 57:62] = True
+        self.assertIsNone(next(north_detour._contour_passes(
+            network, fld, corr, start, end, 6., .11, 45., (60., 80.)), None))
+
     def test_dock_turn_leaves_across_grade_and_preserves_bench(self):
         import numpy as np
         import network

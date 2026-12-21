@@ -39,7 +39,62 @@ def _rough_footprint(fld, points, offsets):
     return y.min(axis=2), y.max(axis=2), inside
 
 
+def _contour_passes(net, fld, corr, start, end, width, grade, datum, witness):
+    """Search a local height band around the failed face, not just single bends."""
+    from scipy.ndimage import distance_transform_edt, gaussian_filter1d, maximum_filter, minimum_filter
+
+    src, dst = corr.cell_of(*start), corr.cell_of(*end)
+    if src == dst:
+        return
+    step = corr.cell_m
+    pad = int(np.ceil(128 / step))
+    i, j = np.maximum(0, np.minimum(src, dst) - pad)
+    u, v = np.minimum(corr.m, np.maximum(src, dst) + pad + 1)
+    box = np.s_[i:u, j:v]
+    h = corr.Hmin[box]
+    ii, jj = np.ogrid[i:u, j:v]
+    x, z = corr.cell_world(ii, jj)
+    length = np.hypot(x - start[0], z - start[1])
+    face = np.hypot(x - witness[0], z - witness[1])
+    blocked = corr.forbid[box] | corr.water[box] | corr.wet[box] | corr.water_forbidden[box]
+    if blocked[src[0]-i, src[1]-j] or blocked[dst[0]-i, dst[1]-j]:
+        return
+
+    def edge_cost(_key, _direction, _a, b, distance):
+        r, c = b
+        if i <= r < u and j <= c < v and allowed[r-i, c-j]:
+            return distance * cost[r-i, c-j]
+        return None
+
+    sign = np.sign(h[dst[0]-i, dst[1]-j] - datum)
+    radius = min(20., np.linalg.norm(np.subtract(start, witness)) - step * 2,
+                 np.linalg.norm(np.subtract(end, witness)) - step * 2)
+    clearance = distance_transform_edt(~blocked) * step if blocked.any() else None
+    seen = set()
+    for slope, half in ((.05 * sign, width / 2), (0., width), (-.05 * sign, width / 2)):
+        size = 2 * int(np.ceil(half / step)) + 1
+        target = datum + slope * length
+        excess = np.maximum(maximum_filter(h, size) - target, target - minimum_filter(h, size))
+        cost = 1. + .07 * (h - target)**2 + 3. * np.maximum(excess - 5., 0.)**2
+        if clearance is not None:
+            cost += 10. * np.maximum(0., width / 2 + step - clearance)
+        allowed = ~blocked & (face >= radius) & np.isfinite(cost)
+        path = corr._astar(src, dst, edge_cost=edge_cost)
+        if not path or tuple(path) in seen:
+            continue
+        seen.add(tuple(path))
+        smooth = gaussian_filter1d(np.asarray(path, dtype=float), 2. / step, axis=0)
+        smooth[0], smooth[-1] = start, end
+        stations, _ = route.resample(smooth.tolist(), net.STATION_M)
+        if not net._bank_path_allowed(corr, stations, None):
+            continue
+        lo, hi, unread = transverse_window(fld, stations, width)
+        if not unread and _grade_gap(np.asarray(stations)[None], lo[None], hi[None], grade, datum)[0] <= 1e-9:
+            yield stations
+
+
 def _detours(net, fld, corr, start, end, width, grade, datum, witness):
+    yield from _contour_passes(net, fld, corr, start, end, width, grade, datum, witness)
     # This portfolio is local, not an infeasibility proof. Rank only, then
     # measure the actual emitted stations against native constraints.
     params = list(product(range(0, 360, 10), range(0, 360, 20), (12, 24, 36, 48, 64), (12, 24, 36, 48, 64)))

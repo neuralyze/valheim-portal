@@ -1162,9 +1162,8 @@ def _retry_frozen_links(doc, base, segments, original, refused, fields, net,
             witness = binding["xz"]
         elif failure["kind"] == "writer":
             witness = diagnostic.get("worst_at")
-            if (not witness or not diagnostic.get("keepout_steps")
-                    or diagnostic["steps"] != diagnostic["keepout_steps"]
-                    or diagnostic["drained"] or diagnostic.get("arrival_failures")):
+            if (not witness or not diagnostic.get("steps") or diagnostic["drained"]
+                    or diagnostic.get("water_fill_clips") or diagnostic.get("arrival_failures")):
                 continue
             predecessor = incoming.get(edge["a"])
         else:
