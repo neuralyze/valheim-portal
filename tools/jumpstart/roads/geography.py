@@ -1726,7 +1726,7 @@ def load(path: Path | None = None) -> dict[str, dict]:
             f"fall back on. Produce it with:\n"
             f"  roads/geography.py emit --field <VHPATCH1 scanned on this seed>; "
             f"first solve this world's installation placements")
-    doc = yaml.safe_load(path.read_text())
+    doc = yaml.load(path.read_text(), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     worldseed.require_scope(
         "derived road geography", path, found_seed=doc.get("seed"),
         found_world=doc.get("world"), world_=worldseed.world(),
@@ -1753,7 +1753,7 @@ def absent_nodes(path: Path | None = None) -> dict[str, dict]:
     terminus this module refuses everywhere else.
     """
     path = Path(path) if path is not None else geography_path()
-    doc = yaml.safe_load(path.read_text())
+    doc = yaml.load(path.read_text(), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     worldseed.require_scope(
         "derived road geography", path, found_seed=doc.get("seed"),
         found_world=doc.get("world"), world_=worldseed.world(),
