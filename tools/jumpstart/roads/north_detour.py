@@ -71,7 +71,16 @@ def _contour_passes(net, fld, corr, start, end, width, grade, datum, witness):
                  np.linalg.norm(np.subtract(end, witness)) - step * 2)
     clearance = distance_transform_edt(~blocked) * step if blocked.any() else None
     seen = set()
-    for slope, half in ((.05 * sign, width / 2), (0., width), (-.05 * sign, width / 2)):
+    # A clear centreline can still leave the batter against immutable ground.
+    # Offer a full road-and-shoulder span plus two cells for the turn. Keep
+    # the original narrow routes first; only the writer decides safety.
+    setback = width + 2 * (route.SHOULDER_M + step)
+    margins = (0., setback) if clearance is not None else (0.,)
+    bands = ((.05 * sign, width / 2), (0., width), (-.05 * sign, width / 2))
+    for margin, (slope, half) in product(margins, bands):
+        if margin and (clearance[src[0]-i, src[1]-j] < margin
+                       or clearance[dst[0]-i, dst[1]-j] < margin):
+            break
         size = 2 * int(np.ceil(half / step)) + 1
         target = datum + slope * length
         excess = np.maximum(maximum_filter(h, size) - target, target - minimum_filter(h, size))
@@ -79,6 +88,8 @@ def _contour_passes(net, fld, corr, start, end, width, grade, datum, witness):
         if clearance is not None:
             cost += 10. * np.maximum(0., width / 2 + step - clearance)
         allowed = ~blocked & (face >= radius) & np.isfinite(cost)
+        if margin:
+            allowed &= clearance >= margin
         path = corr._astar(src, dst, edge_cost=edge_cost)
         if not path or tuple(path) in seen:
             continue
@@ -259,7 +270,8 @@ def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, fail
     else:
         whole = _detours(net, fld, corr, nodes[0], nodes[-1], width, grade, datum, witness)
         local = _local_detours(net, fld, corr, nodes, width, grade, datum, witness)
-        offers = chain(islice(whole, 32), islice(local, 24))
+        # Reserve room for all three additional wide contour offers.
+        offers = chain(islice(whole, 35), islice(local, 24))
     for points in offers:
         try:
             joint = {}

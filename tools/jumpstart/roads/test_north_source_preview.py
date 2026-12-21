@@ -41,6 +41,33 @@ class NorthSourcePreviewTests(unittest.TestCase):
         self.assertIsNone(next(north_detour._contour_passes(
             network, fld, corr, start, end, 6., .11, 45., (60., 80.)), None))
 
+    def test_contour_offers_earthwork_space_beyond_the_carriageway(self):
+        import numpy as np
+        import network
+        import north_detour
+        import route
+        from scipy.ndimage import distance_transform_edt
+
+        n = 121
+        fld = network.fieldmod.Field("shelf", 60., 60., 60., 1., n,
+                                     np.full((n, n), 45., dtype=np.float32),
+                                     np.ones((n, n), dtype=np.uint8))
+        corr = route.Corridor(fld, cell_m=1., grade_max=.11)
+        corr.forbid = np.zeros((corr.m, corr.m), dtype=bool)
+        corr.forbid[:58, 48:72] = True
+        start, end = (18., 60.), (102., 60.)
+
+        def clearances():
+            gap = distance_transform_edt(~corr.forbid)
+            return [min(gap[corr.cell_of(*p)] for p in path)
+                    for path in north_detour._contour_passes(
+                        network, fld, corr, start, end, 6., .11, 45., (60., 42.))]
+
+        self.assertGreaterEqual(max(clearances()), 8.)
+        # An extra setback is a proposal, never an exclusion of a narrow pass.
+        corr.forbid[69:, 48:72] = True
+        self.assertTrue(clearances())
+
     def test_dock_turn_leaves_across_grade_and_preserves_bench(self):
         import numpy as np
         import network
