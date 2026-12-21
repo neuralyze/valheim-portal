@@ -335,6 +335,53 @@ def _shortcuts(net, corr, left, right, grade):
                             left['width_m'], grade, left['profile_y'][0], left['nodes'][-1])
 
 
+def _tangent_shortcuts(net, corr, left, right, grade):
+    """Keep the usable climbing run around a fold by joining its two tangents."""
+    u, v = np.asarray(left['nodes']), np.asarray(right['nodes'])
+    start, end = left['profile_y'][0], right['profile_y'][-1]
+    minimum = abs(start-end)/grade + net.BANK_LEVEL_M
+    t = np.linspace(0., 1., 33)[:, None]
+    offsets = np.linspace(-left['width_m']/2, left['width_m']/2, 7)
+
+    def arc(points):
+        return np.r_[0., np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
+
+    def bend(k, h, scale):
+        a = u[k]-u[k-1]
+        b = v[h]-v[h-1] if h == len(v)-1 else v[h+1]-v[h]
+        radius = np.linalg.norm(u[k]-v[h])*scale
+        c = u[k]+a*(radius/np.linalg.norm(a))
+        d = v[h]-b*(radius/np.linalg.norm(b))
+        return (1-t)**3*u[k]+3*t*(1-t)**2*c+3*t*t*(1-t)*d+t**3*v[h]
+
+    s, q = arc(u), arc(v)
+    choices = []
+    for k in range(max(1, len(u)-120), len(u)-1, 2):
+        for h in range(1, min(len(v), 120), 2):
+            gap = np.linalg.norm(u[k]-v[h])
+            if not 4 <= gap <= 52 or s[-1]-s[k]+q[h]-gap < 6:
+                continue
+            for scale in (.25, .5, .8, 1.1):
+                curve = bend(k, h, scale)
+                length = s[k]+arc(curve)[-1]+q[-1]-q[h]
+                if not minimum <= length <= s[-1]+q[-1]:
+                    continue
+                line = np.vstack((u[:k], curve, v[h+1:]))[None]
+                lo, hi, inside = _rough_footprint(corr.fld, line, offsets)
+                if not inside[0]:
+                    continue
+                deficit = max(_grade_gap(line, lo, hi, grade, start)[0],
+                              _grade_gap(line[:, ::-1], lo[:, ::-1], hi[:, ::-1], grade, end)[0])
+                if deficit <= .35:
+                    choices.append((length+100*max(0., deficit), k, h, scale))
+    for _, k, h, scale in sorted(choices):
+        line = np.vstack((u[:k], bend(k, h, scale), v[h+1:]))
+        path = route.resample(line.tolist(), net.STATION_M)[0]
+        path[0], path[-1] = left['nodes'][0], right['nodes'][-1]
+        if net._bank_path_allowed(corr, path, None) and not net._route_crosses_forbid(corr, path, None):
+            yield path
+
+
 def _refit_ends(road, start, end):
     model = require_native_profile(road)
     proposal = refit_native_profile(road, [
@@ -346,7 +393,8 @@ def _refit_ends(road, start, end):
     return True
 
 
-def _shortcut_road(net, corr, edge, left, right, obstacles, census, validate):
+def _shortcut_road(net, corr, edge, left, right, obstacles, census, validate, *,
+                   inland=False):
     grade = route.GRADE[edge['cls']]
     level = left['profile_y'][0]
     corr.forbid_all_water = True
@@ -359,7 +407,10 @@ def _shortcut_road(net, corr, edge, left, right, obstacles, census, validate):
         held[0] = True
         return route.fit_ladder(t, s, lo, hi, free, [grade], **{**opts, 'held': held})
 
-    for path in islice(_shortcuts(net, corr, left, right, grade), 48):
+    offers = islice(_shortcuts(net, corr, left, right, grade), 48)
+    if inland:
+        offers = chain(islice(_tangent_shortcuts(net, corr, left, right, grade), 48), offers)
+    for path in offers:
         try:
             joint = {}
             road = net._build_with_chord_clearance(

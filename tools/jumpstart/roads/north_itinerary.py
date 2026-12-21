@@ -1362,6 +1362,14 @@ def _shortcut_folds(doc, segments, joints, fields, net, census, pads, pois, obst
             road = _shortcut_road(net, corr, edge, left, right, obstacles, census, valid)
         finally:
             net.specmod.NODES[edge["a"]] = source
+        # Inland waypoints need exact contact, not a level dock apron.
+        # Keep the source height in the fitter while releasing only the
+        # temporary bank run; never release an authored height or a deck.
+        if (road is None and source["kind"] == "waypoint"
+                and source.get("island") == "north-generated" and "level_y" not in source
+                and not left.get("abutments") and _terminal_deck(before) is None):
+            road = _shortcut_road(net, corr, edge, left, right, obstacles, census, valid,
+                                  inland=True)
         if road is None:
             continue
         road["write_gate"] = net.write_gate(road, pois, worldseed.seed())
