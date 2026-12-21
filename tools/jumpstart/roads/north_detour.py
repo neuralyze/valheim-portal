@@ -394,7 +394,7 @@ def _refit_ends(road, start, end):
 
 
 def _shortcut_road(net, corr, edge, left, right, obstacles, census, validate, *,
-                   inland=False):
+                   inland=False, paths=None):
     grade = route.GRADE[edge['cls']]
     level = left['profile_y'][0]
     corr.forbid_all_water = True
@@ -407,7 +407,7 @@ def _shortcut_road(net, corr, edge, left, right, obstacles, census, validate, *,
         held[0] = True
         return route.fit_ladder(t, s, lo, hi, free, [grade], **{**opts, 'held': held})
 
-    offers = islice(_shortcuts(net, corr, left, right, grade), 48)
+    offers = islice(_shortcuts(net, corr, left, right, grade) if paths is None else paths, 48)
     if inland:
         offers = chain(islice(_tangent_shortcuts(net, corr, left, right, grade), 48), offers)
     for path in offers:

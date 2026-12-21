@@ -1270,7 +1270,7 @@ def _retry_frozen_links(doc, base, segments, original, refused, fields, net,
 
 def _shortcut_folds(doc, segments, joints, fields, net, census, pads, pois, obstacles,
                     sources, lines, deck_sources, returns):
-    """Replace a folded pair only at a private, generated routing waypoint."""
+    """Bypass folds only across private, generated routing waypoints."""
     from collections import Counter
     from copy import deepcopy
     from north_detour import _shortcut_road, frozen_joints
@@ -1310,8 +1310,27 @@ def _shortcut_folds(doc, segments, joints, fields, net, census, pads, pois, obst
     except ValueError:
         # Incomplete native records still go to the authoritative joint gate.
         return
+    eligible = {rid for _, rid in candidates}
+
+    def bypass(corr, left, right, after):
+        # Protect the departure in reverse so the new arrival cannot
+        # borrow the next leg's run. Never mutate the validation masks.
+        from copy import copy
+        grid = copy(corr)
+        grid.forbid = corr.forbid.copy()
+        grid.forbid_all_water = True
+        start, end = left["nodes"][0], right["nodes"][-1]
+        _avoid_return_lane(grid, dict(after, nodes=after["nodes"][::-1]), end, start,
+                           dict(right, nodes=right["nodes"][::-1]))
+        path = grid._astar(grid.cell_of(*start), grid.cell_of(*end))
+        if path and len(path) >= 2:
+            path = [start, *path[1:-1], end]
+            if (net._bank_path_allowed(corr, path, None)
+                    and not net._route_crosses_forbid(corr, path, None)):
+                yield path
+
     # Work downstream: a replacement can itself be the incoming leg
-    # of the next fold. Each successful splice removes one earlier row.
+    # of the next fold. Account for every row removed by earlier splices.
     removed = 0
     for position, expected in candidates:
         i = position - removed
@@ -1321,7 +1340,21 @@ def _shortcut_folds(doc, segments, joints, fields, net, census, pads, pois, obst
         lid, rid = left["id"], right["id"]
         if rid not in returns and frozenset((lid, rid)) not in pairs:
             continue
-        if lid in returns or lid not in by_id or rid not in by_id:
+        middle = None
+        if lid in returns:
+            # Neither pair alone can satisfy both joins. Both interior
+            # waypoints must independently qualify for removal.
+            if i < 2 or rid not in returns or lid not in eligible or before["id"] in returns:
+                continue
+            if (before["to"] != left["from"] or segments[i-2]["to"] != before["from"]
+                    or before["patch"] != left["patch"] or left["patch"] != right["patch"]
+                    or before.get("abutments") or left.get("abutments")
+                    or right.get("abutments") or len(right["nodes"]) < 2):
+                continue
+            i -= 1
+            before, left, middle = segments[i-1:i+2]
+            lid = left["id"]
+        if lid not in by_id or rid not in by_id:
             continue
         edge = dict(by_id[rid], a=left["from"])
         if left["patch"] != right["patch"]:
@@ -1356,16 +1389,20 @@ def _shortcut_folds(doc, segments, joints, fields, net, census, pads, pois, obst
         # Carry the actual incoming datum into the native bank-level run.
         # Do not turn the generated waypoint into a permanent height pin.
         source = net.specmod.NODES[edge["a"]]
-        net.specmod.NODES[edge["a"]] = dict(source, patch=edge["patch"],
-                                            level_y=left["profile_y"][0])
-        try:
-            road = _shortcut_road(net, corr, edge, left, right, obstacles, census, valid)
-        finally:
-            net.specmod.NODES[edge["a"]] = source
+        if middle is not None:
+            road = _shortcut_road(net, corr, edge, left, right, obstacles, census, valid,
+                                  paths=bypass(corr, left, right, after))
+        else:
+            net.specmod.NODES[edge["a"]] = dict(source, patch=edge["patch"],
+                                                level_y=left["profile_y"][0])
+            try:
+                road = _shortcut_road(net, corr, edge, left, right, obstacles, census, valid)
+            finally:
+                net.specmod.NODES[edge["a"]] = source
         # Inland waypoints need exact contact, not a level dock apron.
         # Keep the source height in the fitter while releasing only the
         # temporary bank run; never release an authored height or a deck.
-        if (road is None and source["kind"] == "waypoint"
+        if (road is None and middle is None and source["kind"] == "waypoint"
                 and source.get("island") == "north-generated" and "level_y" not in source
                 and not left.get("abutments") and _terminal_deck(before) is None):
             road = _shortcut_road(net, corr, edge, left, right, obstacles, census, valid,
@@ -1375,8 +1412,9 @@ def _shortcut_folds(doc, segments, joints, fields, net, census, pads, pois, obst
         road["write_gate"] = net.write_gate(road, pois, worldseed.seed())
         road["zones_carriageway"] = sorted(map(list, net.zones_of_segment(road)))
         road["zdo_cost"] = len(road["zones_carriageway"])
-        segments[i:i+2] = [road]
-        removed += 1
+        obsolete = [left] if middle is None else [left, middle]
+        segments[i:i+len(obsolete)+1] = [road]
+        removed += len(obsolete)
         if after["id"] in returns:
             try:
                 _require_forward_departure(after, [road])
@@ -1386,13 +1424,19 @@ def _shortcut_folds(doc, segments, joints, fields, net, census, pads, pois, obst
             else:
                 returns.pop(after["id"])
         by_id[rid].update(edge)
-        edges.remove(by_id.pop(lid))
-        doc["nodes"].pop(left["to"])
-        net.specmod.NODES.pop(left["to"], None)
-        sources[rid] = sources.pop(lid)
-        joints.pop(lid)
+        sources[rid] = sources[lid]
+        replaced = {rid}
+        for old in obsolete:
+            sid = old["id"]
+            replaced.add(sid)
+            edges.remove(by_id.pop(sid))
+            doc["nodes"].pop(old["to"])
+            net.specmod.NODES.pop(old["to"], None)
+            sources.pop(sid)
+            joints.pop(sid)
+            returns.pop(sid, None)
         joints[rid] = dict(frozen_joints([road])[rid], pinned=False)
-        lines[:] = [line for line in lines if line["id"] not in (lid, rid)]
+        lines[:] = [line for line in lines if line["id"] not in replaced]
         lines.append(dict(id=rid, patch=road["patch"], nodes=road["nodes"]))
         returns.pop(rid, None)
 
