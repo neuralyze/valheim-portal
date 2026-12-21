@@ -199,7 +199,7 @@ for _nid, _xz in installation_sites.installation_xz().items():
 # island ROLE and its compass SECTOR, an abutment for its crossing ROLE and its
 # bank SIDE, and none of those four things is a position.
 # ---------------------------------------------------------------------------
-DERIVED_GEOGRAPHY = geography.load()
+DERIVED_GEOGRAPHY, GEOGRAPHY_ABSENT = geography.load_network()
 NODES.update(DERIVED_GEOGRAPHY)
 
 # Build order is Main's, and it is the order the operator's value accrues in:
@@ -733,7 +733,6 @@ DECLARED_CROSSINGS: list[dict] = [
 #     refuses for an empty sector, and letting it through here would make the
 #     crossing the one place a node is allowed to vanish quietly.
 # ---------------------------------------------------------------------------
-GEOGRAPHY_ABSENT = geography.absent_nodes()
 
 
 def _absent_why(nid: str) -> str | None:

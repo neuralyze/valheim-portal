@@ -1711,14 +1711,13 @@ def _require_declarations(path, doc: dict) -> None:
           "Re-emit: roads/geography.py emit --field <this seed's VHPATCH1>")
 
 
-def load(path: Path | None = None) -> dict[str, dict]:
+def _read_geography(path: Path) -> dict:
     """`geography.yaml` as `spec.NODES` records, SCOPE-CHECKED.
 
     No fallback and no frozen copy.  A frozen copy is exactly what this module
     exists to delete: the 15 literals it replaces were a faithful transcription
     of a real measurement that then outlived the world it was measured in.
     """
-    path = Path(path) if path is not None else geography_path()
     if not path.exists():
         raise SystemExit(
             f"{path} is missing. It is this seed's DERIVED road geography (11 "
@@ -1732,6 +1731,10 @@ def load(path: Path | None = None) -> dict[str, dict]:
         found_world=doc.get("world"), world_=worldseed.world(),
         produced_by="roads/geography.py emit, from a VHPATCH1 field scanned on "
                     "this seed")
+    return doc
+
+
+def _nodes(path: Path, doc: dict) -> dict[str, dict]:
     _require_declarations(path, doc)
     out: dict[str, dict] = {}
     for n in doc["nodes"]:
@@ -1739,6 +1742,18 @@ def load(path: Path | None = None) -> dict[str, dict]:
         rec["xz"] = (float(n["xz"][0]), float(n["xz"][1]))
         out[n["id"]] = rec
     return out
+
+
+def load(path: Path | None = None) -> dict[str, dict]:
+    path = Path(path) if path is not None else geography_path()
+    return _nodes(path, _read_geography(path))
+
+
+def load_network(path: Path | None = None) -> tuple[dict[str, dict], dict[str, dict]]:
+    """Read the nodes and the reasons for missing nodes from one revision."""
+    path = Path(path) if path is not None else geography_path()
+    doc = _read_geography(path)
+    return _nodes(path, doc), _absent_nodes(path, doc)
 
 
 def absent_nodes(path: Path | None = None) -> dict[str, dict]:
@@ -1753,12 +1768,10 @@ def absent_nodes(path: Path | None = None) -> dict[str, dict]:
     terminus this module refuses everywhere else.
     """
     path = Path(path) if path is not None else geography_path()
-    doc = yaml.load(path.read_text(), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
-    worldseed.require_scope(
-        "derived road geography", path, found_seed=doc.get("seed"),
-        found_world=doc.get("world"), world_=worldseed.world(),
-        produced_by="roads/geography.py emit, from a VHPATCH1 field scanned on "
-                    "this seed")
+    return _absent_nodes(path, _read_geography(path))
+
+
+def _absent_nodes(path: Path, doc: dict) -> dict[str, dict]:
     if "no_crossing" not in doc:
         raise SystemExit(
             f"REFUSING: {path} predates the `no_crossing` record and cannot say "
