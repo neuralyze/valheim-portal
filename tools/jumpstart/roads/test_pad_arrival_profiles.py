@@ -47,6 +47,27 @@ class PadArrivalProfileTests(unittest.TestCase):
         self.enterContext(patch.object(N, '_ARRIVAL_STARTS', {}))
         self.enterContext(patch.object(N, '_PLAN_PAD_KEEPOUTS', lambda: self.pads))
 
+    def test_blocked_hall_approach_joins_only_a_clear_walkable_street(self):
+        import json
+        import tempfile
+        self.nodes['target']['kind'] = 'town'
+        claims = [self.pad, dict(self.pad, site_id='manor', name='manor', x=-6., hw=1., hd=1.)]
+        self.pads = R.pad_keepouts_from_chain([], [], planned=claims)
+        plan = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'plan.json'
+        self.enterContext(patch.object(N.worldseed, 'plan_path', return_value=plan))
+        street = dict(name='main', nodes=[[-12., 5.5], [41., .5]], walkable=True)
+        town = dict(centre=self.nodes['target']['xz'], streets=[street])
+        plan.write_text(json.dumps(dict(world=N.WORLD, seed=N.SEED, towns=dict(target=town))))
+        line = [(-40., .5), (-12., .5)]
+        for reverse in (False, True):
+            edge = dict(self.edge, a='target', b='source') if reverse else self.edge
+            result = N.arrive_on_pads(line[::-1] if reverse else line, edge, 3., self.corr)
+            self.assertEqual(result['pts'][0 if reverse else -1], (-12., 5.5))
+        self.corr.arrival_forbid[self.corr.cell_of(-12., 3.)] = True
+        blocked = N.arrive_on_pads(line, self.edge, 3., self.corr)
+        self.assertIn('manor', blocked['ends']['target']['blocked_by']['why'])
+        self.assertNotIn((-12., 5.5), blocked['pts'])
+
     def test_dry_road_can_meet_low_pad_without_lowering_road_freeboard(self):
         # The pad is lower than the minimum ground-road height. At the
         # pad edge the unchanged slide limit cannot span the difference.

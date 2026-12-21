@@ -1141,6 +1141,25 @@ def _freeboard_standoff(spur, end, mine, level_half_m, keepouts):
     return 0.0
 
 
+def _street_landing(end, streets, clear, max_run):
+    """Meet a walkable street mouth rather than a building across the street."""
+    mouths = [(math.dist(end, point), street["name"], point)
+              for street in streets if street["walkable"] for point in street["nodes"]]
+    for distance, name, point in sorted(mouths, key=lambda m: m[0]):
+        if distance > max_run:
+            break
+        def at(t):
+            return tuple(a + (b - a) * t for a, b in zip(end, point))
+        probes = max(1, math.ceil(distance / ARRIVAL_PROBE_M))
+        if any(clear(*at(k / probes)) for k in range(probes + 1)):
+            continue
+        count = math.ceil(distance / STATION_M)
+        return dict(mode="street", street=name, pads=[], blocked_by=None,
+                    stations=[at(k / count) for k in range(1, count + 1)],
+                    gap_before_m=round(distance, 2), gap_after_m=0.,
+                    why="arrived at the walkable town street")
+
+
 def arrive_on_pads(pts, edge: dict, level_half_m: float, corr,
                    extra_forbid: np.ndarray | None = None) -> dict:
     """`arrival_spur` at both ends of a searched line, against the search's
@@ -1167,6 +1186,19 @@ def arrive_on_pads(pts, edge: dict, level_half_m: float, corr,
                     r = candidate
                     r["standoff_m"] = trim
                     r["why"] = "left a measured transition run to the low pad"
+        if r["blocked_by"] and node.get("kind") == "town":
+            path = worldseed.plan_path(SEED)
+            if path.is_file():
+                plan = json.loads(path.read_bytes())
+                town = plan["towns"].get(node_id)
+                if (town and plan["seed"] == SEED and plan["world"] == WORLD
+                        and math.dist(town["centre"], node["xz"]) < .01):
+                    landing = _street_landing(
+                        end, town["streets"], _spur_clear(corr, claims, level_half_m, extra_forbid),
+                        2 * level_half_m)
+                    if landing is not None:
+                        landing["blocked_pad_spur"] = r["blocked_by"]
+                        r = landing
         add = [(float(x), float(z)) for x, z in r.pop("stations")]
         r["added_stations"] = len(add)
         if add:
