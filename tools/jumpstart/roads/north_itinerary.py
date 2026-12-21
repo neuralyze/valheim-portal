@@ -1268,6 +1268,96 @@ def _retry_frozen_links(doc, base, segments, original, refused, fields, net,
             [failure for failure in (*refused, *suffix_refusals) if failure["id"] not in recovered])
 
 
+def _shortcut_folds(doc, segments, joints, fields, net, census, pads, pois, obstacles,
+                    sources, lines, deck_sources, returns):
+    """Replace a folded pair only at a private, generated routing waypoint."""
+    from collections import Counter
+    from copy import deepcopy
+    from north_detour import _shortcut_road, frozen_joints
+
+    def conflicts(group):
+        trial = deepcopy(group)
+        profiles = frozen_joints(trial)
+        for profile in profiles.values():
+            profile["pinned"] = False
+        return net.apply_junction_datums(trial, profiles, pads)["refused"]
+
+    edges = doc["road_edges"]
+    if len(segments) < 4:
+        return
+    protected = {doc["attachment"]["node"]}
+    protected.update(t["node_id"] for t in doc["terminals"].values())
+    degree = Counter(n for e in edges for n in (e["a"], e["b"]))
+    by_id = {e["id"]: e for e in edges}
+    candidates = []
+    for i in range(1, len(segments)-2):
+        before, left, right, after = segments[i-1:i+3]
+        mid = left["to"]
+        if (mid != right["from"] or mid in protected or degree[mid] != 2
+                or doc["nodes"][mid]["kind"] != "waypoint"
+                or doc["nodes"][mid].get("island") != "north-generated"
+                or left["from"] in protected or right["to"] in protected
+                or before["to"] != left["from"] or after["from"] != right["to"]
+                or left["patch"] != right["patch"] or left["cls"] != right["cls"]
+                or any(r["id"] in deck_sources or r.get("arrival_contracts")
+                       or r.get("crossings") or any(r["is_bridge"]) for r in (left, right))):
+            continue
+        candidates.append((i, right["id"]))
+    if not candidates:
+        return
+    try:
+        pairs = {frozenset(r["binding"]["segments"]) for r in conflicts(segments)}
+    except ValueError:
+        # Incomplete native records still go to the authoritative joint gate.
+        return
+    for i, expected in reversed(candidates):
+        if i+2 >= len(segments) or segments[i+1]["id"] != expected:
+            continue
+        before, left, right, after = segments[i-1:i+3]
+        lid, rid = left["id"], right["id"]
+        if rid not in returns and frozenset((lid, rid)) not in pairs:
+            continue
+        if lid in returns or lid not in by_id or rid not in by_id:
+            continue
+        edge = dict(by_id[rid], a=left["from"])
+        corr = _north_corridor(doc, edge, fields, net, obstacles)
+
+        def valid(road):
+            _require_forward_departure(road, [before])
+            _require_forward_departure(after, [road])
+            _require_source_footprint(road, sources[lid])
+            return ({edge["a"], edge["b"]} <= net._served_nodes(road)
+                    and not net.plan_refusal(road, pois, worldseed.seed(), fld=corr.fld, coverage=False)
+                    and not net.road_requirements.ground_grade_refusal(
+                        net.road_requirements.measure_ground_grade(road), road["cls"])
+                    and not conflicts([before, road, after]))
+
+        # Carry the actual incoming datum into the native bank-level run.
+        # Do not turn the generated waypoint into a permanent height pin.
+        source = net.specmod.NODES[edge["a"]]
+        net.specmod.NODES[edge["a"]] = dict(source, level_y=left["profile_y"][0])
+        try:
+            road = _shortcut_road(net, corr, edge, left, right, obstacles, census, valid)
+        finally:
+            net.specmod.NODES[edge["a"]] = source
+        if road is None:
+            continue
+        road["write_gate"] = net.write_gate(road, pois, worldseed.seed())
+        road["zones_carriageway"] = sorted(map(list, net.zones_of_segment(road)))
+        road["zdo_cost"] = len(road["zones_carriageway"])
+        segments[i:i+2] = [road]
+        by_id[rid].update(edge)
+        edges.remove(by_id.pop(lid))
+        doc["nodes"].pop(left["to"])
+        net.specmod.NODES.pop(left["to"], None)
+        sources[rid] = sources.pop(lid)
+        joints.pop(lid)
+        joints[rid] = dict(frozen_joints([road])[rid], pinned=False)
+        lines[:] = [line for line in lines if line["id"] not in (lid, rid)]
+        lines.append(dict(id=rid, patch=road["patch"], nodes=road["nodes"]))
+        returns.pop(rid, None)
+
+
 def append_routes(doc: dict, fields: dict, base: dict, crossings: dict, net, census,
                   *, plan_state: dict) -> tuple[dict, dict]:
     """Measure every north road by the existing router/writer gates, then merge.
@@ -1288,6 +1378,7 @@ No ferry is inserted into the walking component graph as a pretend bridge.
     required_sources = {}
     arrivals = {}
     deck_sources = {}
+    returns = {}
     for edge_index, edge in enumerate(doc["road_edges"], 1):
         print(f"north route start {edge_index}/{len(doc['road_edges'])} "
               f"{edge['id']}", flush=True)
@@ -1374,7 +1465,10 @@ No ferry is inserted into the walking component graph as a pretend bridge.
             if incoming is None and edge["a"] == doc["attachment"]["node"]:
                 incoming = next((r for r in base["segments"] if r.get("to") == edge["a"]), None)
 
+            folded = None
+
             def fit_departure():
+                nonlocal folded
                 road, profile = fit()
                 if incoming is None:
                     return road, profile
@@ -1385,7 +1479,11 @@ No ferry is inserted into the walking component graph as a pretend bridge.
                     _avoid_return_lane(corr, incoming, doc["nodes"][edge["a"]]["xz"],
                                        doc["nodes"][edge["b"]]["xz"], road)
                 road, profile = fit()
-                _require_forward_departure(road, [incoming])
+                try:
+                    _require_forward_departure(road, [incoming])
+                except CandidateRefusal as exc:
+                    folded = (road, profile, f, exc)
+                    raise
                 return road, profile
 
             if span is None:
@@ -1406,10 +1504,15 @@ No ferry is inserted into the walking component graph as a pretend bridge.
                             continue
                         break
                     else:
-                        edge["patch"] = primary.id
+                        f = primary if folded is None else folded[2]
+                        edge["patch"] = f.id
                         for nid in (edge["a"], edge["b"]):
-                            net.specmod.NODES[nid]["patch"] = primary.id
-                        raise
+                            net.specmod.NODES[nid]["patch"] = f.id
+                        if folded is None:
+                            raise
+                        sg, joint, _, failure = folded
+                        returns[edge["id"]] = dict(id=edge["id"], kind=failure.stage,
+                                                    diagnostic=failure.reason, error=str(failure))
             else:
                 sg, joint = _route_deck_successor(
                     incoming, span, [*base["segments"], *segments], fields,
@@ -1447,6 +1550,12 @@ No ferry is inserted into the walking component graph as a pretend bridge.
         print(f"north route complete {edge_index}/{len(doc['road_edges'])} "
               f"{edge['id']} routed={len(segments)} refused={len(refused)}", flush=True)
     base_refused = []
+    if segments:
+        _shortcut_folds(doc, segments, joints, fields, net, census, plan_state["pads"],
+                        pois, obstacles, required_sources, lines, deck_sources, returns)
+        if returns:
+            refused.extend(returns.values())
+            segments = [s for s in segments if s["id"] not in returns]
     if segments:
         print(f"north joint start roads={len(segments)}", flush=True)
         original = segments

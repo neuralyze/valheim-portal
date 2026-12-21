@@ -308,6 +308,79 @@ def _seaward_turns(net, corr, incoming, target, sea, width, grade, level):
                     yield path
 
 
+def _shortcuts(net, corr, left, right, grade):
+    """Bypass a folded waypoint, keeping enough actual run for the descent."""
+    u, v = np.asarray(left['nodes']), np.asarray(right['nodes'])
+    minimum = abs(left['profile_y'][0]-right['profile_y'][-1])/grade + net.BANK_LEVEL_M
+    options = []
+    for k in range(len(u)-2, max(1, len(u)-60), -2):
+        for h in range(1, min(len(v)-1, 60), 2):
+            gap = np.linalg.norm(u[k]-v[h])
+            saved = net.STATION_M*(len(u)-1-k+h)-gap
+            if gap > 40 or saved < 8:
+                continue
+            score = (gap-.5*saved if minimum < .6*(left['length_m']+right['length_m'])
+                     else abs(saved-3*left['width_m'])+.2*gap)
+            options.append((score, k, h))
+    for _, k, h in sorted(options):
+        path = route.resample(np.vstack((u[:k+1], v[h:])).tolist(), net.STATION_M)[0]
+        path[0], path[-1] = left['nodes'][0], right['nodes'][-1]
+        if (np.linalg.norm(np.diff(path, axis=0), axis=1).sum() >= minimum
+                and net._bank_path_allowed(corr, path, None)):
+            yield path
+
+
+def _refit_ends(road, start, end):
+    model = require_native_profile(road)
+    proposal = refit_native_profile(road, [
+        dict(s=0., h=start, slack=0.),
+        dict(s=model['inputs']['s'][-1], h=end, slack=0.)])
+    if not proposal['feasible']:
+        return False
+    accept_native_profile(road, proposal)
+    return True
+
+
+def _shortcut_road(net, corr, edge, left, right, obstacles, census, validate):
+    grade = route.GRADE[edge['cls']]
+    level = left['profile_y'][0]
+    corr.forbid_all_water = True
+
+    def fit(t, s, lo, hi, free, ladder, **opts):
+        if free[0] or not lo[0] <= level <= hi[0]:
+            raise ValueError('shortcut source outside native bounds')
+        lo, hi, held = lo.copy(), hi.copy(), opts['held'].copy()
+        lo[0] = hi[0] = level
+        held[0] = True
+        return route.fit_ladder(t, s, lo, hi, free, [grade], **{**opts, 'held': held})
+
+    for path in islice(_shortcuts(net, corr, left, right, grade), 48):
+        try:
+            joint = {}
+            road = net._build_with_chord_clearance(
+                corr.fld, edge, corr, obstacles, census=census, joint=joint,
+                _profile_fit=fit, _route_search=lambda grid, start, end: path)
+            if (road['crossings'] or any(road['is_bridge'])
+                    or not np.array_equal(road['nodes'][0], left['nodes'][0])
+                    or not np.array_equal(road['nodes'][-1], right['nodes'][-1])
+                    or not _refit_ends(road, level, right['profile_y'][-1])):
+                continue
+            road['patch'] = corr.fld.id
+            if not validate(road):
+                continue
+            water = net.writer_water(road, corr.fld)
+            public = net.water_public(water) | net.judged_public(water)
+            if net.final_verdict(public) != 'CLEAR':
+                continue
+            road['writer_water'] = dict(public, final_verdict='CLEAR')
+            if water.get('collar') is False:
+                road['connection_collar'] = False
+            return road
+        except ValueError:
+            continue
+    return None
+
+
 def _between_turns(net, corr, incoming, outgoing, width, grade):
     """Rank dry bends with room for the descent and both neighbouring ribbons."""
     from scipy.ndimage import distance_transform_edt
@@ -439,13 +512,8 @@ def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, fail
                 continue
             candidate['patch'] = fld.id
             if outgoing is not None:
-                model = require_native_profile(candidate)
-                proposal = refit_native_profile(candidate, [
-                    dict(s=0., h=datum, slack=0.),
-                    dict(s=model['inputs']['s'][-1], h=outgoing['profile_y'][0], slack=0.)])
-                if not proposal['feasible']:
+                if not _refit_ends(candidate, datum, outgoing['profile_y'][0]):
                     continue
-                accept_native_profile(candidate, proposal)
                 joint = frozen_joints([candidate])[candidate['id']]
             if not check(candidate):
                 continue
