@@ -5308,6 +5308,11 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
     fixed = ({c: foundation_y(*c) for c in claim_of}
              if batter_m else {})
     fixed = {c: y for c, y in fixed.items() if y is not None}
+    # A wide end cap can already cover the entire arrival walk. Its side
+    # still needs a collar even though no extra approach vertex was laid.
+    if not approach_cells and arrival_sids and fixed:
+        approach_cells.update((x + dx, z + dz) for x, z in fixed
+                              for dx, dz in cardinal if (x + dx, z + dz) in road_cells)
     st["connection_collar_samples"] = 0
     collar_moved: dict = {}
     if (_CONNECTION_COLLAR and seg.get("connection_collar", True)
@@ -5374,9 +5379,12 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
             if g is None:
                 continue
             fr = foreign_road(float(c[0]), float(c[1]))
+            # A fringe refusal at the maximum cut or fill does not freeze
+            # this vertex. The envelope can bring it within one walkable
+            # step of the pad. Recheck the actual delta before writing it.
             if ((fr is not None and fr["paved"])
-                    or refusal(c[0], c[1], g, False, earth_limit) is not None
-                    or refusal(c[0], c[1], g, False, -earth_limit) is not None):
+                    or refusal(*c, g, False, earth_limit) not in (None, "pad_future_fringe")
+                    or refusal(*c, g, False, -earth_limit) not in (None, "pad_future_fringe")):
                 fixed[c] = g + delta_at(comps, *c)
         # THE GROUND JUST OUTSIDE THE COLLAR IS AN ANCHOR TOO
         # (COLLAR_EDGE_DEPENDS_ON).  The envelope grades a cell against the
