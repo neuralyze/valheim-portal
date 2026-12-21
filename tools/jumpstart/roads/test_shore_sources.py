@@ -1,4 +1,5 @@
 """Installation service identity comes from its canonical written pad, not a sandbar."""
+import math
 import unittest
 
 import numpy as np
@@ -213,9 +214,17 @@ class RootedExteriorApproachTests(unittest.TestCase):
             self.assertFalse(reserved[masked.corr.cell_of(*approach['handoff_xz'])])
         np.testing.assert_array_equal(self.graph.ok, self.original_ok)
 
+    def test_dock_facing_exit_avoids_circling_the_station(self):
+        preview = S.road_preview(self.masked, self.surface, self.node,
+            self.root, 0., 4., source_approaches=self.approaches)
+        self.assertLess(preview['length_m'], self.footprint['width_m'] / 2)
+        self.assertGreater(preview['nodes'][0][0], self.footprint['width_m'] / 2)
+
     def test_isolated_nearest_exterior_keeps_uncapped_alternate_contacts(self):
         self.assertGreater(len(self.approaches), 1)
-        first = self.approaches[0]
+        # Keep the dock's fixed inland run outside the isolated exit pocket.
+        self.root = (60., 0.)
+        first = min(self.approaches, key=lambda a: math.dist(a['handoff_xz'], self.root))
         i, j = self.masked.corr.cell_of(*first['handoff_xz'])
         # An actual forbidden-cell pocket, not a mocked route verdict. The
         # first handoff itself stays allowed but no inland road can reach it.

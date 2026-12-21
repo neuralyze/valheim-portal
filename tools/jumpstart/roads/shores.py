@@ -618,6 +618,9 @@ def road_preview(graph, surf, node, root, bearing, width_m, *, level_y=DECK_Y,
     if source_approaches is not None:
         choices = [(tuple(approach["handoff_xz"]), approach)
                    for approach in source_approaches]
+        # The exterior ring is ordered relative to the installation centre.
+        # Try the dock-facing side first, retaining every alternate exit.
+        choices.sort(key=lambda choice: math.dist(choice[0], root))
         source_level = None
     else:
         choices = [(tuple(node["xz"]), None)]
