@@ -98,6 +98,26 @@ class DryShoreFootprintTests(unittest.TestCase):
 
 
 class FerryAnchorTests(unittest.TestCase):
+    def test_same_component_can_offer_a_short_lowland_approach(self):
+        import shore_transport as transport
+
+        n = 129
+        h = np.full((n, n), 32., dtype=np.float32)
+        h[64, 24] = 42.
+        terrain = S.F.Field("inland", 0., 0., n/2, 1., n, h,
+                            np.ones((n, n), dtype=np.uint8))
+        graph = S.geography.RoadGraph(terrain, cls="spur",
+                                     forbid=np.zeros((32, 32), dtype=bool))
+        xs = np.array([-40., 18., 24.])
+        zs = np.zeros(3)
+        roots = [(48., 0.), (-60., 0.)]
+        ranks = np.arange(3)
+        proposed = list(transport._inland_access(
+            graph, graph, xs, zs, ranks, roots))
+        self.assertIn(((24., 0.), (48., 0.)), proposed)
+        self.assertNotIn(((-40., 0.), (-60., 0.)), proposed)
+        self.assertIn(((-40., 0.), None), proposed)
+
     def test_pad_split_keeps_a_shore_side_inland_anchor(self):
         from shore_transport import _destination_anchors, _source_cell
 

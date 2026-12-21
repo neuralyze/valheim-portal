@@ -703,7 +703,7 @@ def _profile_road_preview(surf, sampler, routed, width_m, level_y, level, eviden
 def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                component=None, anchor_override=None, accept=None, complete=None,
                progress=None, native_preview=None, pad_keepouts=None,
-               resume_scope=None, search_notes=None, ferry_coast=None):
+               resume_scope=None, search_notes=None, ferry_coast=None, _ferry_roots=None):
     """Search ALL measured same-component shoreline samples, not a pinned seed."""
     # A resume scope binds the entire deterministic search, including any
     # supplied graph factory. Callers with an unbound graph must omit it.
@@ -774,14 +774,20 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                 components = _source_components(graph, anchor, complete)
         if not components:
             raise ShoreSearchRefusal(f"REFUSING {requirement['id']}: neither semantic anchor nor its allowed router source cell has a land component on complete rendered world")
-        labels = complete.labels_for(fld)
-        component_mask = (labels == components[0] if len(components) == 1 else
-                          np.isin(labels, components))
+        if _ferry_roots is None:
+            labels = complete.labels_for(fld)
+            component_mask = (labels == components[0] if len(components) == 1 else
+                              np.isin(labels, components))
     width = requirement["width_tiles"] * 2.0
-    candidates, _ = _shore_candidates(fld, search_center,
-                                      landing_half_m=route.footprint_half_m(width),
-                                      south=requirement.get("south", False),
-                                      component=component, component_mask=component_mask)
+    if _ferry_roots is None:
+        candidates, _ = _shore_candidates(fld, search_center,
+                                          landing_half_m=route.footprint_half_m(width),
+                                          south=requirement.get("south", False),
+                                          component=component, component_mask=component_mask)
+    else:
+        # Only solve_pair supplies these, from the same measured component,
+        # centre, footprint, and field. Local misses precede the full list.
+        candidates = _ferry_roots
     if not candidates:
         raise ShoreSearchRefusal(f"REFUSING {requirement['id']}: no measured shoreline on the required land component within {SEARCH_RADIUS_M:g}m of {anchor_id}; site requirement retained")
     if ferry_coast is not None:

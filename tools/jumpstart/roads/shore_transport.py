@@ -75,6 +75,33 @@ def _destination_anchors(graph, protected_graph, xs, zs, order):
                 yield xy
 
 
+def _inland_access(graph, protected_graph, xs, zs, order, roots):
+    """Try short lowland exits, then every original component-wide search.
+
+    The caller already measured the 25 m inland setback and survey radius.
+    A local proposal is not a new component or an accepted road.
+    """
+    import route
+    from scipy.spatial import cKDTree
+
+    field = graph.corr.fld
+    points = np.column_stack((xs[order], zs[order]))
+    j, i = np.rint((points - [field.x0, field.z0]) / field.step).astype(int).T
+    heights = field.h[i, j]
+    # Prefer modest climbs on the first 25 m beyond the landing.
+    seats = points[(heights >= 30.6) & (heights < 31. + 25.*route.GRADE['spur'])]
+    if len(seats) and roots:
+        distances, nearest = cKDTree(seats).query(roots, distance_upper_bound=50.)
+        labels = _root_labels(graph, *np.asarray(roots).T)
+        for k in np.flatnonzero(np.isfinite(distances)):
+            anchor = tuple(seats[nearest[k]].tolist())
+            cell = _source_cell(graph, anchor)
+            if cell is not None and labels[k] == graph.lab[cell]:
+                yield anchor, roots[k]
+    for anchor in _destination_anchors(graph, protected_graph, xs, zs, order):
+        yield anchor, None
+
+
 def _source_components(graph, anchor, complete):
     """Measured dry components in the router's actual allowed source cell."""
     source = _source_cell(graph, anchor)
@@ -694,29 +721,31 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
         roots, _ = S._shore_candidates(field, probe, component_mask=destination,
             landing_half_m=S.route.footprint_half_m(width_tiles * 2.0))
         reachable_labels = set(np.unique(_root_labels(far_graph, *np.asarray(roots).T))) if roots else set()
-        for inland_anchor in _destination_anchors(far_graph, protected_graph, xs, zs, order):
-            cell = _source_cell(far_graph, inland_anchor)
-            if cell is None or far_graph.lab[cell] not in reachable_labels:
-                failures.append(dict(component=fine_label, anchor=inland_anchor,
-                    reason="no reachable destination shoreline", road=len(roots), aim_evaluations=0))
-                continue
-            far_id = "ferry-eastisle-inland"
-            far_nodes = dict(nodes, **{far_id: dict(xz=inland_anchor,
-                patch=fid, island=f"ferry-component-{fine_label}",
-                kind="extremity", level_y=field.height_at(*inland_anchor))})
-            far_req = dict(node="ferry-terminal-eastisle", id="ferry-terminal-eastisle",
-                anchor=far_id, kind="jetty", role="ferry_terminal_place",
-                cls=source_req["cls"], width_tiles=width_tiles, survey_patch=fid,
-                search_center=list(probe))
-            src_req = dict(source_req)
-            selected = {}
-            source_notes = {}
-            source_scope = ["ferry-source", requirement, inland_anchor,
-                            [site["occupied_bounds"] for site in occupied]]
+        if not roots:
+            failures.append(dict(component=fine_label, reason="no destination shoreline"))
+            continue
+        ranked = coast.order(field, roots, probe, width_tiles * 2.)
+        source_scope = ["ferry-source", requirement, [site["occupied_bounds"] for site in occupied]]
+        selected = {}
+        source_notes = {}
 
-            def accept_source(source):
-                if not S.clears_sites(source, occupied):
-                    return False
+        def accept_source(source):
+            if not S.clears_sites(source, occupied):
+                return False
+            offered = False
+            for inland_anchor, local_root in _inland_access(
+                    far_graph, protected_graph, xs, zs, order, ranked):
+                cell = _source_cell(far_graph, inland_anchor)
+                if cell is None or far_graph.lab[cell] not in reachable_labels:
+                    continue
+                far_id = "ferry-eastisle-inland"
+                far_nodes = dict(nodes, **{far_id: dict(xz=inland_anchor,
+                    patch=fid, island=f"ferry-component-{fine_label}",
+                    kind="extremity", level_y=field.height_at(*inland_anchor))})
+                far_req = dict(node="ferry-terminal-eastisle", id="ferry-terminal-eastisle",
+                    anchor=far_id, kind="jetty", role="ferry_terminal_place",
+                    cls=source_req["cls"], width_tiles=width_tiles, survey_patch=fid,
+                    search_center=list(probe))
                 far_notes = {}
                 def accept_far(far):
                     # Persist with exhausted roots/lengths. Even an occupancy
@@ -746,30 +775,32 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
                                  graph_factory=lambda _field, cls: far_graph,
                                  progress=progress, native_preview=native_preview,
                                  pad_keepouts=pad_keepouts,
-                                 resume_scope=[source_scope, source["root"], source["bearing"],
+                                 resume_scope=[source_scope, inland_anchor, local_root, source["root"], source["bearing"],
                                                source["length_m"], source["occupied_bounds"],
                                                S.deck_level(source)],
-                                 search_notes=far_notes, ferry_coast=coast)
+                                 search_notes=far_notes, _ferry_roots=[local_root] if local_root else roots,
+                                 ferry_coast=None if local_root else coast)
                     return True
                 except S.ShoreSearchRefusal as exc:
+                    offered |= far_notes.get("offered_to_pair", False)
                     source_notes["passage"] = far_notes.get("passage", str(exc))
-                    if not far_notes.get("offered_to_pair"):
-                        # No candidate reached any departure-dependent test.
-                        # A different source cannot change this local refusal.
-                        raise
-                    return False
-            try:
-                S.solve_site(src_req, nodes, fields, accept=accept_source,
-                             complete=complete, progress=progress,
-                             native_preview=native_preview, pad_keepouts=pad_keepouts,
-                             resume_scope=source_scope, search_notes=source_notes,
-                             ferry_coast=coast)
-                return [selected["source"], selected["far"]]
-            except S.ShoreSearchRefusal as exc:
-                failures.append(dict(component=fine_label, fine_component=fine_label,
-                                     reason=str(exc),
-                                     last_passage_refusal=[source_notes["passage"]]
-                                     if "passage" in source_notes else []))
+            if not offered:
+                # No destination reached a departure-dependent test. Changing
+                # the departure cannot fix a locally unreachable island.
+                raise S.ShoreSearchRefusal(source_notes.get("passage", "no reachable destination shoreline"))
+            return False
+
+        try:
+            S.solve_site(source_req, nodes, fields, accept=accept_source,
+                         complete=complete, progress=progress,
+                         native_preview=native_preview, pad_keepouts=pad_keepouts,
+                         resume_scope=source_scope, search_notes=source_notes,
+                         ferry_coast=coast)
+            return [selected["source"], selected["far"]]
+        except S.ShoreSearchRefusal as exc:
+            failures.append(dict(component=fine_label, reason=str(exc),
+                                 last_passage_refusal=[source_notes["passage"]]
+                                 if "passage" in source_notes else []))
     raise SystemExit(f"REFUSING ferry-east-isle: every measured major-landmass/shore/boat/passage alternative failed: {failures}; paired transport requirement retained, not replaced by portal")
 
 
