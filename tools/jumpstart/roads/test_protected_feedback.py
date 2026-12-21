@@ -31,6 +31,34 @@ def _corridor():
 
 
 class ProtectedFeedbackTests(unittest.TestCase):
+    def test_protected_toe_and_high_ground_need_one_detour(self):
+        corr = _corridor()
+        ii, jj = np.mgrid[:corr.m, :corr.m]
+        x, z = corr.x0 + jj*corr.cell_m, corr.z0 + ii*corr.cell_m
+        # Two short routes: one clips a protected slope, the other cannot
+        # descend to the fixed bank at 11%. The outer shelf avoids both.
+        corr.forbid = ~(((abs(x) <= 90.) & np.isin(z, [0., 28., -60.])) |
+                        ((abs(x) == 90.) & (z >= -60.) & (z <= 28.)))
+        a, b = (-90., 0.), (90., 0.)
+        mask = corr.forbid.copy()
+        inputs = dict(s=np.array([0., 90., 180.]), lo=np.array([35., 46., 32.]),
+                      hi=np.array([50., 55., 32.]), held=np.array([False, False, True]))
+        points = [a, (0., 28.), b]
+        for reverse in (False, True):
+            if reverse:
+                inputs = {k: v[::-1] for k, v in inputs.items()}
+                inputs['s'] = 180. - inputs['s']
+                points.reverse()
+            corr.guidance = net._bank_rim_guidance(
+                corr, points, inputs, .11, [(0., 0.)], 21.)
+            path = corr.search(points[0], points[-1])
+            self.assertIn((0., -60.), path)
+            self.assertEqual(corr.guidance[corr.cell_of(*a)], 0.)
+            self.assertEqual(corr.guidance[corr.cell_of(*b)], 0.)
+            np.testing.assert_array_equal(corr.forbid, mask)
+        self.assertIsNone(net._bank_rim_guidance(
+            corr, points, inputs, .18, [(0., 0.)], 21.))
+
     def test_cut_and_fill_faces_require_the_same_batter_clearance(self):
         corr = _corridor()
         physical = {k: getattr(corr, k).copy() for k in

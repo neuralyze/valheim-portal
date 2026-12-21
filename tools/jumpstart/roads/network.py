@@ -2052,6 +2052,7 @@ def _measure_writer_water(seg, patches, zones, pads, discs, placed):
         "_drops": drops,
         "_feet": feet,
         "_keepout": keepout_standoff_seeds(keepout_faces, discs),
+        "_protected_toes": [r["taken_xz"] for r in keep_rows],
     }
 
 
@@ -5322,6 +5323,34 @@ def _grade_preservation_refusal(current: dict, candidate: dict) -> str | None:
     return None
 
 
+def _bank_rim_guidance(corr, points, inputs, grade, toes, reach):
+    """Price the protected slope and terrain too high to reach a held bank."""
+    held = inputs["held"]
+    arcs = inputs["s"]
+    free = np.flatnonzero(~held)
+    if not len(free):
+        return None
+    centres = []
+    for end in (0, -1):
+        if not held[end]:
+            continue
+        # The level run consumes distance that cannot be used for descent.
+        bank = free[0] - 1 if end == 0 else free[-1] + 1
+        excess = inputs["lo"] - inputs["hi"][bank] - grade * np.abs(arcs - arcs[bank])
+        high = free[excess[free] > 1e-6]
+        if len(high):
+            for run in np.split(high, np.flatnonzero(np.diff(high) > 1) + 1):
+                centres.append(points[run[np.argmax(excess[run])]])
+    if not centres:
+        return None
+    # Two opposing batters need room. Round outwards to whole search cells.
+    radius = math.ceil(2 * reach / corr.cell_m) * corr.cell_m
+    mask = adjacency_mask(corr, ((x, z, radius) for x, z in (*centres, *toes)))
+    mask &= ~adjacency_mask(corr, ((x, z, 3 * corr.cell_m)
+                                  for x, z in (points[0], points[-1])))
+    return np.where(mask, radius / 2., 0.)
+
+
 def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
                      build, refusal, _read_water=None) -> tuple[dict, dict]:
     """Route this leg so the writer need not refuse its batter into water.
@@ -5803,6 +5832,34 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
             original_best, best["ww"], dict(best["kw"]), "optional", compose=True)
         if best["seg"] is not original_best:
             t_note = None
+    # A fit at a steeper rung can hide the need to go around both a ridge
+    # and a protected slope. Only a completely clear proposal may replace it.
+    road = best["seg"]
+    toes = best["ww"].get("_protected_toes")
+    if (toes and road.get("terminal_owners") and road.get("native_profile_model")
+            and road_requirements.ground_grade_refusal(
+                road_requirements.measure_ground_grade(road), road["cls"])):
+        model = profile_contract.read_native_profile_model(road)
+        guidance = _bank_rim_guidance(corr, road["nodes"], model["inputs"],
+                                      routemod.GRADE[road["cls"]], toes, reach)
+        if guidance is not None:
+            try:
+                trial, state = build(extra_guidance=guidance)
+            except (ValueError, OverflowError) as exc:
+                tried.append({"by": "bank rim detour", "unbuildable": str(exc)[:200]})
+            else:
+                if (trial.get("terminal_owners") == road["terminal_owners"]
+                        and np.array_equal(np.asarray(trial["nodes"])[[0, -1]],
+                                           np.asarray(road["nodes"])[[0, -1]])
+                        and not road_requirements.ground_grade_refusal(
+                            road_requirements.measure_ground_grade(trial), road["cls"])
+                        and refusal(trial) is None):
+                    reading = read_water(trial, fld)
+                    if (not _water_score(reading)
+                            and reading.get("_judged", reading)["verdict"] == "CLEAR"
+                            and not reading.get("arrival_failures")):
+                        best.update(seg=trial, joint=state, ww=reading, by="bank rim detour")
+                        t_note = None
     out = best["seg"]
     if best["ww"].get("collar") is False:
         out["connection_collar"] = False
