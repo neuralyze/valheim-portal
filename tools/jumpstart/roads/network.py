@@ -4783,13 +4783,87 @@ def adjacency_mask(corr: routemod.Corridor, discs) -> np.ndarray:
     return out
 
 
-def _retry_authored_grade(corr, initial, build, refusal):
+def _bank_climb_guidance(corr, road):
+    """Price missing climb distance from a level bank, including its near field.
+
+    The radial distance is a lower bound on road length, not a feasibility
+    test. A longer switchback can still enter a priced cell. Only the rebuilt
+    line's transverse bounds and self-lattice decide whether it works.
+    """
+    grade = routemod.GRADE[road["cls"]]
+    axis = np.arange(corr.m) * corr.cell_m
+    costs = None
+    for end, owner in road["terminal_owners"].items():
+        x, z = road["nodes"][0 if end == "a" else -1]
+        run = np.hypot(corr.x0 + axis - x, (corr.z0 + axis - z)[:, None])
+        run -= BANK_LEVEL_M
+        np.maximum(run, 0., out=run)
+        run *= grade
+        rise = corr.Hmax - owner["datum_y"]
+        rise -= routemod.CUT_FILL_MAX
+        rise -= run
+        np.maximum(rise, 0., out=rise)
+        if costs is None:
+            costs = rise
+        else:
+            np.maximum(costs, rise, out=costs)
+    if costs is not None and np.any(costs):
+        costs /= grade
+        return costs
+    return None
+
+
+def _route_with_grade(corr, one, refusal, *, grade_build=None):
+    """Try the bank climb before paying for individual overgrade overlaps."""
+    grade_build = one if grade_build is None else grade_build
+    bank_tried = False
+
+    def search(guidance):
+        nonlocal bank_tried
+        initial = one(guidance)
+        road, _ = initial
+        if (guidance is None and road.get("terminal_owners")
+                and self_adjacency_rejection(road) is not None):
+            bank_tried = True
+            return _retry_authored_grade(corr, initial, grade_build, refusal, bank_only=True)
+        return initial
+
+    routed = adjacency_reroute(corr, search)
+    return _retry_authored_grade(corr, routed, grade_build, refusal, try_bank=not bank_tried)
+
+
+def _retry_authored_grade(corr, initial, build, refusal, *, try_bank=True, bank_only=False):
     """Try a longer alignment without relaxing the grade or changing contacts."""
     road, _ = initial
     contacts = road.get("search_contacts")
     grade = road_requirements.measure_ground_grade(road)
     if (not contacts or grade is None
             or road_requirements.ground_grade_refusal(grade, road["cls"]) is None):
+        return initial
+
+    def attempt(guidance):
+        try:
+            candidate = build(guidance)
+        except ValueError:
+            return None
+        rec, _ = candidate
+        if (rec.get("search_contacts") != contacts
+                or rec.get("terminal_owners") != road.get("terminal_owners")
+                or road_requirements.ground_grade_refusal(
+                    road_requirements.measure_ground_grade(rec), road["cls"]) is not None
+                or refusal(rec) is not None):
+            return None
+        rec["authored_grade_reroute"] = {"as_routed_grade": grade,
+                                        "as_routed_length_m": road["length_m"]}
+        return candidate
+
+    if try_bank and road.get("terminal_owners"):
+        guidance = _bank_climb_guidance(corr, road)
+        if guidance is not None:
+            candidate = attempt(guidance)
+            if candidate is not None:
+                return candidate
+    if bank_only:
         return initial
     _, reach, _ = writer_batter()
     radius = (routemod.footprint_half_m(float(road["width_m"])) + reach
@@ -4803,20 +4877,7 @@ def _retry_authored_grade(corr, initial, build, refusal):
         return initial
     # A finite price preserves the original search domain and leaves the
     # actual grade, water and terrain judgments to the ordinary gates.
-    try:
-        candidate = build(np.where(mask, 2.0, 0.0))
-    except ValueError:
-        return initial
-    rec, _ = candidate
-    if (rec.get("search_contacts") != contacts
-            or rec.get("terminal_owners") != road.get("terminal_owners")
-            or road_requirements.ground_grade_refusal(
-                road_requirements.measure_ground_grade(rec), road["cls"]) is not None
-            or refusal(rec) is not None):
-        return initial
-    rec["authored_grade_reroute"] = {"as_routed_grade": grade,
-                                    "as_routed_length_m": road["length_m"]}
-    return candidate
+    return attempt(np.where(mask, 2.0, 0.0)) or initial
 
 
 def span_retry_guidance(corr: routemod.Corridor, rec: dict) -> np.ndarray | None:
@@ -11094,11 +11155,12 @@ def main(*, plan_state: dict | None = None) -> int:
                 return (build_segment(fld_p, edge, corr, pois + census_pois,
                                       census=census, joint=jo,
                                       extra_forbid=ef, extra_guidance=guide, **kw), jo)
-            rec, j = adjacency_reroute(corr, one)
             if kw.get("fixed_pts") is None:
-                rec, j = _retry_authored_grade(corr, (rec, j), one,
+                rec, j = _route_with_grade(corr, one,
                     lambda cand: plan_refusal(cand, pois, SEED, fld=fld_p,
                                                coverage=False))
+            else:
+                rec, j = adjacency_reroute(corr, one)
             if span_worst(rec) > MAX_BRIDGE_SPAN_M:
                 first_worst = span_worst(rec)
                 j = {}
@@ -11444,11 +11506,11 @@ def main(*, plan_state: dict | None = None) -> int:
                                           line_out=line,
                                           extra_guidance=extra_guidance), jo)
                 corr = corridors[_k]
-                return _retry_authored_grade(
-                    corr, adjacency_reroute(corr, one),
-                    lambda guide: one(guide, line=None),
+                return _route_with_grade(
+                    corr, one,
                     lambda cand: plan_refusal(cand, pois, SEED, fld=_fld,
-                                               coverage=False))
+                                               coverage=False),
+                    grade_build=lambda guide: one(guide, line=None))
             # A drowned footprint at a terminus is the terminal trim's to
             # serve, not a refusal ahead of it (DROWNED_TRIM_DEPENDS_ON).
             seg, joint, base_trim = build_past_drowned(first)

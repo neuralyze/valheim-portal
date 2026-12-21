@@ -171,6 +171,49 @@ class ProtectedFeedbackTests(unittest.TestCase):
         np.testing.assert_array_equal(corr.forbid, physical)
         self.assertIsNone(corr.guidance)
 
+    def test_bank_grade_retry_prices_the_rise_inside_the_terminal_buffer(self):
+        corr = _corridor()
+        ii, jj = np.mgrid[:corr.m, :corr.m]
+        x, z = corr.x0 + jj*corr.cell_m, corr.z0 + ii*corr.cell_m
+        corr.forbid = ~(((z == 0.) & (abs(x) <= 66.)) |
+                        ((z == 24.) & (-52. <= x) & (x <= -12.)) |
+                        (((x == -52.) | (x == -12.)) & (0. <= z) & (z <= 24.)))
+        original = corr.forbid.copy()
+        corr.Hmax[np.hypot(x + 36., z) <= 4.] = 72.
+        a, b = (-66., 0.), (66., 0.)
+        grade, reach, lattice = net.writer_batter()
+
+        def build(costs):
+            local = copy.copy(corr)
+            local.guidance = costs
+            points = np.asarray(local.search(a, b))
+            s = np.r_[0., np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
+            t = np.array([corr.Hmax[corr.cell_of(*p)] for p in points])
+            lo, hi = t - 7., t + 7.
+            held = s <= 6.
+            lo[held] = hi[held] = 60.
+            free = np.zeros(len(s), dtype=bool)
+            fit = net.routemod.fit_ladder(t, s, lo, hi, free, [.11, .18, .25],
+                pts=points, width_m=6., grade=grade, batter_m=reach,
+                lattice_m=lattice, held=held)
+            road = dict(cls='trunk', width_m=6., nodes=points.tolist(),
+                        length_m=float(s[-1]), crossings=[], is_bridge=free.tolist(),
+                        profile_y=fit['y'].tolist(), search_contacts=dict(a=a, b=b),
+                        self_adjacency=fit['joined'],
+                        terminal_owners={'a': dict(bank_xz=a, datum_y=60.)})
+            return road, dict(s=s, lo=lo, hi=hi, held=held, free=free)
+
+        measure = net.road_requirements.measure_ground_grade
+        initial = build(None)
+        self.assertGreater(measure(initial[0]), .11)
+        result, _ = net._route_with_grade(corr, build, net.self_adjacency_rejection)
+        self.assertLessEqual(measure(result), .11 + 1e-9)
+        rejected, _ = net._route_with_grade(corr, build, lambda _: 'protected ground')
+        self.assertEqual(measure(rejected), measure(initial[0]))
+        self.assertEqual(result['search_contacts'], initial[0]['search_contacts'])
+        self.assertEqual(result['profile_y'][:4], [60.] * 4)
+        np.testing.assert_array_equal(corr.forbid, original)
+
     def test_overgrade_alignment_can_find_a_longer_route_with_same_contacts(self):
         corr = _corridor()
         ii, jj = np.mgrid[:corr.m, :corr.m]
