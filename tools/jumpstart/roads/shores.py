@@ -389,8 +389,11 @@ def _shore_candidates(fld, anchor, *, landing_half_m, south=False,
     keep = distances <= SEARCH_RADIUS_M
     if south:
         keep &= zs < anchor[1]
-    order = np.lexsort((xs[keep], zs[keep], distances[keep]))
-    return [(float(xs[keep][k]), float(zs[keep][k])) for k in order], labels
+    # Gather the retained indices once. Filtering both axes per root made
+    # replay of even a completely exhausted ferry shore quadratic.
+    indices = np.flatnonzero(keep)
+    order = indices[np.lexsort((xs[indices], zs[indices], distances[indices]))]
+    return list(zip(xs[order].tolist(), zs[order].tolist())), labels
 
 
 def _boat_pose(root, bearing, length, kind, width_m, vessel=VESSEL):
