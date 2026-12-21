@@ -141,7 +141,26 @@ def _local_detours(net, fld, corr, nodes, width, grade, datum, witness):
     """Keep the existing run and turn only the part near the refused face."""
     points = np.asarray(nodes, dtype=np.float64)
     arc = np.r_[0., np.linalg.norm(np.diff(points, axis=0), axis=1).cumsum()]
-    closest = np.linalg.norm(points - witness, axis=1).argmin()
+    delta = points - witness
+    distance = np.linalg.norm(delta, axis=1)
+    closest = distance.argmin()
+
+    def admissible(proposal):
+        stations, _ = route.resample(proposal.tolist(), net.STATION_M)
+        if not net._bank_path_allowed(corr, stations, None):
+            return
+        lo, hi, unread = transverse_window(fld, stations, width)
+        if not unread and _grade_gap(np.asarray(stations)[None], lo[None], hi[None], grade, datum)[0] <= 1e-9:
+            yield stations
+
+    # Shift away from a single bad rim cell before trying broad bends.
+    span = min(20., arc[closest], arc[-1] - arc[closest])
+    if span > 0 and distance[closest] > 0:
+        direction = delta[closest] / distance[closest]
+        weight = np.cos(np.minimum(1., abs(arc - arc[closest]) / span) * np.pi / 2)**2
+        weight[[0, -1]] = 0.
+        for shift in (1., 2., .5):
+            yield from admissible(points + shift * weight[:, None] * direction)
     nearby = arc[closest] + np.array([-6., -2., 0., 2., 6.])
     centres = np.unique(arc[np.abs(arc[:, None] - nearby).argmin(axis=0)])
     tangent = np.vstack((points[1] - points[0], points[2:] - points[:-2],
@@ -154,13 +173,7 @@ def _local_detours(net, fld, corr, nodes, width, grade, datum, witness):
                                        (24., 42., 64.), centres):
         weight = .5 * (1. + np.cos(np.pi * np.minimum(abs(arc - centre) / span, 1.)))
         weight[[0, -1]] = 0.
-        stations, _ = route.resample((points + (shift * weight[:, None]) * normal).tolist(),
-                                     net.STATION_M)
-        if not net._bank_path_allowed(corr, stations, None):
-            continue
-        lo, hi, unread = transverse_window(fld, stations, width)
-        if not unread and _grade_gap(np.asarray(stations)[None], lo[None], hi[None], grade, datum)[0] <= 1e-9:
-            yield stations
+        yield from admissible(points + (shift * weight[:, None]) * normal)
 
 
 def frozen_joints(roads):
@@ -271,7 +284,7 @@ def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, fail
         whole = _detours(net, fld, corr, nodes[0], nodes[-1], width, grade, datum, witness)
         local = _local_detours(net, fld, corr, nodes, width, grade, datum, witness)
         # Reserve room for all three additional wide contour offers.
-        offers = chain(islice(whole, 35), islice(local, 24))
+        offers = chain(islice(whole, 35), islice(local, 27))
     for points in offers:
         try:
             joint = {}

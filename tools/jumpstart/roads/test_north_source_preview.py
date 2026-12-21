@@ -68,6 +68,27 @@ class NorthSourcePreviewTests(unittest.TestCase):
         corr.forbid[69:, 48:72] = True
         self.assertTrue(clearances())
 
+    def test_local_detour_preserves_a_tight_parallel_corridor(self):
+        import numpy as np
+        import network
+        import north_detour
+        import route
+
+        fld = network.fieldmod.Field("slot", 60., 60., 60., 1., 121,
+                                     np.full((121, 121), 45., dtype=np.float32),
+                                     np.ones((121, 121), dtype=np.uint8))
+        corr = route.Corridor(fld, cell_m=1., grade_max=.11)
+        corr.forbid = np.ones((corr.m, corr.m), dtype=bool)
+        corr.forbid[59:62, :] = False
+        nodes = [(float(x), 60.) for x in range(20, 101, 2)]
+        paths = north_detour._local_detours(network, fld, corr, nodes,
+                                             6., .11, 45., (60., 70.))
+        path = next(paths, None)
+        self.assertIsNotNone(path)
+        self.assertLessEqual(min(z for x, z in path), 59.1)
+        self.assertTrue(all(58.5 < z <= 60. for x, z in path))
+        np.testing.assert_allclose([path[0], path[-1]], [nodes[0], nodes[-1]])
+
     def test_dock_turn_leaves_across_grade_and_preserves_bench(self):
         import numpy as np
         import network
