@@ -195,6 +195,62 @@ def frozen_joints(roads):
 
 
 def _dock_turns(net, corr, incoming, target, sea, width, grade, level):
+    """Try the direct bench first, then approach along the local shore normal."""
+    yield from _seaward_turns(net, corr, incoming, target, sea, width, grade, level)
+    from scipy.ndimage import gaussian_filter
+
+    start = np.asarray(incoming['nodes'][-1])
+    end = np.asarray(target)
+    datum = incoming['profile_y'][-1]
+    bench = net.BANK_LEVEL_M
+    run = abs(datum-level)/grade + 2*bench
+    if np.linalg.norm(end-start) >= run:
+        return
+    i, j = corr.cell_of(*target)
+    radius = 13
+    if min(i, j, corr.m-1-i, corr.m-1-j) < radius:
+        return
+    patch = corr.Hmin[i-radius:i+radius+1, j-radius:j+radius+1]
+    dz, dx = np.gradient(gaussian_filter(patch, 3.))
+    inland = np.array([dx[radius, radius], dz[radius, radius]])
+    norm = np.linalg.norm(inland)
+    if norm < 1e-6:
+        return
+    inland /= norm
+    corr.forbid_all_water = True
+    angles = np.deg2rad(np.arange(-180, 180, 15))
+    directions = np.column_stack((np.cos(angles), np.sin(angles)))
+    controls = start + np.repeat(directions, 4, axis=0) * np.tile(
+        [16., 25., 33., 42.], len(directions))[:, None]
+    t = np.linspace(0., 1., 81)[None, :, None]
+    offsets = footprint_offsets(width)
+    offers = []
+    for reach in (14., 28., 42.):
+        curves = ((1-t)**3*start + 3*t*(1-t)**2*controls[:, None, :]
+                  + 3*t*t*(1-t)*(end+reach*inland) + t**3*end)
+        legs = np.linalg.norm(np.diff(curves, axis=1), axis=2)
+        lengths = legs.sum(axis=1)
+        valid = (lengths >= run) & (legs.min(axis=1) > .15)
+        if not valid.any():
+            continue
+        curves = curves[valid]
+        arc = np.insert(np.cumsum(legs[valid], axis=1), 0, 0., axis=1)
+        lo, hi, inside = _rough_footprint(corr.fld, curves, offsets)
+        # Reserve both flat terminals before spending any run on grade.
+        reach_a = grade*np.maximum(0., arc-bench)
+        reach_b = grade*np.maximum(0., arc[:, -1:] - arc-bench)
+        floor = np.maximum(datum-reach_a, level-reach_b)
+        ceiling = np.minimum(datum+reach_a, level+reach_b)
+        gap = np.maximum(floor-(lo+route.CUT_FILL_MAX), hi-route.CUT_FILL_MAX-ceiling)
+        for k in np.flatnonzero(inside & (gap.max(axis=1) <= 0.)):
+            offers.append((arc[k, -1], curves[k]))
+    for _, curve in sorted(offers, key=lambda item: item[0]):
+        path = list(map(tuple, curve))
+        if net._bank_path_allowed(corr, path, None):
+            yield path
+
+
+def _seaward_turns(net, corr, incoming, target, sea, width, grade, level):
     """Leave across the incoming road, earn the descent, then face the berth."""
     from scipy.ndimage import distance_transform_edt
 
@@ -257,7 +313,9 @@ def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, fail
     """Return a fully joint- and writer-judged replacement, or retain refusal."""
     if any(failed['is_bridge']) or failed.get('arrival_contracts'):
         return None
-    if any(not dock or a['node'] != edge['b'] for a in failed.get('abutments', ())):
+    if any(not dock or not (a['node'] == edge['b'] or
+                            (a['node'] == edge['a'] and a['level_y'] == incoming['profile_y'][-1]))
+           for a in failed.get('abutments', ())):
         return None
     if type(fld) is not field.Field or incoming['nodes'][-1] != failed['nodes'][0]:
         return None
@@ -303,7 +361,8 @@ def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, fail
                     return points
                 candidate = net._build_with_chord_clearance(
                     fld, edge, corr, obstacles, census=census, joint=joint, _route_search=align)
-                if not np.array_equal(candidate['nodes'][-1], dock['xz']):
+                if (not np.array_equal(candidate['nodes'][-1], dock['xz'])
+                        or not np.array_equal(candidate['nodes'][0], incoming['nodes'][-1])):
                     continue
             else:
                 candidate = net.build_segment(fld, edge, corr, obstacles, land_only=True, fixed_pts=points,

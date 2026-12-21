@@ -176,6 +176,29 @@ class NorthSourcePreviewTests(unittest.TestCase):
         corr.forbid[corr.cell_of(107., 80.)] = True
         self.assertEqual(list(options()), [])
 
+    def test_dock_descent_can_turn_across_the_shore(self):
+        import numpy as np
+        import network
+        import north_detour
+        import route
+
+        # The seaward waypoint points east, but the usable approach is
+        # from the south. Both endpoints must retain their level runs.
+        height = np.broadcast_to(31. + .09*(90.-np.arange(161)[:, None]), (161, 161))
+        fld = network.fieldmod.Field("coast", 80., 80., 80., 1., 161,
+                                     height.astype(np.float32), np.ones_like(height, dtype=np.uint8))
+        corr = route.Corridor(fld, cell_m=1., grade_max=.11)
+        corr.forbid = np.zeros_like(corr.Hmin, dtype=bool)
+        corr.forbid[corr.cell_of(76., 90.)] = True
+        incoming = dict(nodes=[(130., 80.), (112., 80.)], profile_y=[35., 35.])
+        path = next(north_detour._dock_turns(
+            network, corr, incoming, (80., 90.), (110., 90.), 6., .11, 31.), None)
+        self.assertIsNotNone(path)
+        self.assertEqual((path[0], path[-1]), ((112., 80.), (80., 90.)))
+        self.assertGreaterEqual(np.linalg.norm(np.diff(path, axis=0), axis=1).sum(),
+                                4/.11 + 2*network.BANK_LEVEL_M)
+        self.assertTrue(network._bank_path_allowed(corr, path, None))
+
     def test_internal_fold_cannot_earn_extra_grade_distance(self):
         road = {"id": "bend", "from": "join", "width_m": 6.,
                 "nodes": [(0., 0.), (2., 0.), (4., 0.), (2.1, .2), (1., .4)]}

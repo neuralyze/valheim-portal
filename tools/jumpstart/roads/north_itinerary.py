@@ -1233,6 +1233,7 @@ def _retry_frozen_links(doc, base, segments, original, refused, fields, net,
 
         def check(road):
             _require_source_footprint(road, predecessor["nodes"][-1])
+            _require_forward_departure(road, [predecessor])
             return (not net.plan_refusal(road, pois, worldseed.seed(), fld=fld, coverage=False)
                     and {edge["a"], edge["b"]} <= net._served_nodes(road))
 
