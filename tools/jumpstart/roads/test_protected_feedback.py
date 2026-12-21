@@ -206,6 +206,55 @@ class ProtectedFeedbackTests(unittest.TestCase):
         held, _ = net._retry_authored_grade(corr, initial, build, lambda _: 'protected ground')
         self.assertGreater(measure(held), .11)
 
+    def test_protected_shelf_retry_keeps_the_longer_grade_safe_alignment(self):
+        corr = _corridor()
+        ii, jj = np.mgrid[:corr.m, :corr.m]
+        x, z = corr.x0 + jj*corr.cell_m, corr.z0 + ii*corr.cell_m
+        # The direct line cannot climb to the crest at trunk grade. The nearer
+        # shelf can, but its batter runs into a protected disc. The farther
+        # shelf needs both the grade price and the writer's stand-off.
+        corr.forbid = ~(((z == 0.) & (abs(x) <= 94.)) |
+                        (np.isin(z, [38., -48.]) & (abs(x) <= 52.)) |
+                        ((abs(x) == 52.) & (-48. <= z) & (z <= 38.)))
+        physical = corr.forbid.copy()
+        a, b = (-94., 0.), (94., 0.)
+
+        def build(*, extra_guidance=None, extra_forbid=None):
+            local = copy.copy(corr)
+            local.guidance = extra_guidance
+            if extra_forbid is not None:
+                local.forbid = corr.forbid | extra_forbid
+            points = list(local.search(a, b))
+            s = np.r_[0., np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
+            road = dict(id='shelf', cls='trunk', width_m=6., nodes=points,
+                        length_m=float(s[-1]), search_contacts=dict(a=a, b=b),
+                        crossings=[], is_bridge=[False]*len(points),
+                        profile_y=(66. - 24.*np.abs(s/s[-1] - .5)).tolist(),
+                        **{'from': 'a', 'to': 'b'})
+            return road, {}
+
+        measure = net.road_requirements.measure_ground_grade
+        direct = build()
+        self.assertGreater(measure(direct[0]), .11)
+        initial = net._retry_authored_grade(
+            corr, direct, lambda guide: build(extra_guidance=guide), lambda _: None)
+        self.assertLessEqual(measure(initial[0]), .11)
+        saved = net._PLAN_PATCHES, net._PLAN_PAD_KEEPOUTS, net._PLAN_KEEPOUTS
+        try:
+            net._PLAN_PATCHES = net._PLAN_PAD_KEEPOUTS = None
+            net._PLAN_KEEPOUTS = lambda _zones: [(0., 49., 6.)]
+            result, _ = net.water_route(
+                corr.fld, corr, *initial, build=build, refusal=lambda _: None)
+            self.assertGreater(result['writer_water']['as_routed']['steps'], 0)
+            self.assertEqual(result['writer_water']['verdict'], 'CLEAR')
+            self.assertLessEqual(measure(result), .11)
+            self.assertIn((0., -48.), result['nodes'])
+            self.assertEqual(result['search_contacts'], initial[0]['search_contacts'])
+            np.testing.assert_array_equal(corr.forbid, physical)
+            self.assertIsNone(corr.guidance)
+        finally:
+            net._PLAN_PATCHES, net._PLAN_PAD_KEEPOUTS, net._PLAN_KEEPOUTS = saved
+
     def test_water_recovery_can_move_past_a_grade_pinch_and_incompatible_deck(self):
         corr = _corridor()
         ii, jj = np.mgrid[:corr.m, :corr.m]

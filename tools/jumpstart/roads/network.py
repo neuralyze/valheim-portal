@@ -5482,6 +5482,19 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
             metadata = cur_seg["bank_contacts"]
             if metadata["geometry_sha256"] == _bank_contact_geometry(cand):
                 cand["bank_contacts"] = copy.deepcopy(metadata)
+        retry_kw: dict = {}
+
+        def one(extra_guidance):
+            if extra_guidance is None and arrival_error is not None:
+                raise arrival_error
+            retry_kw.clear()
+            retry_kw.update(kw)
+            prior = kw.get("extra_guidance")
+            retry_kw["extra_guidance"] = (
+                extra_guidance if prior is None else prior
+                if extra_guidance is None else prior + extra_guidance)
+            return build(**retry_kw)
+
         why = refusal(cand)
         if fixed_pts is None and (
                 why == "self_adjacency" or _owned_profile_hint(cand) is not None):
@@ -5489,20 +5502,6 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
             # a rigid crossing beside a held bank. Re-search that measured
             # conflict without losing accumulated water/span guidance.
             original = cand
-            original_joint = j
-            retry_kw: dict = {}
-
-            def one(extra_guidance):
-                if extra_guidance is None and arrival_error is not None:
-                    raise arrival_error
-                retry_kw.clear()
-                retry_kw.update(kw)
-                prior = kw.get("extra_guidance")
-                retry_kw["extra_guidance"] = (
-                    extra_guidance if prior is None else prior
-                    if extra_guidance is None else prior + extra_guidance)
-                return build(**retry_kw)
-
             try:
                 cand, j = adjacency_reroute(
                     corr, one, initial=(cand, j) if arrival_error is None else None,
@@ -5515,6 +5514,15 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
             why = refusal(cand)
         if why is None:
             why = _grade_preservation_refusal(best["seg"], cand)
+            if why and fixed_pts is None and best["seg"].get("authored_grade_reroute"):
+                # The stand-off can rediscover the short, overgrade line.
+                # Price that line in the new mask, keeping the same contacts
+                # and carrying the winning price into later alignment rounds.
+                original = cand
+                cand, j = _retry_authored_grade(corr, (cand, j), one, refusal)
+                if cand is not original:
+                    kw.update(retry_kw)
+                    why = None
         if why is not None:
             tried.append({"by": by, "refused_by_plan": why,
                           "length_m": cand["length_m"]})
