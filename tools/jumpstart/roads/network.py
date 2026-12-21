@@ -3538,13 +3538,8 @@ def _build_segment_once(fld, edge: dict, corr: routemod.Corridor, pois: list,
     # IS the pinch that matching widths exists to avoid.
     width_m = float(edge.get("width_m") or WIDTH_M[cls])
     half_w = width_m / 2.0
-    # A per-edge override exists for exactly one situation: a short ramp from
-    # high ground down onto a bridge deck whose height Crossings owns.  The
-    # portal hall stands 6.8 m above the S2 abutment 30 m away, so no 12 %
-    # profile reaches it and the interval propagation PROVES that (2 stations
-    # infeasible).  Lengthening a 30 m spur into a 60 m switchback to save 10 %
-    # of grade on a bridge approach is worse for the operator than a short ramp.
-    # Overrides are recorded per segment and are never silent.
+    # Regenerated approaches start at class grade. A previous world's ramp
+    # length and elevation difference say nothing about the current banks.
     g_max = float(edge.get("grade_max") or routemod.GRADE[cls])
     ladder = [g_max] + [g for g in (routemod.GRADE["spur"],
                                     routemod.GRADE["mountain"],

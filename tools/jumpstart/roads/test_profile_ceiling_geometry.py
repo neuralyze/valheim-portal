@@ -13,6 +13,17 @@ import ribbon as R
 
 
 class ProfileCeilingGeometryTests(unittest.TestCase):
+    def test_regenerated_bridge_spur_fits_rolling_ground_at_class_grade(self):
+        edge = next(e for e in N.specmod.EDGES if e["id"] == "S1-portalhub-brgs2")
+        nodes = {edge["a"]: N.specmod.NODES["west"], edge["b"]: N.specmod.NODES["east"]}
+        x = np.arange(self.field.n) - self.field.n / 2 + .5
+        self.field.h[:] = 50. + 3. * np.sin(x / 12.)
+        corridor = N.routemod.Corridor(self.field, cell_m=1., grade_max=N.routemod.GRADE[edge["cls"]])
+        with patch.object(N.specmod, "NODES", nodes):
+            road = N.build_segment(self.field, edge, corridor, [], census=None,
+                                   fixed_pts=self.points)
+        self.assertLessEqual(road["grade_max_measured"], N.routemod.GRADE[edge["cls"]] + 1e-6)
+
     def setUp(self):
         n = 512
         axis = np.arange(n, dtype=float) - n / 2 + .5

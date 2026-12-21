@@ -213,16 +213,7 @@ EDGES: list[dict] = [
     {"id": "T3-temple-meadhall", "a": "temple", "b": "meadhall", "cls": "trunk", "pri": 1},
     {"id": "T4-meadhall-stathub", "a": "meadhall", "b": "stathub", "cls": "trunk", "pri": 1},
     {"id": "T5-temple-dockshore", "a": "temple", "b": "dockshore", "cls": "trunk", "pri": 1},
-    {"id": "S1-portalhub-brgs2", "a": "portalhub", "b": "brg-s2-e", "cls": "spur", "pri": 1,
-     "grade_max": 0.25,
-     "why": "30 m ramp from the portal hall down onto the S2 bridge deck. The hall "
-            "stands 6.8 m above the abutment 30 m away, so no 12 % profile reaches "
-            "it -- interval propagation PROVED 2 stations infeasible at 12 %. The "
-            "measured requirement is 22 %, which is under the network's 25 % ceiling "
-            "and less than a third of the 38 deg (78 %) angle at which "
-            "Character::GetSlideAngle makes a player slide. A short bridge ramp is "
-            "the right answer here; a 60 m switchback to save 10 % of grade over 30 m "
-            "is worse for someone on foot."},
+    {"id": "S1-portalhub-brgs2", "a": "portalhub", "b": "brg-s2-e", "cls": "spur", "pri": 1},
     # priority 2 -- spawn island reach
     {"id": "T6-stathub-northcape", "a": "stathub", "b": "northcape", "cls": "trunk", "pri": 2},
     {"id": "S2-stathub-eastlobe", "a": "stathub", "b": "eastlobe", "cls": "spur", "pri": 2},
