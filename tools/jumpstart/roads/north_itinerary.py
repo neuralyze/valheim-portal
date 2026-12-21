@@ -1947,10 +1947,17 @@ def _departure_ground(doc, fields, segments, net, foot):
         except ValueError as exc:
             failures.append(str(exc))
             continue
-        if net.final_verdict(verdict) != "CLEAR":
-            failures.append(net.water_public(verdict))
+        public = net.water_public(verdict) | net.judged_public(verdict)
+        final = net.final_verdict(public)
+        if final != "CLEAR":
+            failures.append(public)
             continue
-        road.update(lighthouse_pad=pad, writer_water=net.water_public(verdict))
+        road.update(lighthouse_pad=pad, writer_water={
+            **public, "after_junction": public, "final_verdict": final})
+        if verdict.get("collar") is False:
+            road["connection_collar"] = False
+        else:
+            road.pop("connection_collar", None)
         terminal["lighthouse_pad"] = pad
         return
     raise ValueError(f"no writable lighthouse seat: {len(failures)} attempts; {failures[:3]}")
