@@ -37,6 +37,20 @@ def plain_graph(field, cls):
 
 
 class LandingReuseTests(unittest.TestCase):
+    def test_occupied_pier_is_rejected_before_requesting_road_terrain(self):
+        fields = constructed_coast()
+        requirement = dict(id='station', anchor='source', kind='jetty',
+                           cls='spur', width_tiles=2)
+        nodes = {'source': dict(xz=(0., -40.), patch='coast', island='spawn')}
+        first = S.solve_site(requirement, nodes, fields, graph_factory=plain_graph)
+        x, z = first['root']
+        for bounds in ([x-1, x+1, z-1, z+1], [x-50, x+50, z+5, z+6]):
+            with (patch.object(S, '_shore_candidates', return_value=([(x, z)], None)),
+                  patch.object(S, 'road_preview', side_effect=AssertionError('occupied dock requested terrain')),
+                  self.assertRaises(S.ShoreSearchRefusal)):
+                S.solve_site(requirement, nodes, fields, graph_factory=plain_graph,
+                             occupied=[dict(occupied_bounds=bounds)])
+
     def test_generated_landing_work_is_bounded_across_actual_hull_retries(self):
         fields = constructed_coast()
         counts = Counter()

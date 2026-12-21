@@ -704,7 +704,7 @@ def _profile_road_preview(surf, sampler, routed, width_m, level_y, level, eviden
 
 
 def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
-               component=None, anchor_override=None, accept=None, complete=None,
+               component=None, anchor_override=None, accept=None, complete=None, occupied=(),
                progress=None, native_preview=None, pad_keepouts=None,
                resume_scope=None, search_notes=None, ferry_coast=None, _ferry_roots=None):
     """Search ALL measured same-component shoreline samples, not a pinned seed."""
@@ -721,7 +721,7 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
             try:
                 return solve_site(dict(requirement, vessel=vessel), nodes, fields,
                     graph_factory=graph_factory, surface=surface, component=component,
-                    anchor_override=anchor_override, accept=accept, complete=complete,
+                    anchor_override=anchor_override, accept=accept, complete=complete, occupied=occupied,
                     progress=progress, native_preview=native_preview,
                     pad_keepouts=pad_keepouts, resume_scope=resume_scope,
                     search_notes=search_notes, ferry_coast=ferry_coast)
@@ -856,7 +856,8 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
     checkpoint_roots = getattr(progress, "search_roots", None)
     checkpoint_lengths = None
     if resume_scope is not None and checkpoint_roots is not None and surface is None:
-        ordered = checkpoint_roots([resume_scope, requirement, node, anchor, fld.id],
+        ordered = checkpoint_roots([resume_scope, requirement, node, anchor, fld.id,
+                                    [site["occupied_bounds"] for site in occupied]],
                                    roots, rejected, notes)
         checkpoint_contact = getattr(progress, "preview_contact", None)
         checkpoint_lengths = getattr(progress, "search_lengths", None)
@@ -868,6 +869,13 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
     for root_index, (root, reached) in ordered:
         if not reached:
             rejected["road"] += 1
+            continue
+        # Jetty station zero straddles the root at every heading. A slip
+        # uses offset fingers, so only judge it by the actual pieces below.
+        if occupied and requirement["kind"] != "slip" and any(
+                left < root[0] < right and bottom < root[1] < top
+                for left, right, bottom, top in (s["occupied_bounds"] for s in occupied)):
+            rejected["hull"] += 1
             continue
         rays = (ShoreRays(surf, root, A._unit, W.WATER_LEVEL,
                           batch=surf.sample_points)
@@ -950,6 +958,7 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                 geometry = dict(requirement, root=list(root), bearing=float(bearing),
                                 length_m=float(length), inner_width_m=inner)
                 structure = None
+                bounds = None
                 try:
                     if measured_hull and depths:
                         # No road can recover this fixed design's measured
@@ -959,6 +968,12 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                             structure = select_foundation(geometry, bed, level_y=level)
                         except MissingGeneratedCoverage:
                             pass
+                        if occupied and structure is not None:
+                            bounds = occupied_bounds(structure[1], dict(
+                                prefab=vessel, x=bx, z=bz, yaw=float(bearing)))
+                            if not clears_sites({"occupied_bounds": bounds}, occupied):
+                                rejected["hull"] += 1
+                                continue
                     if key not in road_cache:
                         road_cache[key] = road_preview(
                             graph, surf, node, root, bearing, width, level_y=level,
@@ -1006,7 +1021,10 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                     continue
                 candidate["boat_clearance"] = clearance
                 candidate["road_preview"] = road_cache[key]
-                candidate["occupied_bounds"] = occupied_bounds(pieces, candidate["boat"])
+                candidate["occupied_bounds"] = bounds or occupied_bounds(pieces, candidate["boat"])
+                if bounds is None and not clears_sites(candidate, occupied):
+                    rejected["hull"] += 1
+                    continue
                 candidate.update(rail_metadata(pieces))
                 if complete is not None:
                     candidate["rendered_component"] = complete.at(*root)
@@ -1052,7 +1070,7 @@ def derive(nodes, fields, *, ferry_search, complete, progress=None,
         site = completed.get(requirement["id"])
         if site is None:
             site = solve_site(requirement, nodes, fields, complete=complete,
-                accept=lambda candidate: clears_sites(candidate, sites),
+                occupied=sites,
                 progress=progress, native_preview=native_preview,
                 pad_keepouts=pad_keepouts, resume_scope="ordinary-shore")
             if progress is not None:

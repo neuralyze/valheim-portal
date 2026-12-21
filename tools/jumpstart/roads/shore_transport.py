@@ -772,8 +772,6 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
         source_notes = {}
 
         def accept_source(source):
-            if not S.clears_sites(source, occupied):
-                return False
             offered = False
             for inland_anchor, local_root in _inland_access(
                     far_graph, protected_graph, xs, zs, order, ranked):
@@ -833,7 +831,7 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
             return False
 
         try:
-            S.solve_site(source_req, nodes, fields, accept=accept_source,
+            S.solve_site(source_req, nodes, fields, accept=accept_source, occupied=occupied,
                          complete=complete, progress=progress,
                          native_preview=native_preview, pad_keepouts=pad_keepouts,
                          resume_scope=source_scope, search_notes=source_notes,
