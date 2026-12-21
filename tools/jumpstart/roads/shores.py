@@ -703,7 +703,7 @@ def _profile_road_preview(surf, sampler, routed, width_m, level_y, level, eviden
 def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                component=None, anchor_override=None, accept=None, complete=None,
                progress=None, native_preview=None, pad_keepouts=None,
-               resume_scope=None, search_notes=None):
+               resume_scope=None, search_notes=None, ferry_coast=None):
     """Search ALL measured same-component shoreline samples, not a pinned seed."""
     # A resume scope binds the entire deterministic search, including any
     # supplied graph factory. Callers with an unbound graph must omit it.
@@ -721,7 +721,7 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                     anchor_override=anchor_override, accept=accept, complete=complete,
                     progress=progress, native_preview=native_preview,
                     pad_keepouts=pad_keepouts, resume_scope=resume_scope,
-                    search_notes=search_notes)
+                    search_notes=search_notes, ferry_coast=ferry_coast)
             except SystemExit as exc:
                 failures.append(dict(vessel=vessel, reason=str(exc)))
         raise SystemExit(f"REFUSING {requirement['id']}: every measured large Odin vessel/shore alternative failed: {failures}")
@@ -784,6 +784,8 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                                       component=component, component_mask=component_mask)
     if not candidates:
         raise ShoreSearchRefusal(f"REFUSING {requirement['id']}: no measured shoreline on the required land component within {SEARCH_RADIUS_M:g}m of {anchor_id}; site requirement retained")
+    if ferry_coast is not None:
+        candidates = ferry_coast.order(fld, candidates, anchor, width)
     surf = surface or GeneratedSurface(fields)
     xs, zs = np.asarray(candidates).T
     source_approaches = None

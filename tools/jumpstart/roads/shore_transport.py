@@ -97,20 +97,24 @@ def _source_reach(graph, anchor, xs, zs):
     The largest component is not necessarily the destination island. Reusing its
     label as a ferry test would mark every smaller legitimate destination absent.
     """
-    corr = graph.corr
     source = _source_cell(graph, anchor)
     if source is None:
         return np.zeros(xs.shape, dtype=bool)
-    target_label = graph.lab[source]
+    return _root_labels(graph, xs, zs) == graph.lab[source]
+
+
+def _root_labels(graph, xs, zs):
+    """Allowed snapped road component per root; zero is a valid label."""
+    corr = graph.corr
     i = np.rint((zs - corr.z0) / corr.cell_m).astype(int)
     j = np.rint((xs - corr.x0) / corr.cell_m).astype(int)
     inside = (i >= 0) & (j >= 0) & (i < corr.m) & (j < corr.m)
-    reached = np.zeros(xs.shape, dtype=bool)
+    labels = np.full(xs.shape, -1, dtype=np.intp)
     ii, jj = i[inside], j[inside]
     pi, pj = graph.si[ii, jj], graph.sj[ii, jj]
-    reached[inside] = ((graph.dist[ii, jj] * corr.cell_m <= graph.snap_m)
-        & graph.ok[pi, pj] & (graph.lab[pi, pj] == target_label))
-    return reached
+    allowed = (graph.dist[ii, jj] * corr.cell_m <= graph.snap_m) & graph.ok[pi, pj]
+    labels[inside] = np.where(allowed, graph.lab[pi, pj], -1)
+    return labels
 
 
 def _vessel_clearance(vessel):
@@ -580,6 +584,56 @@ def _measure_docked_pair(source, far, fields, surface, occupied, propose, seed, 
     return destination, pair, proof
 
 
+class _FerryCoast:
+    """Order proposals, never certify passage or discard an inland sea."""
+
+    def __init__(self, complete, vessel):
+        field = complete.field
+        need, beam = _vessel_clearance(vessel)
+        stride = max(1, round(4. / field.step))
+        self.pitch = stride * field.step
+        self.origin = np.array([field.x0, field.z0])
+        wet = field.heights[::stride, ::stride] <= 30. - need
+        axis = np.arange(0, field.n, stride)
+        x2 = field.world_x(axis)**2
+        z2 = field.world_z(axis)**2
+        for start in range(0, len(axis), 256):
+            wet[start:start+256] &= z2[start:start+256, None] + x2 <= complete.radius_m**2
+        labels, _ = ndimage.label(ndimage.binary_erosion(wet, iterations=max(1, int(beam/self.pitch))))
+        sizes = np.bincount(labels.ravel())
+        self.sea = labels == sizes[1:].argmax()+1 if len(sizes) > 1 else wet
+
+    def order(self, field, roots, anchor, width):
+        import route
+        from scipy.spatial import cKDTree
+
+        points = np.asarray(roots)
+        j, i = np.rint((points-self.origin)/self.pitch).astype(int).T
+        margin = math.ceil(96/self.pitch)
+        top, left = max(0, i.min()-margin), max(0, j.min()-margin)
+        rows, cols = np.nonzero(self.sea[top:i.max()+margin+1, left:j.max()+margin+1])
+        if not len(rows):
+            return roots
+        water = np.column_stack((cols+left, rows+top))*self.pitch + self.origin
+        distance, _ = cKDTree(water).query(points)
+        x, z = points.T
+        i = np.rint((z-field.z0)/field.step).astype(int)
+        j = np.rint((x-field.x0)/field.step).astype(int)
+        height = field.heights[i, j]
+        radius = route.footprint_half_m(width)
+        # A dry cap with gentle crossfall near deep water is a better first
+        # proposal than the nearest point on a cliff or an enclosed lake.
+        low, high = height.copy(), height.copy()
+        for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            step = int(radius / field.step)
+            h = field.heights[i+step*dz, j+step*dx]
+            low = np.minimum(low, h)
+            high = np.maximum(high, h)
+        cost = (distance + 18*np.abs(height-31.) + 5*(high-low)
+                + 30*(low < 30.) + .04*np.linalg.norm(points-anchor, axis=1))
+        return [roots[k] for k in np.argsort(cost, kind="stable")]
+
+
 def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
                native_preview=None, pad_keepouts=None):
     """Both endpoint/road populations use component-complete rendered identity.
@@ -601,6 +655,7 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
     source_req = dict(next(r for r in S.REQUIREMENTS if r["node"] == "ferry-east"))
     failures = []
     propose_water_route = _water_router(complete.field, S.VESSEL, radius_m=complete.radius_m)
+    coast = _FerryCoast(complete, S.VESSEL)
     for requirement in search:
         fid = requirement["search_patch"]
         if fid not in fields:
@@ -633,7 +688,18 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
             field.half, field.step, field.n, field.heights, field.biomes), cls="spur")
         width_tiles = 2
         protected_graph = native_preview._protected_anchor_graph(far_graph, width_tiles * 2.0)
+        # The search centre and measured island are fixed across nominations.
+        # Only the unprotected graph judges initial reach, even when pads
+        # nominate two distinct anchors in the same original component.
+        roots, _ = S._shore_candidates(field, probe, component_mask=destination,
+            landing_half_m=S.route.footprint_half_m(width_tiles * 2.0))
+        reachable_labels = set(np.unique(_root_labels(far_graph, *np.asarray(roots).T))) if roots else set()
         for inland_anchor in _destination_anchors(far_graph, protected_graph, xs, zs, order):
+            cell = _source_cell(far_graph, inland_anchor)
+            if cell is None or far_graph.lab[cell] not in reachable_labels:
+                failures.append(dict(component=fine_label, anchor=inland_anchor,
+                    reason="no reachable destination shoreline", road=len(roots), aim_evaluations=0))
+                continue
             far_id = "ferry-eastisle-inland"
             far_nodes = dict(nodes, **{far_id: dict(xz=inland_anchor,
                 patch=fid, island=f"ferry-component-{fine_label}",
@@ -653,6 +719,9 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
                     return False
                 far_notes = {}
                 def accept_far(far):
+                    # Persist with exhausted roots/lengths. Even an occupancy
+                    # refusal could change when the departure moves.
+                    far_notes["offered_to_pair"] = True
                     if not S.clears_sites(far, [*occupied, source]):
                         return False
                     surface = S.GeneratedSurface(fields)
@@ -680,16 +749,21 @@ def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
                                  resume_scope=[source_scope, source["root"], source["bearing"],
                                                source["length_m"], source["occupied_bounds"],
                                                S.deck_level(source)],
-                                 search_notes=far_notes)
+                                 search_notes=far_notes, ferry_coast=coast)
                     return True
                 except S.ShoreSearchRefusal as exc:
                     source_notes["passage"] = far_notes.get("passage", str(exc))
+                    if not far_notes.get("offered_to_pair"):
+                        # No candidate reached any departure-dependent test.
+                        # A different source cannot change this local refusal.
+                        raise
                     return False
             try:
                 S.solve_site(src_req, nodes, fields, accept=accept_source,
                              complete=complete, progress=progress,
                              native_preview=native_preview, pad_keepouts=pad_keepouts,
-                             resume_scope=source_scope, search_notes=source_notes)
+                             resume_scope=source_scope, search_notes=source_notes,
+                             ferry_coast=coast)
                 return [selected["source"], selected["far"]]
             except S.ShoreSearchRefusal as exc:
                 failures.append(dict(component=fine_label, fine_component=fine_label,
