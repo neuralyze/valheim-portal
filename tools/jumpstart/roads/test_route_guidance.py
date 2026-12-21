@@ -36,6 +36,24 @@ def path_cost(corr, path):
 
 
 class RouteGuidanceTests(unittest.TestCase):
+    def test_diagonal_stations_only_enter_the_diagonal_cells(self):
+        import network
+
+        corr = corridor()
+        corr.x0, corr.z0 = -2000., -50.
+        mask = np.ones((corr.m, corr.m), dtype=bool)
+        np.fill_diagonal(mask, False)
+        path = [corr.cell_world(k, k) for k in range(6)]
+        stations = network._owned_approach_stations(path)
+        for points in (stations, stations[::-1]):
+            self.assertFalse(network._route_crosses_forbid(corr, points, mask))
+        # A real offset to either side must still trip the protection.
+        for shift in (-1e-7, 1e-7):
+            shifted = [(x + shift, z) for x, z in stations]
+            self.assertTrue(network._route_crosses_forbid(corr, shifted, mask))
+        mask[2, 2] = True
+        self.assertTrue(network._route_crosses_forbid(corr, stations, mask))
+
     def test_default_none_and_assignment_validation(self):
         corr = corridor()
         self.assertIsNone(corr.guidance)

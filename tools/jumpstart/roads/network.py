@@ -2775,9 +2775,16 @@ def _route_crosses_forbid(corr, points, extra_forbid):
                   if i != end_i else math.inf)
             tj = ((corr.x0 + (j + .5 * dj) * cell_m - x) / (end_x - x)
                   if j != end_j else math.inf)
-            if ti <= tj:
+            # Interpolated diagonal stations can round differently on each
+            # axis. Compare the corner miss in metres, not a fixed fraction
+            # of the chord, so long chords cannot skip a real side cell.
+            corner = (i != end_i and j != end_j and ti != tj
+                      and abs(ti - tj) * max(abs(end_x - x), abs(end_z - z))
+                      <= 4 * math.ulp(max(abs(x), abs(z), abs(end_x), abs(end_z),
+                                          abs(corr.x0), abs(corr.z0), cell_m)))
+            if ti <= tj or corner:
                 i += di
-            if tj <= ti:
+            if tj <= ti or corner:
                 j += dj
             if (base is not None and base[i, j]) or (extra_forbid is not None and extra_forbid[i, j]):
                 return True
