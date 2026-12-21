@@ -162,16 +162,16 @@ def pad_bill(f: Field, x: float, z: float, width_m: float, depth_m: float,
         raise ValueError(f"pad at ({x}, {z}) is outside patch {f.id}")
     iz0, ix0 = f.idx(x - reach, z - reach)
     iz0, ix0 = max(iz0, 0), max(ix0, 0)
-    zz, xx = np.meshgrid(
-        (np.arange(hz.shape[0]) + iz0) * f.step + f.z0,
-        (np.arange(hz.shape[1]) + ix0) * f.step + f.x0, indexing="ij")
-    a = math.radians(yaw_deg)
-    ca, sa = math.cos(a), math.sin(a)
-    dx, dz = xx - x, zz - z
-    # Into the pad's own frame: the inverse rotation of the body's yaw.
-    lx = dx * ca + dz * sa
-    lz = -dx * sa + dz * ca
-    inside = (np.abs(lx) <= half_w) & (np.abs(lz) <= half_d)
+    dx = (np.arange(hz.shape[1]) + ix0) * f.step + f.x0 - x
+    dz = ((np.arange(hz.shape[0]) + iz0) * f.step + f.z0 - z)[:, None]
+    if yaw_deg == 0:
+        inside = (np.abs(dx) <= half_w) & (np.abs(dz) <= half_d)
+    else:
+        # Into the pad's own frame: the inverse rotation of the body's yaw.
+        a = math.radians(yaw_deg)
+        ca, sa = math.cos(a), math.sin(a)
+        inside = ((np.abs(dx * ca + dz * sa) <= half_w)
+                  & (np.abs(-dx * sa + dz * ca) <= half_d))
     win = hz[inside]
     if win.size == 0:
         raise ValueError(f"pad at ({x}, {z}) covers no samples")

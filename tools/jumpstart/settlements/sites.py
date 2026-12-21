@@ -476,6 +476,25 @@ class Picker:
             self.wdist[pid] = water_distance(self.fields[pid])
         return self.wdist[pid]
 
+    def _water_at(self, pid: str, iz: int, ix: int) -> float:
+        """Find the nearest wet sample without a world-sized distance raster."""
+        if pid in self.wdist:
+            return float(self.wdist[pid][iz, ix])
+        f = self.fields[pid]
+        radius = 32
+        while radius < f.n:
+            z0, x0 = max(0, iz-radius), max(0, ix-radius)
+            rows, cols = np.nonzero(
+                f.h[z0:iz+radius+1, x0:ix+radius+1] <= T.WATER_LEVEL_M)
+            if len(rows):
+                squared = ((rows + (z0-iz))**2 + (cols + (x0-ix))**2).min()
+                # A closer sample outside the square is impossible only when
+                # the measured circle fits inside it.
+                if squared <= radius**2:
+                    return float(np.float32(math.sqrt(squared) * f.step))
+            radius *= 2
+        return float(self.water(pid)[iz, ix])
+
     def _site(self, kind: str, blk: Block, iz: int, ix: int, pad_w: float,
               pad_d: float, search_m: float, rise_radius: float,
               yaw_deg: float = 0.0, clearance_half_diag_m: float | None = None,
@@ -499,12 +518,16 @@ class Picker:
         px, pz = pad["x"], pad["z"]
         halfdiag = (math.hypot(pad_w, pad_d) / 2 if fixed_hd is None else fixed_hd)
         iz1, ix1 = f.idx(px, pz)
-        rise = float(win_rise(blk, rise_radius)[iz, ix])
+        # The minimum over a clipped window equals the edge-padded minimum.
+        # A single selected pad does not need a new whole-window rise raster.
+        r = int(round(2 * rise_radius / blk.step)) // 2
+        low = blk.hmin[max(0, iz-r):iz+r+1, max(0, ix-r):ix+r+1].min()
+        rise = float(blk.hmean[iz, ix] - low)
         return Site(
             kind=kind, x=round(px, 1), z=round(pz, 1), patch=f.id,
             ground_y=round(float(f.h[iz1, ix1]), 2), biome=f.biome_at(px, pz),
             pad=pad, rise_m=round(rise, 1),
-            dist_water_m=round(float(self.water(f.id)[iz1, ix1]), 1),
+            dist_water_m=round(self._water_at(f.id, iz1, ix1), 1),
             dist_spawn_m=round(math.hypot(px - self.loc.spawn[0], pz - self.loc.spawn[1]), 1),
             nearest_location=self.loc.nearest(px, pz),
             notes={"clearance_half_diagonal_m": round(halfdiag, 1),
