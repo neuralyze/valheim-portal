@@ -31,6 +31,19 @@ def _corridor():
 
 
 class ProtectedFeedbackTests(unittest.TestCase):
+    def test_submerged_chord_bank_extends_without_consuming_the_next_span(self):
+        pts = [(float(i), 0.) for i in range(40)]
+        arc = np.arange(len(pts), dtype=float)
+        detected = [dict(stations=[5, 10]), dict(stations=[17, 23])]
+        free, windows = net.crossing_windows(pts, arc, detected)
+        low = np.full(len(pts), net.WATER_LEVEL + 1.)
+        low[11] = net.WATER_LEVEL - .25
+        self.assertFalse(free[12])
+        free, adjusted = net._extend_wet_banks(pts, arc, detected, windows, low, 12)
+        self.assertTrue(free[12])
+        self.assertEqual(adjusted[0][1:3], (4, 15))
+        self.assertEqual(adjusted[1][1:3], (16, 24))
+
     def test_descent_follows_low_shelf_without_forbidding_high_ground(self):
         corr = _corridor()
         ii, jj = np.mgrid[:corr.m, :corr.m]

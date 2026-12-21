@@ -501,6 +501,20 @@ def crossing_windows(pts, s, detected: list[dict]):
     return free, windows
 
 
+def _extend_wet_banks(pts, s, detected, windows, low, extension):
+    """Move only submerged chord ends inland, never into the next crossing."""
+    for i, (crossing, ia, ib, _, _) in enumerate(windows):
+        first, last = crossing["stations"]
+        if low[ia] < WATER_LEVEL and ia:
+            limit = windows[i - 1][0]["stations"][1] + 2 if i else 0
+            first = min(first, max(limit + 1, first - extension))
+        if low[ib] < WATER_LEVEL and ib < len(pts) - 1:
+            limit = windows[i + 1][1] - 1 if i + 1 < len(windows) else len(pts) - 1
+            last = max(last, min(limit - 1, last + extension))
+        crossing["stations"] = [first, last]
+    return crossing_windows(pts, s, detected)
+
+
 def disjoint_windows(wins: list[list[int]]) -> list[list[int]]:
     """Straightening ranges for windows given as `[lo, hi, core_lo, core_hi]`,
     one per window in input order.  Any two of them share no station except
@@ -1761,7 +1775,8 @@ def tracked_build(build, base: dict | None):
     used: dict[int, dict] = {}
 
     def wrapped(*, extra_forbid=None, extra_guidance=None, trim=None, ceiling=None,
-                fixed_pts=None, trim_applied=False, bank_contacts_excluded=None):
+                fixed_pts=None, trim_applied=False, bank_contacts_excluded=None,
+                _bank_extension=0):
         b_ef, b_tr = base.get("extra_forbid"), base.get("trim")
         ef = (extra_forbid if b_ef is None else b_ef if extra_forbid is None
               else b_ef | extra_forbid)
@@ -1775,10 +1790,15 @@ def tracked_build(build, base: dict | None):
         # geometry already contains the trim and must not be sliced again.
         contact_kw = ({"bank_contacts_excluded": bank_contacts_excluded}
                       if bank_contacts_excluded is not None else {})
+        extension = _bank_extension or base.get("_bank_extension", 0)
+        if extension and fixed_pts is None:
+            contact_kw["_bank_extension"] = extension
         rec, j = build(extra_forbid=ef, extra_guidance=eg, trim=tr,
                        ceiling=ceiling, fixed_pts=fixed_pts,
                        trim_applied=trim_applied, **contact_kw)
         used[id(rec)] = {"extra_forbid": ef, "extra_guidance": eg, "trim": tr}
+        if extension:
+            used[id(rec)]["_bank_extension"] = extension
         return rec, j
     wrapped.used = used
     return wrapped
@@ -2085,6 +2105,7 @@ def _measure_writer_water(seg, patches, zones, pads, discs, placed):
         "_feet": feet,
         "_keepout": keepout_standoff_seeds(keepout_faces, discs),
         "_protected_toes": [r["taken_xz"] for r in keep_rows],
+        "_rim_rows": rows,
     }
 
 
@@ -3922,6 +3943,13 @@ def _build_segment_once(fld, edge: dict, corr: routemod.Corridor, pois: list,
         # Geometry second: straighten the proposed crossing and declared-bank
         # windows, then retain only a candidate preserving its owned stations.
         free, windows = crossing_windows(pts, s, detected)
+        if fixed_pts is None and windows and edge.get("_bank_extension"):
+            provisional, _ = straighten_windows(
+                pts, s, windows, abut_windows, preserve_bank_geometry=bool(owned_paths))
+            low, _, off = transverse_window(fld, provisional, width_m)
+            if not off:
+                free, windows = _extend_wet_banks(
+                    pts, s, detected, windows, low, edge["_bank_extension"])
         if fixed_pts is None:
             # Costs follow the actual searched trace, never its new chord.
             for crossing, first, last, _wa, _wb in windows:
@@ -5570,8 +5598,64 @@ def _pad_bank_transition(corr, road, build, refusal, read, reach):
                 (x, z, reach + road["width_m"]) for x, z in reading["_protected_toes"]))
 
 
+def _dry_bank_detour(corr, road, reading, build, refusal, read):
+    """Reprice successive refused rims, then seat the deck beyond wet chord ends."""
+    from scipy.ndimage import distance_transform_edt
+    import profile_refit
+    import ribbon
+
+    climb = _bank_climb_guidance(corr, road)
+    if climb is None:
+        return None
+    width = float(road["width_m"])
+    clear = np.ones(corr.Hmax.shape, dtype=bool)
+    # Include a full level landing, the carriageway and one routing cell
+    # beyond the wet footprint. Rebuild all chord and span checks afterwards.
+    extension_stations = math.ceil((BANK_LEVEL_M + width + corr.cell_m) / STATION_M)
+    for extension in (0, extension_stations):
+        changed = False
+        from itertools import chain
+        for x, z, *_ in chain(reading["_seeds"], reading["_keepout"]):
+            cell = corr.cell_of(x, z)
+            if clear[cell]:
+                clear[cell] = False
+                changed = True
+        if not changed:
+            break
+        distance = distance_transform_edt(clear) * corr.cell_m
+        guide = climb + 180. * np.maximum(0., 1. - distance / (4 * width))
+        try:
+            trial, state = build(extra_guidance=guide, _bank_extension=extension)
+        except (ValueError, OverflowError):
+            break
+        if (trial.get("terminal_owners") != road["terminal_owners"]
+                or not np.array_equal(np.asarray(trial["nodes"])[[0, -1]],
+                                      np.asarray(road["nodes"])[[0, -1]])
+                or refusal(trial) is not None
+                or road_requirements.ground_grade_refusal(
+                    road_requirements.measure_ground_grade(trial), road["cls"])):
+            break
+        reading = read(trial)
+        rows = reading.get("_rim_rows")
+        if rows and not reading["keepout_steps"] and not reading["pad_steps"]:
+            claims = ribbon.rim_claims(trial, rows, [""] * len(rows),
+                                       routemod._junction().SLIDE_PER_M, width / 2)
+            proposal = profile_refit.refit_native_profile(trial, claims)
+            if proposal["feasible"]:
+                profile_refit.accept_native_profile(trial, proposal)
+                state["y0"] = np.asarray(trial["profile_y"])
+                if (refusal(trial) is not None or road_requirements.ground_grade_refusal(
+                        road_requirements.measure_ground_grade(trial), road["cls"])):
+                    break
+                reading = read(trial)
+        if (not _water_score(reading) and reading["_judged"]["verdict"] == "CLEAR"
+                and not reading["arrival_failures"]):
+            return trial, state, reading
+    return None
+
+
 def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
-                     build, refusal, _read_water=None) -> tuple[dict, dict]:
+                     build, refusal, _read_water=None, dry_banks=False) -> tuple[dict, dict]:
     """Route this leg so the writer need not refuse its batter into water.
 
     ASKED OF THE WRITER FIRST (`writer_water`).  A leg the writer would lay
@@ -5606,6 +5690,19 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
     half = routemod.footprint_half_m(float(seg["width_m"]))
     read_water = writer_water if _read_water is None else _read_water
     ww0 = read_water(seg, fld)
+    if (dry_banks and _WET_REMEDY == "alignment" and ww0.get("_seeds")
+            and seg.get("terminal_owners") and seg.get("crossings")
+            and seg.get("native_profile_model") and ww0["_judged"]["steps"]):
+        detour = _dry_bank_detour(corr, seg, ww0, build, refusal, lambda r: read_water(r, fld))
+        if detour is not None:
+            trial, state, reading = detour
+            trial["writer_water"] = {
+                **water_public(reading), **judged_public(reading),
+                "depends_on": list(routemod.WALKED_WET_DEPENDS_ON),
+                "as_routed": {k: ww0[k] for k in ("verdict", "steps", "drained", "worst_m", "worst_at")}
+                             | {"length_m": seg["length_m"]},
+                "remedy": "dry bank detour", "tried": []}
+            return trial, state
     cur_seg = seg
     best = {"seg": seg, "joint": joint, "ww": ww0, "by": "as routed",
             "kw": {}}
@@ -6127,10 +6224,10 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
 
 
 def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
-                build, refusal, _read_water=None) -> tuple[dict, dict]:
+                build, refusal, _read_water=None, dry_banks=False) -> tuple[dict, dict]:
     """Keep the ordinary result unless a measured grade/deck detour fully clears."""
     result = _water_route_once(fld, corr, seg, joint, build=build, refusal=refusal,
-                               _read_water=_read_water)
+                               _read_water=_read_water, dry_banks=dry_banks)
     road, _ = result
     residual = road.get("residual_infeasible")
     contacts = road.get("search_contacts")
@@ -11249,7 +11346,9 @@ def main(*, plan_state: dict | None = None) -> int:
             return None
         fld_p, corr = _measurement_field(flds, dict(edge, patch=patch)), corridors[key]
 
-        def build(**kw):
+        def build(_edge=edge, **kw):
+            extension = kw.pop("_bank_extension", 0)
+            edge = dict(_edge, _bank_extension=extension) if extension else _edge
             ef = kw.pop("extra_forbid", None)
             eg = kw.pop("extra_guidance", None)
 
@@ -11296,7 +11395,7 @@ def main(*, plan_state: dict | None = None) -> int:
             corr, free_forbids[key], build,
             free_arrival_forbid=free_arrival_forbids[key],
             water=lambda rec, j, b: water_route(
-                fld_p, corr, rec, j, build=b,
+                fld_p, corr, rec, j, build=b, dry_banks=True,
                 refusal=lambda c: plan_refusal(c, pois, SEED, fld=fld_p,
                                                coverage=False)),
             refusal=lambda c: plan_refusal(c, pois, SEED, fld=fld_p,
@@ -11722,12 +11821,14 @@ def main(*, plan_state: dict | None = None) -> int:
 
         def build_leg(*, extra_forbid=None, extra_guidance=None, trim=None, ceiling=None,
                       fixed_pts=None, trim_applied=False, bank_contacts_excluded=None,
-                      _pad_contacts=None, _edge=edge, _fld=fld_p, _corr=corridors[key],
+                      _pad_contacts=None, _bank_extension=0, _edge=edge, _fld=fld_p, _corr=corridors[key],
                       _retry=seg.get("land_only_retry"),
                       _reprice=seg.get("span_reprice"),
                       _adj=seg.get("adjacency_reroute"),
                       _drowned=seg.get("drowned_terminus")):
             j: dict = {}
+            if _bank_extension:
+                _edge = dict(_edge, _bank_extension=_bank_extension)
             if bank_contacts_excluded and retry_memo is not None and not retry_memo:
                 retry_memo.update(_contact_cache={}, _terminal_search=TerminalSearch(),
                                   _profile_fit=NativeProfileFits(routemod.fit_ladder))
@@ -11745,7 +11846,7 @@ def main(*, plan_state: dict | None = None) -> int:
                                       trim=trim, trim_applied=trim_applied,
                                       ceiling=ceiling,
                                       bank_contacts_excluded=bank_contacts_excluded,
-                                      _pad_contacts=_pad_contacts, **(retry_memo or {})))
+                                      _pad_contacts=_pad_contacts, **({} if _bank_extension else retry_memo or {})))
             if _retry is not None:
                 rec["land_only_retry"] = _retry
             if _reprice is not None:
@@ -11757,7 +11858,7 @@ def main(*, plan_state: dict | None = None) -> int:
             return rec, j
         leg_build = tracked_build(keep_trim(build_leg, base_trim), None)
         seg, joint = water_route(
-            fld_p, corridors[key], seg, joint, build=leg_build,
+            fld_p, corridors[key], seg, joint, build=leg_build, dry_banks=True,
             refusal=lambda cand: plan_refusal(cand, pois, SEED, fld=fld_p))
         if seg["writer_water"].get("pad_steps") and not seg.get("terminal_owners"):
             alternative = _pad_writer_retry(
