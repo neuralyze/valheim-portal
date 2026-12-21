@@ -792,6 +792,9 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
         raise ShoreSearchRefusal(f"REFUSING {requirement['id']}: no measured shoreline on the required land component within {SEARCH_RADIUS_M:g}m of {anchor_id}; site requirement retained")
     if ferry_coast is not None:
         candidates = ferry_coast.order(fld, candidates, anchor, width)
+        if component is None:
+            from shore_transport import _departure_order
+            candidates = _departure_order(graph, fld, candidates, anchor, width)
     surf = surface or GeneratedSurface(fields)
     xs, zs = np.asarray(candidates).T
     source_approaches = None

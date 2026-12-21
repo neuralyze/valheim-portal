@@ -661,6 +661,48 @@ class _FerryCoast:
         return [roots[k] for k in np.argsort(cost, kind="stable")]
 
 
+def _departure_order(graph, field, roots, anchor, width):
+    """Diversify first attempts along dry shores, retaining every alternative."""
+    import route
+
+    corr = graph.corr
+    cell = _source_cell(graph, anchor)
+    if cell is None:
+        return roots
+    dry = graph.ok & ~corr.wet & ~corr.water
+    labels, _ = ndimage.label(dry, structure=np.ones((3, 3)))
+    points = np.asarray(roots)
+    j, i = np.rint((points - [corr.x0, corr.z0])/corr.cell_m).astype(int).T
+    preferred = dry[i, j] & (labels[i, j] == labels[cell])
+    j, i = np.rint((points - [field.x0, field.z0])/field.step).astype(int).T
+    radius = route.footprint_half_m(width)
+    cells = math.floor(radius / field.step)
+    for dx in range(-cells, cells+1):
+        for dz in range(-cells, cells+1):
+            if math.hypot(dx, dz)*field.step <= radius:
+                preferred &= field.heights[i+dz, j+dx] >= 30.
+    # Approximate the descent envelope along the chord. This is a proposal
+    # score only: the real road may curve or require a bridge.
+    span = np.linalg.norm(points-anchor, axis=1)
+    score = np.zeros(len(points))
+    for fraction in np.linspace(0., 1., 36):
+        samples = fraction*points + (1.-fraction)*np.asarray(anchor)
+        j, i = np.rint((samples - [field.x0, field.z0])/field.step).astype(int).T
+        height = field.heights[i, j]
+        drop = np.maximum(0., (1.-fraction)*span - 6.)*route.GRADE[graph.cls]
+        score += np.maximum(np.abs(height-31.) - drop, 0.) + 4.*(height < 30.)
+    score += .015*np.arange(len(points)) + .025*span
+    first, rest, seen = [], [], set()
+    for k in np.argsort(score, kind="stable"):
+        sector = tuple(points[k] // 24.)
+        if preferred[k] and sector not in seen:
+            first.append(roots[k])
+            seen.add(sector)
+        else:
+            rest.append(roots[k])
+    return first + rest
+
+
 def solve_pair(nodes, fields, search, complete, *, occupied=(), progress=None,
                native_preview=None, pad_keepouts=None):
     """Both endpoint/road populations use component-complete rendered identity.
