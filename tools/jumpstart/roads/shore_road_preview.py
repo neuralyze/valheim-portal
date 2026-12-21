@@ -431,16 +431,20 @@ class NativeShorePreview:
             return None
 
         try:
-            record, joint = build()
-            if self._native_writer:
-                # Reuse native continuation before discarding an owned root.
-                # Missing integer measurements remain prerequisites.
+            if not self._native_writer:
+                record, joint = build()
+            else:
+                # The first build can raise with a measured, reroutable
+                # conflict. Let the native solver see that refusal too.
                 old_path = sys.path[:]
                 try:
-                    record, joint = kernel.adjacency_reroute(
-                        corridor, lambda guidance: build(extra_guidance=guidance),
-                        initial=(record, joint),
-                        checkpoint_ready=lambda: field.coverage_failure is None)
+                    def search(guidance):
+                        return build(extra_guidance=guidance)
+
+                    initial = kernel.adjacency_reroute(
+                        corridor, search, checkpoint_ready=lambda: field.coverage_failure is None)
+                    record, joint = kernel._retry_authored_grade(
+                        corridor, initial, search, rejection)
                     if rejection(record) is not None:
                         return None
                     record, joint = kernel.water_route(
