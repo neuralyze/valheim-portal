@@ -396,8 +396,8 @@ def _between_turns(net, corr, incoming, outgoing, width, grade):
     if not 0 < distance <= 96:
         return
     run = abs(incoming['profile_y'][-1]-outgoing['profile_y'][0])/grade + net.BANK_LEVEL_M
-    if run <= distance:
-        return
+    # A straight grade may fit even when it doubles back across the approach.
+    run = max(run, distance)
     direction = (end-start)/distance
     normal = np.array([-direction[1], direction[0]])
     prior, following = cKDTree(incoming['nodes']), cKDTree(outgoing['nodes'])
@@ -519,7 +519,7 @@ def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, fail
             if outgoing is not None:
                 if not _refit_ends(candidate, datum, outgoing['profile_y'][0]):
                     continue
-                joint = frozen_joints([candidate])[candidate['id']]
+                joint = dict(frozen_joints([candidate])[candidate['id']], pinned=False)
             if not check(candidate):
                 continue
             joint['ladder'] = [g for g in joint['ladder'] if g <= grade]
@@ -527,6 +527,10 @@ def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, fail
                 continue
             result = net.apply_junction_datums([*fixed, candidate], {**held_joints, candidate['id']: joint}, pads)
             if result['refused']:
+                continue
+            if outgoing is not None and (
+                    abs(candidate['profile_y'][0] - datum) > 1e-6
+                    or abs(candidate['profile_y'][-1] - outgoing['profile_y'][0]) > 1e-6):
                 continue
             require_native_profile(candidate)
             measured = net.road_requirements.measure_ground_grade(candidate)

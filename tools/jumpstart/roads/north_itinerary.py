@@ -1389,6 +1389,45 @@ def _shortcut_folds(doc, segments, joints, fields, net, census, pads, pois, obst
         returns.pop(rid, None)
 
 
+def _retry_folded_exits(doc, segments, joints, fields, net, census, pads, pois,
+                        obstacles, sources, lines, deck_sources, returns):
+    """Keep the approach (including any bridge) and refit only its dry exit."""
+    from north_detour import frozen_joints, recover
+
+    edges = {edge["id"]: edge for edge in doc["road_edges"]}
+    for i in range(1, len(segments)-1):
+        failed = segments[i]
+        sid = failed["id"]
+        if sid not in returns or sid in deck_sources:
+            continue
+        before, after = segments[i-1], segments[i+1]
+        edge = edges[sid]
+        if (before["to"] != edge["a"] or after["from"] != edge["b"]
+                or _terminal_deck(before) is not None or after["id"] in deck_sources):
+            continue
+        corr = _north_corridor(doc, edge, fields, net, obstacles)
+
+        def valid(road):
+            _require_source_footprint(road, sources[sid])
+            _require_forward_departure(road, [before])
+            _require_forward_departure(after, [road])
+            return ({edge["a"], edge["b"]} <= net._served_nodes(road)
+                    and not net.plan_refusal(road, pois, worldseed.seed(), fld=corr.fld, coverage=False))
+
+        road = recover(net, corr.fld, corr, edge, obstacles, census, pads,
+                       [before], before, failed, failed["nodes"][0], valid, outgoing=after)
+        if road is None:
+            continue
+        road["write_gate"] = net.write_gate(road, pois, worldseed.seed())
+        road["zones_carriageway"] = sorted(map(list, net.zones_of_segment(road)))
+        road["zdo_cost"] = len(road["zones_carriageway"])
+        segments[i] = road
+        joints[sid] = dict(frozen_joints([road])[sid], pinned=False)
+        lines[:] = [line for line in lines if line["id"] != sid]
+        lines.append(dict(id=sid, patch=road["patch"], nodes=road["nodes"]))
+        returns.pop(sid)
+
+
 def append_routes(doc: dict, fields: dict, base: dict, crossings: dict, net, census,
                   *, plan_state: dict) -> tuple[dict, dict]:
     """Measure every north road by the existing router/writer gates, then merge.
@@ -1584,6 +1623,9 @@ No ferry is inserted into the walking component graph as a pretend bridge.
     if segments:
         _shortcut_folds(doc, segments, joints, fields, net, census, plan_state["pads"],
                         pois, obstacles, required_sources, lines, deck_sources, returns)
+        if returns:
+            _retry_folded_exits(doc, segments, joints, fields, net, census, plan_state["pads"],
+                                pois, obstacles, required_sources, lines, deck_sources, returns)
         if returns:
             refused.extend(returns.values())
             segments = [s for s in segments if s["id"] not in returns]
