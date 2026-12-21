@@ -3107,8 +3107,8 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
             joint.update(state)
         return result
 
-    # Only the unchanged shore preview owns this memo. Exclusions affect the
-    # queue, not the chord constructor. Never reuse downstream pad/joint fits.
+    # Only one unchanged leg owns this memo. Exclusions affect the queue,
+    # not the chord constructor. Never reuse downstream pad/joint fits.
     if (fixed_pts is not None or ceiling is not None or trim is not None
             or trim_applied or line_out is not None):
         _contact_cache = None
@@ -11422,6 +11422,12 @@ def main(*, plan_state: dict | None = None) -> int:
         # THE WRITER'S WATER, ASKED BEFORE ANY OTHER GATE READS THE LINE --
         # see `water_route`.  A leg the writer would lay comes back untouched.
 
+        # Water retries exclude one connector at a time. Share the unchanged
+        # chord builds only during this leg's solo search, never after a join.
+        from crossing_search import TerminalSearch
+        from native_profile_cache import NativeProfileFits
+        retry_memo = {}
+
         def build_leg(*, extra_forbid=None, extra_guidance=None, trim=None, ceiling=None,
                       fixed_pts=None, trim_applied=False, bank_contacts_excluded=None,
                       _edge=edge, _fld=fld_p, _corr=corridors[key],
@@ -11430,6 +11436,9 @@ def main(*, plan_state: dict | None = None) -> int:
                       _adj=seg.get("adjacency_reroute"),
                       _drowned=seg.get("drowned_terminus")):
             j: dict = {}
+            if bank_contacts_excluded and retry_memo is not None and not retry_memo:
+                retry_memo.update(_contact_cache={}, _terminal_search=TerminalSearch(),
+                                  _profile_fit=NativeProfileFits(routemod.fit_ladder))
             guide = extra_guidance
             if _adj is not None:
                 prior = adjacency_guidance(_corr, _adj["hints"])
@@ -11443,7 +11452,8 @@ def main(*, plan_state: dict | None = None) -> int:
                                       extra_guidance=guide,
                                       trim=trim, trim_applied=trim_applied,
                                       ceiling=ceiling,
-                                      bank_contacts_excluded=bank_contacts_excluded))
+                                      bank_contacts_excluded=bank_contacts_excluded,
+                                      **(retry_memo or {})))
             if _retry is not None:
                 rec["land_only_retry"] = _retry
             if _reprice is not None:
@@ -11457,6 +11467,7 @@ def main(*, plan_state: dict | None = None) -> int:
         seg, joint = water_route(
             fld_p, corridors[key], seg, joint, build=leg_build,
             refusal=lambda cand: plan_refusal(cand, pois, SEED, fld=fld_p))
+        retry_memo = None
         # WATER_REREMEDY_DEPENDS_ON: the leg's own remedies, kept with the
         # remedy its solo line took, for the pass after the joint solve.
         remedies[seg["id"]] = (fld_p, corridors[key],
