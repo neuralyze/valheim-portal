@@ -75,12 +75,18 @@ def _contour_passes(net, fld, corr, start, end, width, grade, datum, witness):
     # Offer a full road-and-shoulder span plus two cells for the turn. Keep
     # the original narrow routes first; only the writer decides safety.
     setback = width + 2 * (route.SHOULDER_M + step)
-    margins = (0., setback) if clearance is not None else (0.,)
+    margins = (False, True) if clearance is not None else (False,)
+    if clearance is not None:
+        # Ease out of tight endpoints without losing the wider interior pass.
+        # Only the extra setback tapers; blocked cells remain forbidden.
+        margin = np.full(h.shape, setback)
+        for (r, c), point in ((src, start), (dst, end)):
+            gap = clearance[r-i, c-j]
+            if gap < setback:
+                reach = np.hypot(x - point[0], z - point[1])
+                np.minimum(margin, gap + .5 * reach, out=margin)
     bands = ((.05 * sign, width / 2), (0., width), (-.05 * sign, width / 2))
-    for margin, (slope, half) in product(margins, bands):
-        if margin and (clearance[src[0]-i, src[1]-j] < margin
-                       or clearance[dst[0]-i, dst[1]-j] < margin):
-            break
+    for wide, (slope, half) in product(margins, bands):
         size = 2 * int(np.ceil(half / step)) + 1
         target = datum + slope * length
         excess = np.maximum(maximum_filter(h, size) - target, target - minimum_filter(h, size))
@@ -88,7 +94,7 @@ def _contour_passes(net, fld, corr, start, end, width, grade, datum, witness):
         if clearance is not None:
             cost += 10. * np.maximum(0., width / 2 + step - clearance)
         allowed = ~blocked & (face >= radius) & np.isfinite(cost)
-        if margin:
+        if wide:
             allowed &= clearance >= margin
         path = corr._astar(src, dst, edge_cost=edge_cost)
         if not path or tuple(path) in seen:

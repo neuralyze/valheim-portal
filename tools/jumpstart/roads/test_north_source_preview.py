@@ -64,6 +64,13 @@ class NorthSourcePreviewTests(unittest.TestCase):
                         network, fld, corr, start, end, 6., .11, 45., (60., 42.))]
 
         self.assertGreaterEqual(max(clearances()), 8.)
+        # A tight source must not disable wider earthwork around a later face.
+        corr.forbid[:55, :20] = True
+        gap = distance_transform_edt(~corr.forbid)
+        passes = north_detour._contour_passes(
+            network, fld, corr, start, end, 6., .11, 45., (60., 42.))
+        self.assertGreaterEqual(max(min(gap[corr.cell_of(x, z)] for x, z in path
+                                        if 48. <= x <= 72.) for path in passes), 8.)
         # An extra setback is a proposal, never an exclusion of a narrow pass.
         corr.forbid[69:, 48:72] = True
         self.assertTrue(clearances())
