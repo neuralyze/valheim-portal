@@ -5346,6 +5346,64 @@ def _bank_rim_guidance(corr, points, inputs, grade, toes, reach):
     return np.where(mask, radius / 2., 0.)
 
 
+def _bank_descent_cost(corr, owner, grade):
+    """Prefer ground reachable after the flat bank run. Never change allowed cells."""
+    x, z = (owner["root_xz"] if owner.get("kind") == "waterfront_terminal"
+            else owner["bank_xz"])
+    radius = 150.0
+    rows = np.arange(corr.m) * corr.cell_m
+    i = slice(*np.searchsorted(rows, [z - corr.z0 - radius, z - corr.z0 + radius]))
+    j = slice(*np.searchsorted(rows, [x - corr.x0 - radius, x - corr.x0 + radius]))
+    distance = np.hypot((rows[i] + corr.z0 - z)[:, None], rows[j] + corr.x0 - x)
+    excess = (corr.S[i, j] - owner["datum_y"]
+              - grade * np.maximum(0., distance - BANK_LEVEL_M) - 2.)
+    cost = np.zeros_like(corr.S, dtype=float)
+    cost[i, j] = np.where(distance < radius, 3. * np.clip(excess, 0., 10.), 0.)
+    return cost
+
+
+def _pad_bank_transition(corr, road, build, refusal, read, reach):
+    """Leave transition room only within the added spur, never cut the bank."""
+    owners = road.get("terminal_owners") or {}
+    if len(owners) != 1:
+        return
+    bank, owner = next(iter(owners.items()))
+    end, node = ("a", road["from"]) if bank == "b" else ("b", road["to"])
+    arrival = road.get("pad_edge", {}).get("arrival") or {}
+    spur = arrival.get("ends", {}).get(node, {})
+    count = spur.get("added_stations", 0)
+    if not count or not spur.get("pads") or not road.get("search_contacts"):
+        return
+    grade = routemod.GRADE[road["cls"]]
+    guidance = _bank_descent_cost(corr, owner, grade)
+    for cut in range(count):
+        kw = {"extra_guidance": guidance}
+        if cut:
+            kw["trim"] = {end: cut}
+        try:
+            candidate, state = build(**kw)
+        except (ValueError, OverflowError):
+            continue
+        if (candidate.get("terminal_owners") != owners
+                or candidate.get("search_contacts") != road["search_contacts"]
+                or refusal(candidate) is not None
+                or road_requirements.ground_grade_refusal(
+                    road_requirements.measure_ground_grade(candidate), road["cls"])):
+            continue
+        inputs = profile_contract.read_native_profile_model(candidate)["inputs"]
+        station = 0 if end == "a" else len(candidate["nodes"]) - 1
+        if not any(r["station"] == station and r["pad"] in spur["pads"]
+                   for r in inputs["arrival_readings"]):
+            continue
+        reading = read(candidate)
+        if (not _water_score(reading) and not reading.get("arrival_failures")
+                and reading.get("_judged", reading)["verdict"] == "CLEAR"):
+            return candidate, state, reading, kw
+        if not cut and reading.get("_protected_toes"):
+            guidance = guidance + 10. * adjacency_mask(corr, (
+                (x, z, reach + road["width_m"]) for x, z in reading["_protected_toes"]))
+
+
 def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
                      build, refusal, _read_water=None) -> tuple[dict, dict]:
     """Route this leg so the writer need not refuse its batter into water.
@@ -5855,6 +5913,13 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
                             and not reading.get("arrival_failures")):
                         best.update(seg=trial, joint=state, ww=reading, by="bank rim detour")
                         t_note = None
+    if best["ww"].get("pad_steps") and _water_score(best["ww"]):
+        transition = _pad_bank_transition(
+            corr, best["seg"], build, refusal, lambda candidate: read_water(candidate, fld), reach)
+        if transition is not None:
+            trial, state, reading, kw = transition
+            best.update(seg=trial, joint=state, ww=reading, kw=kw, by="pad to bank transition")
+            t_note = None
     out = best["seg"]
     if best["ww"].get("collar") is False:
         out["connection_collar"] = False

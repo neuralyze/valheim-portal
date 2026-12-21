@@ -31,6 +31,24 @@ def _corridor():
 
 
 class ProtectedFeedbackTests(unittest.TestCase):
+    def test_descent_follows_low_shelf_without_forbidding_high_ground(self):
+        corr = _corridor()
+        ii, jj = np.mgrid[:corr.m, :corr.m]
+        x, z = corr.x0 + jj*corr.cell_m, corr.z0 + ii*corr.cell_m
+        corr.forbid = ~(((abs(x) <= 60.) & np.isin(z, [0., 16.])) |
+                        ((abs(x) == 60.) & (z >= 0.) & (z <= 16.)))
+        mask = corr.forbid.copy()
+        # Both paths are locally traversable at the corridor's .25 ceiling.
+        corr.S[:] = 35. + np.where(z == 0., .20 * np.maximum(60. - abs(x), 0.), 0.)
+        bank, pad = (-60., 0.), (60., 0.)
+        self.assertIn((0., 0.), corr.search(bank, pad))
+        for owner in (dict(bank_xz=bank, datum_y=35.),
+                      dict(kind="waterfront_terminal", root_xz=bank, datum_y=35.)):
+            corr.guidance = net._bank_descent_cost(corr, owner, .12)
+            for a, b in ((bank, pad), (pad, bank)):
+                self.assertIn((0., 16.), corr.search(a, b))
+        np.testing.assert_array_equal(corr.forbid, mask)
+
     def test_protected_toe_and_high_ground_need_one_detour(self):
         corr = _corridor()
         ii, jj = np.mgrid[:corr.m, :corr.m]
