@@ -3616,6 +3616,13 @@ def _build_segment_once(fld, edge: dict, corr: routemod.Corridor, pois: list,
             ends = _search_ends or {}
             def target(end):
                 if end not in ends:
+                    opposite = specmod.NODES[edge["b" if end == "a" else "a"]]
+                    handoff = opposite.get("street_handoff")
+                    if handoff and handoff["node"] == edge[end]:
+                        xz = tuple(handoff["handoff_xz"])
+                        cell = corr.cell_of(*xz)
+                        if not corr.wet[cell] and not corr.blocked(*cell):
+                            return xz
                     return search_xz(edge[end], corr, width_m=width_m,
                                      fld=fld, extra_forbid=extra_forbid)
                 contact = ends[end]

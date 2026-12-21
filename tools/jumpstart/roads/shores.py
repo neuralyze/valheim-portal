@@ -164,7 +164,7 @@ def semantic_nodes():
         road = site.get("road") or {}
         if not road.get("roaded") or not road.get("topology_window"):
             raise SystemExit(f"REFUSING generated harbour: {nid} village has no road topology; its waterfront requirement remains unmet")
-        nodes[nid] = dict(xz=tuple(site["xz"]),
+        nodes[nid] = dict(xz=tuple(site["xz"]), kind="town",
             patch=road["topology_window"], island=road["evidence"]["island"])
     return nodes
 
@@ -1168,6 +1168,10 @@ def road_nodes(sites):
         ribbon_width_m=s["width_m"], keep_clear=[], provenance=s["why"], why=s["why"])
         for s in sites}
     for site in sites:
+        preview = site.get("road_preview", {}).get("native_approach", {})
+        handoff = preview.get("preflight_scope", {}).get("source_handoff")
+        if handoff and handoff.get("street"):
+            out[site["node"]]["street_handoff"] = handoff
         if site.get("access_anchor"):
             anchor = dict(site["access_anchor"])
             nid = anchor.pop("node")

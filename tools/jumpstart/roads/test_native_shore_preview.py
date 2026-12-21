@@ -68,6 +68,29 @@ def native_call(preview, graph, surface, source, **kwargs):
 
 
 class DryShoreFootprintTests(unittest.TestCase):
+    def test_town_can_depart_mid_street_when_ends_are_blocked(self):
+        from unittest.mock import patch
+        graph, _, source = mixed_channel_fixture(inland_channel=False)
+        preview = NativeShorePreview(native_writer=True)
+        kernel = preview._prepare()
+        town = dict(centre=source["xz"], streets=[
+            dict(name="closed", walkable=False, nodes=[[0., -40.], [0., -30.]]),
+            dict(name="main", walkable=True, nodes=[[-12., -100.], [12., -100.]])])
+        with TemporaryDirectory() as directory, patch.object(
+                kernel.worldseed, "plan_path", return_value=Path(directory) / "plan.json"):
+            path = kernel.worldseed.plan_path(kernel.SEED)
+            plan = dict(seed=kernel.SEED, world=kernel.WORLD, towns={SOURCE_ID: town})
+            path.write_text(json.dumps(plan))
+            def exits():
+                return list(preview._street_exits(graph, SOURCE_ID, source, (0., 0.), 4.))
+            self.assertEqual(exits(), [dict(street="main", node=SOURCE_ID,
+                                           handoff_xz=[0., -100.])])
+            graph.ok[graph.corr.cell_of(0., -100.)] = False
+            self.assertEqual(exits(), [])
+            graph.ok[:] = True
+            path.write_text(json.dumps(dict(plan, seed="other")))
+            self.assertEqual(exits(), [])
+
     def test_dry_footprint_checks_the_margin_but_returns_the_center_height(self):
         _, surface, _ = mixed_channel_fixture(inland_channel=False)
         field, = surface.fields.values()

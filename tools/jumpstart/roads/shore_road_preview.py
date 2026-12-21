@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 from contextlib import nullcontext
 import importlib.util
+import json
 import math
 from pathlib import Path
 import sys
@@ -198,6 +199,37 @@ class NativeShorePreview:
         mask |= ~graph.ok
         return type(graph)(corr.fld, forbid=mask, cls=graph.cls)
 
+    def _street_exits(self, graph, source_id, source, root, width_m):
+        """Offer only dry, unreserved cells overlapping a measured walkable street."""
+        kernel = self._prepare()
+        path = kernel.worldseed.plan_path(kernel.SEED)
+        if not path.is_file():
+            return
+        plan = json.loads(path.read_bytes())
+        town = plan["towns"].get(source_id)
+        if (not town or plan["seed"] != kernel.SEED or plan["world"] != kernel.WORLD
+                or math.dist(town["centre"], source["xz"]) >= .01):
+            return
+        corr = graph.corr
+        mask, observed = self._route_protections(kernel, corr, width_m)
+        choices = {}
+        for street in town["streets"]:
+            if not street["walkable"]:
+                continue
+            points, _ = kernel.routemod.resample(street["nodes"], corr.cell_m)
+            for point in points:
+                if not corr.fld.contains(*point):
+                    continue
+                cell = corr.cell_of(*point)
+                if (not graph.ok[cell] or corr.wet[cell] or corr.blocked(*cell)
+                        or mask[cell] or (observed is not None and observed[0][cell])):
+                    continue
+                xz = corr.cell_world(*cell)
+                if math.dist(point, xz) <= width_m / 2:
+                    choices.setdefault(xz, street["name"])
+        for xz in sorted(choices, key=lambda p: (math.dist(p, root), p)):
+            yield dict(street=choices[xz], node=source_id, handoff_xz=list(xz))
+
     def __call__(self, *, graph, surf, source_id, source_node, terminal_id,
                  root, bearing, width_m, level_y, source_approach=None):
         old_path = sys.path[:]
@@ -206,11 +238,29 @@ class NativeShorePreview:
             with (reuse_dry_approach_paths() if self._native_writer else nullcontext(),
                   self._prepare().routemod.reuse_self_lattices()
                   if self._native_writer else nullcontext()):
-                return self._evaluate(
-                    graph=graph, surf=surf, source_id=source_id,
-                    source_node=source_node, terminal_id=terminal_id,
-                    root=root, bearing=bearing, width_m=width_m, level_y=level_y,
-                    source_approach=source_approach)
+                def evaluate(approach, deferred=None):
+                    self.last_source_refusal = None
+                    return self._evaluate(
+                        graph=graph, surf=surf, source_id=source_id,
+                        source_node=source_node, terminal_id=terminal_id,
+                        root=root, bearing=bearing, width_m=width_m, level_y=level_y,
+                        source_approach=approach, deferred=deferred)
+
+                if (self._native_writer and source_approach is None
+                        and source_node.get("kind") == "town"
+                        and source_node.get("level_y") is None):
+                    # Try another street before expensive earthwork at a bad
+                    # departure. Retain every deferred option for full recovery.
+                    deferred = []
+                    for exit_point in self._street_exits(graph, source_id, source_node, root, width_m):
+                        result = evaluate(exit_point, deferred)
+                        if result is not None:
+                            return result
+                    for exit_point in deferred:
+                        result = evaluate(exit_point)
+                        if result is not None:
+                            return result
+                return evaluate(source_approach)
         finally:
             sys.path[:] = old_path
 
@@ -275,7 +325,7 @@ class NativeShorePreview:
         return None
 
     def _evaluate(self, *, graph, surf, source_id, source_node, terminal_id,
-                  root, bearing, width_m, level_y, source_approach=None):
+                  root, bearing, width_m, level_y, source_approach=None, deferred=None):
         kernel = self._prepare()
         matches = [edge for edge in self._spec.TERMINAL_EDGES
                    if edge["a"] == source_id and edge["b"] == terminal_id]
@@ -530,6 +580,13 @@ class NativeShorePreview:
                             return None
                     else:
                         record, joint, _ = recovery
+                    if deferred is not None:
+                        reading = reader(record, field)
+                        if field.coverage_failure is not None:
+                            raise field.coverage_failure
+                        if reading["pad_steps"] and reading["_judged"]["steps"]:
+                            deferred.append(source_approach)
+                            return None
                     record, joint = kernel.water_route(
                         field, corridor, record, joint,
                         build=build, refusal=rejection,
