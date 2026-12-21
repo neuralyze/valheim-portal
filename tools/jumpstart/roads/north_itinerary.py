@@ -2428,6 +2428,33 @@ def search_survey_lines(coarse, fields):
     return out
 
 
+def _survey_bands(lines):
+    """Reuse one exact raster for identical whole-cell translations of a sweep."""
+    import precensus
+
+    template = None
+    for line in lines:
+        nodes = line["nodes"]
+        if not nodes:
+            yield []
+            continue
+        if template is None:
+            template = nodes
+            cells = precensus.cells_for_band(nodes, precensus.BAND_HALF_M)
+            yield cells
+            continue
+        dx = nodes[0][0] - template[0][0]
+        dz = nodes[0][1] - template[0][1]
+        if (dx % precensus.CELL_M or dz % precensus.CELL_M
+                or len(nodes) != len(template)
+                or any(x + dx != u or z + dz != v
+                       for (x, z), (u, v) in zip(template, nodes))):
+            yield precensus.cells_for_band(nodes, precensus.BAND_HALF_M)
+            continue
+        di, dj = int(dx / precensus.CELL_M), int(dz / precensus.CELL_M)
+        yield [(i + di, j + dj) for i, j in cells]
+
+
 def general_main(argv=None):
     """Pipeline front door: base network, derived itinerary, measured north."""
     import argparse
@@ -2482,8 +2509,7 @@ def general_main(argv=None):
     coarse = coarse_route(grid, (float(spawn["x"]), float(spawn["z"])), preset=args.preset)
     require_search_coverage(coarse, fields)
     survey = search_survey_lines(coarse, fields)
-    survey_cells = sorted({c for line in survey
-                           for c in precensus.cells_for_band(line["nodes"], precensus.BAND_HALF_M)})
+    survey_cells = sorted({c for band in _survey_bands(survey) for c in band})
     if not args.provisional:
         if not args.itinerary:
             ap.error("final routing requires --itinerary from the pre-census stage")
@@ -2559,8 +2585,8 @@ def general_main(argv=None):
         wanted = base.setdefault("census_wanted", {})
         wanted.setdefault("legs", []).extend(
             {"id": line["id"], "patch": line["patch"],
-             "cells": [list(c) for c in precensus.cells_for_band(line["nodes"], precensus.BAND_HALF_M)]}
-            for line in survey)
+             "cells": [list(c) for c in band]}
+            for line, band in zip(survey, _survey_bands(survey), strict=True))
         wanted["cells"] = sorted(set(survey_cells) | {tuple(c) for c in wanted.get("cells", [])})
         doc["provisional"] = True
     doc["height_source"] = {"field": str(Path(args.field).resolve()),

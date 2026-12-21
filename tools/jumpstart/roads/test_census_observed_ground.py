@@ -195,6 +195,16 @@ class CensusFieldBoundaryTests(unittest.TestCase):
 
 
 class SurveyBandTests(unittest.TestCase):
+    def test_north_bands_translate_only_matching_cell_aligned_sweeps(self):
+        import north_itinerary as north
+
+        base = [(-32., -16.), (31., -16.), (31., 0.), (-32., 0.)]
+        lines = [{"nodes": [(x + dx, z + dz) for x, z in base]}
+                 for dx, dz in ((0, 0), (-96, 64), (1, 0), (32, -32))]
+        lines[-1]["nodes"][-1] = (-48., -32.)
+        expected = [C.cells_for_band(line["nodes"], C.BAND_HALF_M) for line in lines]
+        self.assertEqual(list(north._survey_bands(lines)), expected)
+
     def test_diagonal_band_includes_cell_corner_between_stations(self):
         nodes = [(22., 43.), (42., 23.)]
         corner_cell = (1, 1)
