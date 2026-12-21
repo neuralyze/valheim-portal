@@ -5556,6 +5556,38 @@ def _pad_writer_retry(road, corr, fld, build, refusal):
         return candidate, state, {end: point}
 
 
+def _pad_spur_setback(road, build, refusal, read, base):
+    """Shorten only the added pad spur, leaving the shared junction intact."""
+    if road.get("terminal_owners") or not road.get("search_contacts"):
+        return
+    ends = road.get("pad_edge", {}).get("arrival", {}).get("ends", {})
+    for end, node in (("a", road["from"]), ("b", road["to"])):
+        spur = ends.get(node, {})
+        if not spur.get("pads"):
+            continue
+        start = (base.get("trim") or {}).get(end, 0)
+        for cut in range(start + 1, spur["added_stations"] + 1):
+            kw = {**base, "trim": {**(base.get("trim") or {}), end: cut}}
+            try:
+                candidate, state = build(**kw)
+            except (ValueError, OverflowError):
+                continue
+            if (candidate.get("search_contacts") != road["search_contacts"]
+                    or candidate.get("terminal_owners") or refusal(candidate)
+                    or road_requirements.ground_grade_refusal(
+                        road_requirements.measure_ground_grade(candidate), road["cls"])):
+                continue
+            station = 0 if end == "a" else len(candidate["nodes"]) - 1
+            inputs = profile_contract.read_native_profile_model(candidate)["inputs"]
+            if not set(spur["pads"]).issubset(
+                    r["pad"] for r in inputs["arrival_readings"] if r["station"] == station):
+                continue
+            reading = read(candidate)
+            if (not _water_score(reading) and not reading["arrival_failures"]
+                    and reading["_judged"]["verdict"] == "CLEAR"):
+                return candidate, state, reading, kw
+
+
 def _pad_bank_transition(corr, road, build, refusal, read, reach):
     """Leave transition room only within the added spur, never cut the bank."""
     owners = road.get("terminal_owners") or {}
@@ -6205,6 +6237,14 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
             trial, state, reading, kw = transition
             best.update(seg=trial, joint=state, ww=reading, kw=kw, by="pad to bank transition")
             t_note = None
+        else:
+            setback = _pad_spur_setback(
+                best["seg"], build, refusal, lambda candidate: read_water(candidate, fld),
+                best["kw"])
+            if setback is not None:
+                trial, state, reading, kw = setback
+                best.update(seg=trial, joint=state, ww=reading, kw=kw, by="pad spur setback")
+                t_note = None
     out = best["seg"]
     if best["ww"].get("collar") is False:
         out["connection_collar"] = False
