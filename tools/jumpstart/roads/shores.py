@@ -280,6 +280,27 @@ def load(*, required=True):
     return sites
 
 
+def _landing_levels(surf, root, bearing, width, levels):
+    """Recover descent room where a stock cross-section misses the centre step.
+
+    Keep the surveyed bearing catalogue: a higher level must not open an
+    unrelated stretch of steep bank. Both the root and the mean across the
+    road must still meet the same 35 cm access limit.
+    """
+    ground = surf.at(*root)[0]
+    floor = max(levels)
+    if math.isfinite(ground) and ground > floor + .35:
+        ux, uz = A._unit(bearing)
+        samples = [surf.at(root[0] + uz*t, root[1] - ux*t)[0]
+                   for t in np.arange(-width/2, width/2 + .5, 1.)]
+        mean = sum(samples) / len(samples)
+        if abs(mean - floor) <= .35:
+            level = math.floor((min(ground, mean) + .35) * 100.) / 100.
+            if level > floor and abs(ground - level) <= .35:
+                yield level
+    yield from levels
+
+
 def approach(surf, root, bearing, width_m, *, length_m=BANK_LEVEL_M, level_y=DECK_Y):
     """The existing straight reciprocal road approach, on measured dry ground.
 
@@ -835,6 +856,17 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
         # The fixed landing does not change with jetty length. Share only
         # within this immutable generated root, never across custom/live reads.
         landing_cache = {} if rays is not None else None
+        level_cache = {}
+
+        def landing_levels(bearing):
+            if not native_writer:
+                return levels
+            if rays is None:
+                return _landing_levels(surf, root, bearing, width, levels)
+            if bearing not in level_cache:
+                level_cache[bearing] = tuple(_landing_levels(surf, root, bearing, width, levels))
+            return level_cache[bearing]
+
         for length in range(24 if requirement["kind"] in ("slip", "harbour") else 20, 98, 2):
             if rays is not None:
                 aims = rays.aims(length, need)
@@ -859,7 +891,7 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                     "root": list(root), "length": length, "bearing": None,
                     "elapsed_seconds": round(time.monotonic() - started, 1),
                     "counters": rejected})
-            for bearing, level in ((b, y) for _, b in sorted(aims) for y in levels):
+            for bearing, level in ((b, y) for _, b in sorted(aims) for y in landing_levels(b)):
                 if progress is not None:
                     progress({"requirement_id": requirement["id"], "phase": "search",
                         "root_index": root_index, "root_total": len(candidates),

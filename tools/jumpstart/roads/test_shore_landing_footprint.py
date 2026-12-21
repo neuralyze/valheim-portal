@@ -25,6 +25,19 @@ def surface(shoulder_height, *, graded=False):
 
 
 class ShoreLandingFootprintTests(unittest.TestCase):
+    def test_raised_centre_meets_both_root_and_cross_section_access(self):
+        floor = S.W.WATER_LEVEL + R.ROAD_FREEBOARD_M
+        measured = surface(floor)
+        field, = measured.fields.values()
+        field.heights[:] = floor + .3
+        field.heights[:, field.n // 2] = floor + .42
+        root = (0., 0.)
+        self.assertTrue(S.approach(measured, root, 0., 4., level_y=floor))
+        self.assertGreater(measured.at(*root)[0] - floor, .35)
+        level = next(S._landing_levels(measured, root, 0., 4., (floor,)))
+        self.assertLessEqual(abs(measured.at(*root)[0] - level), .35)
+        self.assertTrue(S.approach(measured, root, 0., 4., level_y=level))
+
     def test_submerged_outer_shoulder_is_not_an_eligible_fixed_landing(self):
         measured = surface(S.W.WATER_LEVEL - .1)
         self.assertFalse(S.approach(measured, (0., 0.), 0., 4.))

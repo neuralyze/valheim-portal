@@ -397,7 +397,9 @@ class NativeShorePreview:
             finally:
                 sys.path[:] = old_path
 
-        def rejection(record):
+        recovery = None
+
+        def rejection(record, *, ring_contact=None):
             if field.coverage_failure is not None:
                 raise field.coverage_failure
             why = kernel.plan_refusal(
@@ -421,13 +423,77 @@ class NativeShorePreview:
                        for bank in record["abutments"]):
                 return "held_landing"
             expected = expected_source
-            if ordinary_origin is not None:
+            if recovery is not None and record is recovery[0]:
+                expected = recovery[2]
+            elif ring_contact is not None:
+                expected = ring_contact
+            elif ordinary_origin is not None:
                 expected = self._source_resnap(
                     kernel, record, source_id, ordinary_origin, expected, float(width_m))
             self.last_source_refusal = self._source_attachment(
                 kernel, record, points, source_id, source["xz"], expected, tolerance)
             if self.last_source_refusal is not None:
                 return "source_attachment"
+            return None
+
+        def recover_fold(initial, reader):
+            # A resnapped pad exit and an owned bank can trap a descending
+            # road against its own approach. Keep the bank and try the same
+            # pad's measured ring, pricing both the fold and inland wet rims.
+            road, _ = initial
+            grade = kernel.routemod.GRADE[road["cls"]]
+            bank = kernel._read_bank_contacts(road)
+            worst = (road.get("self_adjacency") or {}).get("worst_before")
+            if (ordinary_origin is None or not bank or "b" not in bank or not worst
+                    or road["grade_max_measured"] <= grade + 1e-6
+                    or rejection(road) is not None):
+                return None
+            snapped = self._source_resnap(
+                kernel, road, source_id, ordinary_origin, expected_source, float(width_m))
+            if np.array_equal(snapped, expected_source):
+                return None
+            readings = road["native_profile_model"]["inputs"]["arrival_readings"]
+            arrival = next(row for row in readings if row["station"] == 0)
+            pad = arrival["pad"]
+            contacts = kernel._pad_arrival_candidates(
+                edge, "a", dict(pad=pad, datum_y=arrival["datum"]),
+                corridor, field, width_m, None)
+            if not contacts:
+                return None
+            half = kernel.routemod.footprint_half_m(width_m)
+            discs = [(*worst["xz"][0], 2*half)]
+            discs.extend((x, z, 2*half) for x, z, _ in reader(road, field)["_seeds"]
+                         if math.dist((x, z), root) > 4*half)
+            guidance = np.where(kernel.adjacency_mask(corridor, discs), 3., 0.)
+            for contact in contacts:
+                ends = {"a": contact, "b": bank["b"]}
+                state = {}
+                try:
+                    trial = kernel._build_with_chord_clearance(
+                        field, edge, corridor, self._known_pois, census=None,
+                        joint=state, _search_ends=ends, _profile_fit=profile_fit,
+                        _route_search=terminal_search, extra_guidance=guidance)
+                    kernel._fit_pad_arrivals(trial, state)
+                except ValueError:
+                    if field.coverage_failure is not None:
+                        raise field.coverage_failure
+                    continue
+                if (trial["grade_max_measured"] > grade + 1e-6
+                        or rejection(trial, ring_contact=contact) is not None):
+                    continue
+                spur = trial["pad_edge"]["arrival"]["ends"][source_id]
+                if (spur.get("mode") != "spur" or not spur.get("added_stations")
+                        or spur.get("pads") != [pad] or spur.get("standoff_m", 0.)
+                        or not any(row["station"] == 0 and row["pad"] == pad
+                                   for row in trial["native_profile_model"]["inputs"]["arrival_readings"])
+                        or not all(np.array_equal(trial["search_contacts"][end], point)
+                                   for end, point in (("a", contact), ("b", bank["b"]["xz"])))):
+                    continue
+                if reader(trial, field)["verdict"] != "CLEAR":
+                    continue
+                trial["bank_contacts"] = dict(
+                    geometry_sha256=kernel._bank_contact_geometry(trial), selected=ends)
+                return trial, state, contact
             return None
 
         try:
@@ -443,14 +509,19 @@ class NativeShorePreview:
 
                     initial = kernel.adjacency_reroute(
                         corridor, search, checkpoint_ready=lambda: field.coverage_failure is None)
-                    record, joint = kernel._retry_authored_grade(
-                        corridor, initial, search, rejection)
-                    if rejection(record) is not None:
-                        return None
+                    reader = kernel._preview_water_reader()
+                    recovery = recover_fold(initial, reader)
+                    if recovery is None:
+                        record, joint = kernel._retry_authored_grade(
+                            corridor, initial, search, rejection)
+                        if rejection(record) is not None:
+                            return None
+                    else:
+                        record, joint, _ = recovery
                     record, joint = kernel.water_route(
                         field, corridor, record, joint,
                         build=build, refusal=rejection,
-                        _read_water=kernel._preview_water_reader())
+                        _read_water=reader)
                     if field.coverage_failure is not None:
                         raise field.coverage_failure
                 finally:
