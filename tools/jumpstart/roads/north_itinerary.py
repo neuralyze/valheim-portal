@@ -617,6 +617,54 @@ def _held_bank_exit(road, joint):
     return None
 
 
+def _retain_writer_profile(roads, joints, pads, fields, net, judged, cache):
+    """Retry a lowered junction once, holding the worst affected solo profile."""
+    candidates = []
+    for road in roads:
+        sid = road["id"]
+        original = judged[sid]
+        if (road["profile_y"] == original or joints[sid].get("pinned")
+                or road.get("writer_water", {}).get("final_verdict") != "CLEAR"):
+            continue
+        reading = cache.get((sid, tuple(road["profile_y"])))
+        if not reading or not reading["steps"] or reading["verdict"] != "REFUSED":
+            continue
+        y = np.asarray(original)
+        if (np.any(y < joints[sid]["lo"]) or np.any(y > joints[sid]["hi"])
+                or not np.any(y > road["profile_y"])):
+            continue
+        candidates.append((reading["steps"], sid))
+    if not candidates:
+        return None
+    _, sid = max(candidates)
+    y = np.asarray(judged[sid])
+    # Use equality bounds, not pinned=True: this road must also receive
+    # the new joint readings in its published native profile.
+    retry = {**joints, sid: dict(joints[sid], lo=y.copy(), hi=y.copy(), y0=y)}
+    trial = [dict(road) for road in roads]
+    result = net.apply_junction_datums(trial, retry, pads)
+    if result["refused"]:
+        return None
+    for old, road in zip(roads, trial):
+        if "native_profile_model" not in road:
+            return None
+        if old["profile_y"] == road["profile_y"]:
+            continue
+        grade = net.road_requirements.measure_ground_grade(road)
+        if net.road_requirements.ground_grade_refusal(grade, road["cls"]):
+            return None
+        key = (road["id"], tuple(road["profile_y"]))
+        if key not in cache:
+            cache[key] = net.writer_water(road, net._measurement_field(fields, road))
+        reading = cache[key]
+        if net.final_verdict(net.water_public(reading) | net.judged_public(reading)) != "CLEAR":
+            return None
+    for old, road in zip(roads, trial):
+        old.clear()
+        old.update(road)
+    return result
+
+
 def _joint_routed_profiles(base, segments, joints, fields, net, plan_state,
                            *, provisional):
     """Keep provisional base survey debt; never authorize it for construction."""
@@ -657,6 +705,11 @@ def _joint_routed_profiles(base, segments, joints, fields, net, plan_state,
     jd = net.water_after_joint(
         combined, all_joints, participants, fields, judged,
         plan_state["water_cache"])
+    if not jd["refused"]:
+        retry = _retain_writer_profile(combined, all_joints, participants, fields, net,
+                                       judged, plan_state["water_cache"])
+        if retry is not None:
+            jd = retry
     refused, base_refused, rejected_ids = [], [], set()
 
     def record(sid, kind, diagnostic):
