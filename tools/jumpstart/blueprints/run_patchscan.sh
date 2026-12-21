@@ -33,10 +33,15 @@ SURFACE="${SURFACE:-worldgen}"
 [ -f "$VH_SRC/BepInEx/core/BepInEx.Preloader.dll" ] || { echo "no BepInEx core in $VH_SRC" >&2; exit 1; }
 [ -s "$REQ" ] || { echo "empty request file $REQ" >&2; exit 1; }
 
-if [ ! -x "$SANDBOX/valheim_server.x86_64" ]; then
+# The executable can arrive before the managed assemblies. A failed copy
+# must resume on the next scan rather than being mistaken for a ready server.
+staged="$SANDBOX/.patchscan-staged"
+if [[ ! -f "$staged" || ! -x "$SANDBOX/valheim_server.x86_64" ]]; then
   echo "staging sandbox copy in $SANDBOX (mirror of $VH_SRC, live BepInEx excluded)" >&2
   mkdir -p "$SANDBOX"
+  rm -f "$staged"
   rsync -a --exclude 'BepInEx/' --exclude '*.pdf' "$VH_SRC/" "$SANDBOX/"
+  touch "$staged"
 fi
 
 rm -rf "$SANDBOX/BepInEx"
