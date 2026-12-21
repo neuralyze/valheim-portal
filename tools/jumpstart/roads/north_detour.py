@@ -492,8 +492,39 @@ def _between_turns(net, corr, incoming, outgoing, width, grade):
             yield path
 
 
+def _departure_arcs(net, corr, incoming, failed):
+    """Turn clear of the incoming lane while keeping the surveyed dock run."""
+    points = np.asarray(failed['nodes'], dtype=float)
+    start = points[0]
+    width = failed['width_m']
+    for point in reversed(incoming['nodes']):
+        axis = np.subtract(point, start)
+        distance = np.linalg.norm(axis)
+        if distance >= width:
+            axis /= distance
+            break
+    else:
+        return
+    normal = np.array([-axis[1], axis[0]])
+    t = np.linspace(0., 1., 33)[:, None]
+    for k in range(15, min(48, len(points)-1), 3):
+        end = points[k]
+        tangent = points[k+1]-end
+        length = np.linalg.norm(tangent)
+        if not length:
+            continue
+        radius = np.linalg.norm(end-start)*.55
+        control = end-tangent*(radius/length)
+        for angle in np.deg2rad((45, 75, 105, 135, -45, -75, -105, -135)):
+            first = start+radius*(np.cos(angle)*axis+np.sin(angle)*normal)
+            curve = (1-t)**3*start+3*t*(1-t)**2*first+3*t*t*(1-t)*control+t**3*end
+            path = np.vstack((curve, points[k+1:])).tolist()
+            if net._bank_path_allowed(corr, path, None):
+                yield path
+
+
 def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, failed, witness, check,
-            *, dock=None, outgoing=None):
+            *, dock=None, outgoing=None, folded_dock=False):
     """Return a fully joint- and writer-judged replacement, or retain refusal."""
     if any(failed['is_bridge']) or failed.get('arrival_contracts'):
         return None
@@ -534,6 +565,8 @@ def recover(net, fld, corr, edge, obstacles, census, pads, fixed, incoming, fail
     nodes = failed['nodes']
     if outgoing is not None:
         offers = islice(_between_turns(net, corr, incoming, outgoing, width, grade), 96)
+    elif dock and folded_dock:
+        offers = _departure_arcs(net, corr, incoming, failed)
     elif dock:
         offers = _dock_turns(net, corr, incoming, dock['xz'], dock['sea_xz'], width, grade,
                              net.specmod.NODES[edge['b']]['level_y'])

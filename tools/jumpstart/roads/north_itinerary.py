@@ -1403,27 +1403,44 @@ def _retry_folded_exits(doc, segments, joints, fields, net, census, pads, pois,
     from north_detour import frozen_joints, recover
 
     edges = {edge["id"]: edge for edge in doc["road_edges"]}
-    for i in range(1, len(segments)-1):
+    docks = {t["node_id"]: t for t in doc["terminals"].values()}
+    for i in range(1, len(segments)):
         failed = segments[i]
         sid = failed["id"]
         if sid not in returns or sid in deck_sources:
             continue
-        before, after = segments[i-1], segments[i+1]
         edge = edges[sid]
-        if (before["to"] != edge["a"] or after["from"] != edge["b"]
-                or _terminal_deck(before) is not None or after["id"] in deck_sources):
+        dock = docks.get(edge["b"])
+        if dock is not None:
+            # A ferry ends the land chain. Its incoming road need not be
+            # adjacent in publication order when another branch shares the join.
+            fixed = [r for r in segments if r is not failed and edge["a"] in (r["from"], r["to"])]
+            before = next((r for r in reversed(fixed) if r["to"] == edge["a"]), None)
+            if before is None or any(r["from"] == edge["b"] for r in segments):
+                continue
+            after = None
+        else:
+            if i+1 == len(segments):
+                continue
+            before, after = segments[i-1], segments[i+1]
+            if after["from"] != edge["b"] or after["id"] in deck_sources:
+                continue
+            fixed = [before]
+        if before["to"] != edge["a"] or _terminal_deck(before) is not None:
             continue
         corr = _north_corridor(doc, edge, fields, net, obstacles)
 
         def valid(road):
             _require_source_footprint(road, sources[sid])
-            _require_forward_departure(road, [before])
-            _require_forward_departure(after, [road])
+            _require_forward_departure(road, fixed)
+            if after is not None:
+                _require_forward_departure(after, [road])
             return ({edge["a"], edge["b"]} <= net._served_nodes(road)
                     and not net.plan_refusal(road, pois, worldseed.seed(), fld=corr.fld, coverage=False))
 
         road = recover(net, corr.fld, corr, edge, obstacles, census, pads,
-                       [before], before, failed, failed["nodes"][0], valid, outgoing=after)
+                       fixed, before, failed, failed["nodes"][0], valid, outgoing=after,
+                       dock=dock, folded_dock=dock is not None)
         if road is None:
             continue
         road["write_gate"] = net.write_gate(road, pois, worldseed.seed())
