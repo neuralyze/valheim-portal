@@ -3747,6 +3747,28 @@ def foreign_road_band(road_claim_at, models_by_emission: dict, generated_at):
     return at
 
 
+def _disc_lookup(discs):
+    """Bucket each exclusion by its reach; keep the inclusive distance test."""
+    buckets = {}
+    for disc in discs:
+        x, z, radius = disc
+        # A centre on a bin boundary can still touch the preceding bin
+        # after floating-point subtraction rounds to the exact radius.
+        reach = math.floor(radius / 32) + 1
+        ix, iz = math.floor(x / 32), math.floor(z / 32)
+        for i in range(ix - reach, ix + reach + 1):
+            for j in range(iz - reach, iz + reach + 1):
+                buckets.setdefault((i, j), []).append(disc)
+
+    def contains(x, z):
+        for px, pz, radius in buckets.get((math.floor(x / 32), math.floor(z / 32)), ()):
+            if math.hypot(x - px, z - pz) <= radius:
+                return True
+        return False
+
+    return contains
+
+
 def _placed_lookup(points):
     """Index one stamp's placed positions; retain the inclusive square test."""
     buckets = {}
@@ -4174,6 +4196,8 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
     road_cells: set[tuple[int, int]] = set()
     reach = edge + batter_m
     placed_near = _placed_lookup(placed_objects) if placed_objects else None
+    poi_near = _disc_lookup(poi_keepouts) if poi_keepouts else None
+    protected_near = _disc_lookup(protected_discs) if protected_discs else None
 
     from functools import cache
     import junction as _junction                          # noqa: PLC0415
@@ -4296,9 +4320,7 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
                and abs(wz - pz) <= PROTECT_CLEAR_M
                for px, pz in (protected_pieces or ())):
             return "protected"
-        if generated < WATER_LEVEL_M and any(
-                math.hypot(wx - px, wz - pz) <= pr
-                for px, pz, pr in (protected_discs or ())):
+        if generated < WATER_LEVEL_M and protected_near is not None and protected_near(wx, wz):
             return "underwater"
         for under_deck in deck_masks:
             if under_deck(wx, wz):
@@ -4323,8 +4345,7 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
         # batter off an 8 m wall is ~10 m more per side, so they do not
         # transfer -- they are re-asked here, per sample, against each
         # instance's own `reach + MARGIN_M (+ PROTECTED_EXTRA_M)`.
-        if any(math.hypot(wx - px, wz - pz) <= pr
-               for px, pz, pr in (poi_keepouts or ())):
+        if poi_near is not None and poi_near(wx, wz):
             return "poi"
         # A LIVE PLACED OBJECT'S GROUND MUST NOT MOVE EITHER, and this gate
         # is on the BATTER alone by construction: the carriageway's deltas
