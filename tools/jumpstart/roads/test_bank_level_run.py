@@ -302,6 +302,27 @@ class DeclaredWetCrossingTests(unittest.TestCase):
         physical.approach_graphs = (None, None)
         return near, far, physical, datum
 
+    def test_low_beach_extends_to_level_banks_without_grading_the_channel(self):
+        import geography
+
+        near, far, physical, datum = self.fixture()
+        field, = physical.fields
+        z = np.arange(field.n) - field.n // 2
+        for heights in (field.h, near.heights, far.heights):
+            heights[((z <= 0) & (z >= -5)) | ((z >= 24) & (z <= 29)), :] = 30.75
+        crossing = geography.CROSSING_PLAN[0]
+        reach = lambda x, z: x == 0.
+        nodes, absent = geography.crossing_nodes(
+            near, far, {}, plan=(crossing,), reach_near=reach, reach_far=reach,
+            physical=physical, roots=((0., -60.), (0., 84.)), workers=1)
+        self.assertFalse(absent, [row["reason"] for row in absent])
+        a, b = (nodes[crossing[side]] for side in ("near", "far"))
+        self.assertLess(a["xz"][1], -5.)
+        self.assertGreater(b["xz"][1], 29.)
+        self.assertTrue(a["measured"]["physical"]["approach"]["ok"])
+        self.assertLessEqual(a["measured"]["span_m"], geography.BRIDGE_MAX_SPAN_M)
+        self.assertEqual(physical.vertex(0, 12), 28.)
+
     def test_wet_crossing_and_road_share_the_verified_datum(self):
         import geography
         from road_requirements import measure_ground_grade
