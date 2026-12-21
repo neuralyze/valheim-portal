@@ -5792,7 +5792,12 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
 
         why = refusal(cand)
         if fixed_pts is None and (
-                why == "self_adjacency" or _owned_profile_hint(cand) is not None):
+                why == "self_adjacency"
+                or (why == "native_profile_refusal"
+                    and self_adjacency_rejection(cand) is not None)
+                or _owned_profile_hint(cand) is not None):
+            # The native profile gate reports a failed self/owner reading
+            # before plan_refusal reaches the measured overlap below it.
             # A water stand-off can introduce a different branch conflict or
             # a rigid crossing beside a held bank. Re-search that measured
             # conflict without losing accumulated water/span guidance.

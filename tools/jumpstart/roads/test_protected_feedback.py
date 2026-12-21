@@ -161,6 +161,9 @@ class ProtectedFeedbackTests(unittest.TestCase):
     def test_water_alignment_reuses_self_adjacency_remedy_on_numeric_hairpin(self):
         self._check_water_hairpin(near_terminal=False)
 
+    def test_native_profile_refusal_does_not_hide_hairpin_bypass(self):
+        self._check_water_hairpin(near_terminal=False, refusal_kind='native_profile_refusal')
+
     def test_end_near_hairpin_cannot_be_detached_by_adjacency_retry(self):
         self._check_water_hairpin(near_terminal=True)
 
@@ -605,7 +608,7 @@ class ProtectedFeedbackTests(unittest.TestCase):
             return rec, {}
         return corr, build, a, b
 
-    def _check_water_hairpin(self, *, near_terminal):
+    def _check_water_hairpin(self, *, near_terminal, refusal_kind='self_adjacency'):
         corr, build, a, b = self._numeric_hairpin(near_terminal=near_terminal)
         physical_forbid = corr.forbid.copy()
         grade, reach, _lattice = net.writer_batter()
@@ -636,7 +639,7 @@ class ProtectedFeedbackTests(unittest.TestCase):
                 self.assertEqual(tuple(moved['nodes'][-1]), b)
             out, _ = net.water_route(
                 corr.fld, corr, original, joint, build=build,
-                refusal=lambda rec: ('self_adjacency' if
+                refusal=lambda rec: (refusal_kind if
                     net.self_adjacency_rejection(rec) is not None else None))
             self.assertEqual(out['writer_water']['verdict'], 'CLEAR')
             self.assertIsNone(net.self_adjacency_rejection(out))
