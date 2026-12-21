@@ -7488,6 +7488,7 @@ def write_zones(segments) -> list[list[int]]:
     import ribbon as ribbonmod                             # noqa: PLC0415
     out: set[tuple[int, int]] = set()
     for sg in segments:
+        out.update(ribbonmod.lighthouse_zones(sg))
         out.update(ribbonmod.segment_zones(
             sg["nodes"], sg["is_bridge"], sg["width_m"],
             batter_m=ribbonmod.BATTER_MAX_M))

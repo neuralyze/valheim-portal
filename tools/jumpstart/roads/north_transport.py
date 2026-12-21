@@ -320,7 +320,14 @@ def lighthouse_seat(surf, root, bearing, foot):
     return None
 
 
-def _lighthouse(surf, root, bearing, tid, segment):
+class LighthouseGroundRequired(ValueError):
+    def __init__(self, tid, foot):
+        super().__init__(f"{tid}: no measured dry level lighthouse seat for "
+                         f"{foot.size_x:.2f} x {foot.size_z:.2f} m body")
+        self.foot = foot
+
+
+def _lighthouse(surf, root, bearing, tid, segment, pad=None):
     """A real checksum-bound body via the production converter, no beacon prop.
 
     We do not create a pad or claim terrain. If no existing dry, near-flat seat
@@ -343,9 +350,19 @@ def _lighthouse(surf, root, bearing, tid, segment):
     foot = BG.xz_footprint(objects, bearing)
     if foot.pivot_only:
         raise SystemExit(f"{tid}: lighthouse footprint lacks measured solid geometry")
-    seat = lighthouse_seat(surf, root, bearing, foot)
-    if seat is None:
-        raise SystemExit(f"{tid}: no measured dry level lighthouse seat; unresolved ground ownership must be solved before building (no transport terrain bypass)")
+    if pad is None:
+        seat = lighthouse_seat(surf, root, bearing, foot)
+        if seat is None:
+            raise LighthouseGroundRequired(tid, foot)
+    else:
+        x, z = pad["x"], pad["z"]
+        rx, rz = math.ceil(foot.size_x/2), math.ceil(foot.size_z/2)
+        heights = [surf.at(x+dx, z+dz)[0] for dx in range(-rx, rx+1)
+                   for dz in range(-rz, rz+1)]
+        if (min(heights) <= W.WATER_LEVEL + .5 or max(heights)-min(heights) > .20
+                or max(abs(h-pad["y"]) for h in heights) > .01):
+            raise ValueError(f"{tid}: applied lighthouse ground differs from road footing")
+        seat = [x, max(heights), z]
     with tempfile.TemporaryDirectory(prefix="north-lighthouse-") as scratch:
         output = Path(scratch) / "lighthouse.plan"
         rc = TRP.main([str(body), "--at", *map(str, seat), "--rotate", str(bearing), "--strip-identity", "--out", str(output)])
@@ -457,7 +474,8 @@ def plan_terminal(itinerary, terminal_id, field, *, actor="NorthTransport", surf
     walk.append([root[0] + ux * walk_length - lx * 1.5, root[1] + uz * walk_length - lz * 1.5])
     lighthouse, ops = None, [dock_op, boat]
     if terminal["final_departure"]:
-        lighthouse, op = _lighthouse(surf, root, bearing, terminal_id, segment)
+        lighthouse, op = _lighthouse(surf, root, bearing, terminal_id, segment,
+                                     terminal.get("lighthouse_pad"))
         ops.append(op)
     all_rows = _piece_rows(commands) + (lighthouse["pieces"] if lighthouse else [])
     if any(max(abs(p["pos"][0] - root[0]), abs(p["pos"][2] - root[1])) > 94.0 for p in all_rows):

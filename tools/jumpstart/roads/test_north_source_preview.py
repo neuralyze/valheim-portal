@@ -12,6 +12,60 @@ from roads import north_itinerary as N
 
 
 class NorthSourcePreviewTests(unittest.TestCase):
+    def test_lighthouse_ground_is_real_road_earthwork(self):
+        import ribbon
+
+        road = dict(id="last", nodes=[[0., -12.], [0., 0.]], profile_y=[42., 42.],
+                    is_bridge=[False, False], width_m=6., length_m=12.)
+        zones = ribbon.segment_zones(road["nodes"], road["is_bridge"], 6.)
+        patches = {f"z_{x}_{z}": ribbon._flat_patch(x, z, lambda a, b: 42. + .1*a)
+                   for x, z in zones}
+        pads = ribbon.PadKeepOut([], [])
+        road["lighthouse_pad"] = dict(x=21, z=-12, rx=5, rz=5, y=44.1, apron=4)
+        comps, stats = ribbon.stamp(road, patches, zones, pads)
+        for x in range(16, 27):
+            for z in range(-17, -6):
+                self.assertAlmostEqual(42. + .1*x + ribbon.delta_at(comps, x, z), 44.1, places=4)
+        self.assertIn((16, -12), stats["written"])
+        with self.assertRaisesRegex(ValueError, "poi"):
+            ribbon.stamp(road, patches, zones, pads, poi_keepouts=[(16, -12, 1.)])
+        with self.assertRaisesRegex(ValueError, "road claim"):
+            ribbon.stamp(road, patches, zones, pads,
+                         road_claim_at=lambda x, z: (1., "prior") if x == 20 else None)
+        with self.assertRaisesRegex(ValueError, "existing terrain"):
+            ribbon.stamp(road, patches, zones, pads,
+                         live_delta_at=lambda x, z: .8 if x == 20 else 0.)
+        road["lighthouse_pad"]["y"] = 60.
+        with self.assertRaisesRegex(ValueError, "clamp"):
+            ribbon.stamp(road, patches, zones, pads)
+
+    def test_footing_on_zone_seam_is_level_in_both_compilers(self):
+        import network
+        import ribbon
+        road = dict(id="last", nodes=[[0., -12.], [0., 0.]], profile_y=[42., 42.],
+                    is_bridge=[False, False], width_m=6., length_m=12.,
+                    lighthouse_pad=dict(x=32, z=-12, rx=5, rz=5, y=44., apron=4))
+        zones = [tuple(z) for z in network.write_zones([road])]
+        patches = {f"z_{x}_{z}": ribbon._flat_patch(x, z, lambda a, b: 43.)
+                   for x, z in zones}
+        comps, _ = ribbon.stamp(road, patches, zones, ribbon.PadKeepOut([], []))
+        for zone in ((0, 0), (1, 0)):
+            comp = comps[zone]
+            gx, gy = ribbon.tcdata.vertex_mask_index(*comp.centre, 32, -12)
+            self.assertEqual(comp.level_delta[gy*ribbon.tcdata.PITCH+gx], 1.)
+
+    def test_departure_finds_deep_water_relative_to_refined_bank(self):
+        import numpy as np
+        import network
+        h = np.full((129, 129), 40., dtype=np.float32)
+        h[80, 64] = h[79, 64] = h[40, 64] = 20.
+        field = network.fieldmod.Field("bay", 0., 0., 64.5, 1., 129, h,
+                                       np.ones_like(h, dtype=np.uint8))
+        surface, _ = N.planned_surface({field.id: field}, [], None)
+        terminal = dict(xz=[0., 0.], sea_xz=[40., 30.])
+        self.assertEqual(list(N._departure_bearings(terminal, surface)),
+                         [[0., 15.], [40., 30.]])
+
     def test_dry_detour_threads_opposing_protected_faces(self):
         import numpy as np
         import network

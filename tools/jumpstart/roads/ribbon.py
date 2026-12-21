@@ -2718,7 +2718,7 @@ class PadKeepOut:
         return out
 
     def approach_zones(self, seg: dict, batter_m: float = BATTER_MAX_M) -> set:
-        zones = set()
+        zones = lighthouse_zones(seg)
         for walk in self.arrival_walks(seg):
             nodes = walk["vertices"]
             zones.update(segment_zones(nodes, [False] * len(nodes), 2.0,
@@ -3690,6 +3690,56 @@ def _placed_lookup(points):
         return False
 
     return contains
+
+
+def lighthouse_zones(seg):
+    pad = seg.get("lighthouse_pad")
+    if not pad:
+        return set()
+    import flatten
+    return set(flatten.zones_for(pad["x"], pad["z"], 2*(pad["rx"] + pad["apron"]),
+                                 2*(pad["rz"] + pad["apron"])))
+
+
+def _stamp_lighthouse(seg, comps, patches, blocked, written, stats):
+    """A dry footing and a graded tie-in, owned by the final road compiler."""
+    pad = seg["lighthouse_pad"]
+    cx, cz, y = pad["x"], pad["z"], pad["y"]
+    apron = pad["apron"]
+    if not math.isfinite(y) or y <= WATER_LEVEL_M + .5 or apron < 1:
+        raise ValueError("invalid lighthouse ground")
+    changes = set()
+    for zone in sorted(lighthouse_zones(seg)):
+        if zone not in comps:
+            raise ValueError(f"lighthouse ground missing zone {zone}")
+        comp = comps[zone]
+        patch = patches[f"z_{zone[0]}_{zone[1]}"]
+        for gy in range(tcdata.PITCH):
+            for gx in range(tcdata.PITCH):
+                x, z = tcdata.sample_world(*comp.centre, gx, gy)
+                distance = math.hypot(max(0, abs(x-cx)-pad["rx"]),
+                                      max(0, abs(z-cz)-pad["rz"]))
+                if distance > apron:
+                    continue
+                g = patch.at(gy, gx)
+                reach = distance * BATTER_GRADE
+                target = min(y+reach, max(y-reach, g))
+                delta = target - g
+                if distance and not delta:
+                    continue
+                if abs(delta) > tcdata.CLAMP_M:
+                    raise ValueError(f"lighthouse clamp at {(x,z)}: {delta:.3f}m")
+                if distance > apron-1 or min(g, target) <= WATER_LEVEL_M + .5:
+                    raise ValueError(f"lighthouse wet or unfinished apron at {(x,z)}")
+                reason = blocked(x, z, g, delta)
+                if reason or comp.modified_height[gy*tcdata.PITCH+gx]:
+                    raise ValueError(f"lighthouse overlaps {reason or 'road'} at {(x,z)}")
+                comp.set_height(gx, gy, delta)
+                changes.add((x, z))
+                stats["max_cut_m"] = min(stats["max_cut_m"], delta)
+                stats["max_fill_m"] = max(stats["max_fill_m"], delta)
+    written.extend(sorted(changes))
+    stats["lighthouse_samples"] = len(changes)
 
 
 def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
@@ -5434,6 +5484,17 @@ def stamp(seg: dict, patches: dict, zones: list[tuple[int, int]],
         st["rim_closure"] = {"cells": 0, "rounds": 0, "unclosable": 0,
                              "worst_move_m": 0.0, "worst_at": None,
                              "refeathered": 0}
+
+    if seg.get("lighthouse_pad"):
+        def blocked(x, z, g, delta):
+            if road_claim_at is not None and road_claim_at(x, z) is not None:
+                return "road claim"
+            if live_delta_at is not None:
+                old = live_delta_at(x, z)
+                if abs(old) > 1e-5 and abs(old-delta) > 1e-5:
+                    return "existing terrain"
+            return refusal(x, z, g, False, delta)
+        _stamp_lighthouse(seg, comps, patches, blocked, written, st)
 
     for z, comp in list(comps.items()):
         touched = sum(comp.modified_height) + sum(comp.modified_paint)

@@ -1808,21 +1808,47 @@ def select_voyage_vessel(doc, pair, fields, *, surface):
                      f"the swept sea passage: {json.dumps(failures, sort_keys=True)}")
 
 
+def _departure_bearings(terminal, surface):
+    """Refining the bank can leave the coarse waypoint pointing across land."""
+    root = terminal["xz"]
+    f = surface.patch_for(*root, margin=34.)
+    i, j = f.index(*root)
+    window = np.s_[i-32:i+33, j-32:j+33]
+    dz, dx = np.nonzero((f.heights[window] < 27.) & (f.biomes[window] != 255))
+    x, z = f.world_x(j+dx-32), f.world_z(i+dz-32)
+    distances = np.hypot(x-root[0], z-root[1])
+    valid = np.flatnonzero((z >= root[1]) & (distances >= 12.) & (distances <= 32.))
+    seen = set()
+    for k in valid[np.argsort(distances[valid], kind="stable")]:
+        angle = round(math.degrees(math.atan2(x[k]-root[0], z[k]-root[1]))/10)
+        if angle not in seen:
+            seen.add(angle)
+            yield [float(x[k]), float(z[k])]
+    yield terminal["sea_xz"]
+
+
 def select_departure_vessel(doc, fields, *, surface):
     """A LARGE Odin ship, with the actual road root, dock and lighthouse."""
     import north_transport as NT
     tid = doc["final_departure"]
     failures = []
-    for vessel in NT.vessel_candidates(True):
-        trial = {**doc, "terminals": {**doc["terminals"],
-                 tid: {**doc["terminals"][tid], "vessel": vessel}}}
-        try:
-            plan = NT.plan_terminal(trial, tid, fields, surface=surface)
-        except (ValueError, SystemExit) as exc:
-            failures.append({"vessel": vessel, "reason": str(exc)})
-            continue
-        doc["terminals"][tid].update(vessel=vessel, pile_prefab=plan["pile_prefab"])
-        return plan
+    terminal = doc["terminals"][tid]
+    bearings = ([terminal["sea_xz"]] if terminal.get("lighthouse_pad")
+                else _departure_bearings(terminal, surface))
+    for sea in bearings:
+        for vessel in NT.vessel_candidates(True):
+            trial = {**doc, "terminals": {**doc["terminals"],
+                     tid: {**terminal, "sea_xz": sea, "vessel": vessel}}}
+            try:
+                plan = NT.plan_terminal(trial, tid, fields, surface=surface)
+            except NT.LighthouseGroundRequired:
+                terminal["sea_xz"] = sea
+                raise
+            except (ValueError, SystemExit) as exc:
+                failures.append({"sea": sea, "vessel": vessel, "reason": str(exc)})
+                continue
+            terminal.update(sea_xz=sea, vessel=vessel, pile_prefab=plan["pile_prefab"])
+            return plan
     raise ValueError(f"{tid}: no measured LARGE Odin ship supports the berth, "
                      f"dock and lighthouse: {json.dumps(failures, sort_keys=True)}")
 
@@ -1880,6 +1906,56 @@ def _route_from_rooted_attachment(candidate, fields, base, crossings, net, censu
         return doc, base, crossings
 
 
+def _departure_ground(doc, fields, segments, net, foot):
+    """Reserve dry ground in the final road's surveyed area, never in transport."""
+    import ribbon
+    terminal = doc["terminals"][doc["final_departure"]]
+    road = next(s for s in segments if s["id"] == terminal["segment_id"])
+    root = terminal["xz"]
+    f = _field_for(fields, root, root, margin=96.)
+    i, j = f.index(*root)
+    h = f.h[i-94:i+95, j-94:j+95]
+    rx, rz = math.ceil(foot.size_x/2)+1, math.ceil(foot.size_z/2)+1
+    apron = math.ceil(ribbon.tcdata.CLAMP_M / ribbon.BATTER_GRADE)+1
+    size = (2*rz+1, 2*rx+1)
+    low, high = ndi.minimum_filter(h, size), ndi.maximum_filter(h, size)
+    relief = high-low
+    zz, xx = np.ogrid[-94:95, -94:95]
+    allowed = ((low > ribbon.WATER_LEVEL_M+.5) & (relief <= 2*ribbon.tcdata.CLAMP_M)
+               & (abs(xx)+rx+apron <= 94) & (abs(zz)+rz+apron <= 94))
+    # Preserve every other carriageway, deck and graded approach.
+    for sg in segments:
+        clearance = math.ceil(ribbon.footprint_half_m(sg["width_m"])) + apron
+        for x, z in sg["nodes"]:
+            u, v = round(x-root[0])+94, round(z-root[1])+94
+            if -rx-clearance <= u <= 188+rx+clearance and -rz-clearance <= v <= 188+rz+clearance:
+                allowed[max(0,v-rz-clearance):v+rz+clearance+1,
+                        max(0,u-rx-clearance):u+rx+clearance+1] = False
+    score = np.where(allowed, relief+.01*np.hypot(xx, zz), np.inf)
+    failures = []
+    for _ in range(32):
+        a, b = np.unravel_index(score.argmin(), score.shape)
+        if not np.isfinite(score[a,b]):
+            break
+        score[max(0,a-3):a+4, max(0,b-3):b+4] = np.inf
+        x, z = f.world(i+int(a)-94, j+int(b)-94)
+        pad = dict(x=int(x), z=int(z), rx=rx, rz=rz, apron=apron,
+                   y=(float(low[a,b])+float(high[a,b]))/2)
+        trial = dict(road, lighthouse_pad=pad)
+        try:
+            verdict = net.writer_water(trial, net._measurement_field(fields, road))
+        except ValueError as exc:
+            failures.append(str(exc))
+            continue
+        if net.final_verdict(verdict) != "CLEAR":
+            failures.append(net.water_public(verdict))
+            continue
+        road.update(lighthouse_pad=pad, writer_water=net.water_public(verdict))
+        terminal["lighthouse_pad"] = pad
+        return
+    raise ValueError(f"no writable lighthouse seat: {len(failures)} attempts; {failures[:3]}")
+
+
 def _evaluate_candidate(coarse, candidate_id, fields, base, crossings, net, census, state):
     """Candidate transaction: rejected roads never enter the selected plan."""
     try:
@@ -1891,7 +1967,13 @@ def _evaluate_candidate(coarse, candidate_id, fields, base, crossings, net, cens
     import north_transport as NT
     try:
         surface, scoped = planned_surface(fields, base["segments"], net)
-        plans, passages = select_transport_vessels(doc, scoped, surface=surface)
+        try:
+            plans, passages = select_transport_vessels(doc, scoped, surface=surface)
+        except NT.LighthouseGroundRequired as exc:
+            _departure_ground(doc, fields, base["segments"], net, exc.foot)
+            base["zones_write"] = net.write_zones(base["segments"])
+            surface, scoped = planned_surface(fields, base["segments"], net)
+            plans, passages = select_transport_vessels(doc, scoped, surface=surface)
     except (ValueError, SystemExit) as exc:
         raise CandidateRefusal("transport", exc) from exc
     doc["construction_feasibility"] = {
