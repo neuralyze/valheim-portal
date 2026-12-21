@@ -1411,6 +1411,19 @@ def level_pool(pool: list[dict], p: dict, req: dict, ring_at, surface
     return rows
 
 
+def _dock_descent_cost(placement_id, datum):
+    """Metres of approach needed to descend to a station jetty at spur grade."""
+    SF._worldseed()
+    from roads.installation_sites import PLACEMENT_OF
+    if placement_id not in PLACEMENT_OF["stathub"] or datum is None:
+        return 0.
+    roads = str(HERE.parent / "roads")
+    if roads not in sys.path:
+        sys.path.append(roads)
+    import route
+    return max(0., datum - SF.WATER_LEVEL - route.ROAD_FREEBOARD_M) / route.GRADE["spur"]
+
+
 def rank_pool(pool: list[dict], req: dict) -> None:
     """Order `pool`, best first.  A pad the engine cannot level ranks after
     every pad it can; then satisfying sites first, and among them one whose
@@ -1431,7 +1444,7 @@ def rank_pool(pool: list[dict], req: dict) -> None:
             len(d["_violations"]) > 0,
             bool((d.get("fixture_ring") or {}).get("refused")),
             round(declared_miss(d, req), 1),
-            -d["score"],
+            -d["score"] + d.get("_dock_descent_m", 0.) / 100.,
         )
     )
 
@@ -2084,6 +2097,9 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             if len(ladder) > 1:
                 print(ladder_line(f"{job['preset']}/{p['id']}", ladder))
+            for d in pool:
+                d["_dock_descent_m"] = _dock_descent_cost(
+                    p["id"], d["flatten_cost"].get("target_y"))
             rank_pool(pool, req)
             best = pool[0]
             if best["flatten_cost"]["verdict"] == "unread":
@@ -2631,6 +2647,19 @@ def selftest() -> int:
 
     want("fine grade honours the chosen rectangular orientation and square fallback",
          _case_fine_rectangular_grade(), (True, False, False))
+
+    def station_rank(placement):
+        pool = [dict(score=score, biome_purity=1., anchor_dist=0., water_dist=100.,
+                     flatten_cost=dict(verdict=verdict, target_y=y), _violations=[],
+                     _dock_descent_m=_dock_descent_cost(placement, y))
+                for score, y, verdict in ((.9, 75., "clear"), (.4, 36., "clear"),
+                                          (1., 32., "refused"))]
+        rank_pool(pool, dict(biome="Meadows", max_flat_m=3.))
+        return pool[0]["flatten_cost"]["target_y"]
+
+    want("dock-serving station avoids plateau without choosing refused shore",
+         station_rank("complete-station-hub"), 36.)
+    want("ordinary installation keeps its own scoring", station_rank("mountain-outpost"), 75.)
 
     # data_entry.stable_hash of each seed string; the grid header carries the
     # same signed int32 the game computed.

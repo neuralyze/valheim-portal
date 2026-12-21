@@ -703,6 +703,24 @@ def _profile_road_preview(surf, sampler, routed, width_m, level_y, level, eviden
         return None
 
 
+def _station_passes(ordered, approaches, width, grade, datum):
+    """Try one independent exit per landing area before the exhaustive pass."""
+    sampled = set()
+    spacing = 3 * width
+    runway = max(0., datum - DECK_Y) / grade + BANK_LEVEL_M
+    for index, (root, reached) in ordered("scout"):
+        if not reached:
+            continue
+        cell = (math.floor(root[0] / spacing), math.floor(root[1] / spacing))
+        if cell in sampled:
+            continue
+        sampled.add(cell)
+        choice = min(approaches, key=lambda a: abs(math.dist(a["handoff_xz"], root) - runway))
+        yield index, (root, reached), [choice]
+    for index, pair in ordered("complete"):
+        yield index, pair, approaches
+
+
 def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                component=None, anchor_override=None, accept=None, complete=None, occupied=(),
                progress=None, native_preview=None, pad_keepouts=None,
@@ -852,21 +870,31 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
             levels = (DECK_Y, floor) if owned_source else (floor, DECK_Y)
     road_cache = {}
     from shore_rays import ShoreRays
-    roots = zip(candidates, reachable)
     checkpoint_roots = getattr(progress, "search_roots", None)
     checkpoint_lengths = None
-    if resume_scope is not None and checkpoint_roots is not None and surface is None:
-        ordered = checkpoint_roots([resume_scope, requirement, node, anchor, fld.id,
-                                    [site["occupied_bounds"] for site in occupied]],
-                                   roots, rejected, notes)
+    resumable = resume_scope is not None and checkpoint_roots is not None and surface is None
+
+    def ordered(phase):
+        roots = zip(candidates, reachable)
+        if not resumable:
+            return enumerate(roots, 1)
+        return checkpoint_roots([resume_scope, requirement, node, anchor, fld.id,
+                                 [site["occupied_bounds"] for site in occupied], phase],
+                                roots, rejected, notes)
+
+    if resumable:
         checkpoint_contact = getattr(progress, "preview_contact", None)
         checkpoint_lengths = getattr(progress, "search_lengths", None)
         if checkpoint_contact is not None and native_writer:
             from functools import partial
             native_preview = partial(checkpoint_contact, native_preview)
+    if (native_writer and source_approaches and requirement["kind"] == "jetty"
+            and node.get("level_y") is not None and ferry_coast is None):
+        passes = _station_passes(ordered, source_approaches, width,
+                                 route.GRADE[requirement["cls"]], node["level_y"])
     else:
-        ordered = enumerate(roots, 1)
-    for root_index, (root, reached) in ordered:
+        passes = ((i, pair, source_approaches) for i, pair in ordered("complete"))
+    for root_index, (root, reached), exits in passes:
         if not reached:
             rejected["road"] += 1
             continue
@@ -938,7 +966,7 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                 if not landing_ok:
                     rejected["approach"] += 1
                     continue
-                key = root, bearing, level
+                key = root, bearing, level, exits is source_approaches
                 if key in road_cache and road_cache[key] is None:
                     rejected["road"] += 1
                     continue
@@ -977,7 +1005,7 @@ def solve_site(requirement, nodes, fields, *, graph_factory=None, surface=None,
                     if key not in road_cache:
                         road_cache[key] = road_preview(
                             graph, surf, node, root, bearing, width, level_y=level,
-                            source_approaches=source_approaches,
+                            source_approaches=exits,
                             native_preview=native_preview, source_id=anchor_id,
                             terminal_id=requirement.get("node"))
                     if road_cache[key] is None:

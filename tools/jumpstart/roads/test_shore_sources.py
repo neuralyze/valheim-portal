@@ -117,6 +117,15 @@ class PhysicalSourceConsumerTests(unittest.TestCase):
 
 
 class RootedExteriorApproachTests(unittest.TestCase):
+    def test_station_samples_different_berths_then_restores_all_exits(self):
+        roots = [((0., 0.), True), ((1., 0.), True), ((50., 0.), True)]
+        exits = [dict(handoff_xz=(5., 0.)), dict(handoff_xz=(55., 0.))]
+        offered = list(S._station_passes(lambda phase: enumerate(roots, 1),
+                                         exits, 4., .12, S.DECK_Y + 6.))
+        self.assertEqual([(r, a) for _, r, a in offered[:2]],
+                         [(roots[0], exits[1:]), (roots[2], exits[:1])])
+        self.assertEqual([(r, a) for _, r, a in offered[2:]], [(r, exits) for r in roots])
+
     def setUp(self):
         from shore_sources import footprint_contact, footprint_approaches
 
