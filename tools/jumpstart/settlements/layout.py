@@ -245,7 +245,7 @@ class TownPlanner:
               row: dict, street: Street, side: int, along_m: float | None,
               pad_margin_m: float = BD.PAD_MARGIN_M, site: str | None = None,
               tally: dict | None = None,
-              evaluated: set | None = None) -> Building | None:
+              evaluated: set | None = None, lanes=()) -> Building | None:
         """Enumerate one frontage; None selects the full fallback lattice.
 
         The per-body evaluated set spans all preferred and fallback passes,
@@ -260,7 +260,7 @@ class TownPlanner:
             if tally is not None:
                 tally["positions_evaluated"] = tally.get("positions_evaluated", 0) + 1
             placed = self.place_at(out, f, bid, role, row, street, side, s,
-                                   pad_margin_m, site, tally)
+                                   pad_margin_m, site, tally, lanes)
             if placed is not None:
                 return placed
         return None
@@ -268,7 +268,7 @@ class TownPlanner:
     def place_at(self, out: list[Building], f: T.Field, bid: str, role: str,
                  row: dict, street: Street, side: int, along_m: float,
                  pad_margin_m: float = BD.PAD_MARGIN_M, site: str | None = None,
-                 tally: dict | None = None) -> Building | None:
+                 tally: dict | None = None, lanes=()) -> Building | None:
         """Evaluate one position through the same writer and legality gates."""
         w = float(row["footprint_x_m"])
         d = float(row["footprint_z_m"])
@@ -287,6 +287,9 @@ class TownPlanner:
                 "footprint": (w, d), "pieces": int(row["pieces"]),
                 "pad": {"width_m": pad_w, "depth_m": pad_d,
                         "target_y": 0.0}}
+        rect = (stub["x"], stub["z"], w, d, stub["yaw_deg"])
+        if any(obb_gap(rect, lane) < VERGE_M for lane in lanes):
+            return None
         # Ask the writer for its actual pad before containment and billing.
         bw, bd = pad_w, pad_d
         if self.claims is not None:
@@ -316,8 +319,7 @@ class TownPlanner:
             return None
         if not pad["clamp_ok"] or pad["wet_samples"]:
             return None
-        cand = (px, pz, w, d, yaw)
-        if any(obb_gap(cand, b.rect()) < MIN_BUILDING_GAP_M for b in out):
+        if any(obb_gap(rect, b.rect()) < MIN_BUILDING_GAP_M for b in out):
             return None
         if self.claims is not None:
             hits = self.claims.conflicts(
@@ -359,19 +361,39 @@ class TownPlanner:
             poi_clearance=self.p.loc.nearest(px, pz),
         )
 
+    def _walkable_pairs(self, site):
+        """Refine both bearings together; a good main road can strand the cross street."""
+        f = self.p.fields[site.patch]
+        def choices(length):
+            for angle in range(180):
+                nodes = street_through(f, site.x, site.z, angle, length)
+                if all(f.contains(x, z, 4) for x, z in nodes):
+                    street = Street("", angle, nodes, T.walk_profile(f, nodes))
+                    if street.walkable:
+                        yield angle, street.profile
+        crosses = list(choices(90.))
+        pairs = [(a, b) for a in choices(150.) for b in crosses
+                 if abs((a[0] - b[0] + 90) % 180 - 90) >= 50]
+        return sorted(pairs, key=lambda pair: max(p[1]["max_grade"] for p in pair))
+
     # --- the town ------------------------------------------------------
     def plan(self, site: S.Site, name: str, plan_spec: list[tuple[str, str, int]],
-             street_len_m: float = 150.0) -> dict:
+             street_len_m: float = 150.0, *, bearings=None) -> dict:
         f = self.p.fields[site.patch]
         cx, cz = site.x, site.z
-        b1, p1 = flattest_bearing(f, cx, cz, street_len_m)
+        if bearings is None:
+            b1, p1 = flattest_bearing(f, cx, cz, street_len_m)
+            b2, p2 = flattest_bearing(f, cx, cz, street_len_m * 0.6, exclude_deg=b1)
+        else:
+            (b1, p1), (b2, p2) = bearings
         main = Street(f"{name}-main", b1,
                       street_through(f, cx, cz, b1, street_len_m), p1)
-        b2, p2 = flattest_bearing(f, cx, cz, street_len_m * 0.6, exclude_deg=b1)
         cross = Street(f"{name}-cross", b2,
                        street_through(f, cx, cz, bearing_deg=b2,
                                       length_m=street_len_m * 0.6), p2)
         streets = [main, cross]
+        lanes = [(cx, cz, math.dist(*s.nodes), 2 * STREET_HALF_WIDTH_M, s.bearing_deg)
+                 for s in streets]
 
         buildings: list[Building] = []
         # WHAT WAS ASKED FOR AND NOT PLACED, carried on the record.  Until
@@ -414,7 +436,7 @@ class TownPlanner:
                     a_m = along[id(street)] + ((n // 2) + 1) * pitch * (1 if n % 2 == 0 else -1)
                     placed = self.place(buildings, f, bid, role, row, street,
                                         side, a_m, site=name, tally=tally,
-                                        evaluated=evaluated)
+                                        evaluated=evaluated, lanes=lanes)
                     step[key] = n + 1
                     if placed:
                         break
@@ -424,7 +446,7 @@ class TownPlanner:
                     for street, side in order:
                         placed = self.place(
                             buildings, f, bid, role, row, street, side, None,
-                            site=name, tally=tally, evaluated=evaluated)
+                            site=name, tally=tally, evaluated=evaluated, lanes=lanes)
                         if placed:
                             break
                 if placed is not None:
@@ -433,7 +455,6 @@ class TownPlanner:
                         self.claims.add(self.claims.building(
                             name, f.id, placed.__dict__))
                 if placed is None:
-                    print(f"  ! no plot for {bid} ({body_name})")
                     miss = {
                         "id": bid, "role": role, "body": body_name,
                         "slots_tried": len(order),

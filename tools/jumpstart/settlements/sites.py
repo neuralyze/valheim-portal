@@ -593,7 +593,8 @@ class Picker:
                                              max_relief, limit))
         return out
 
-    def _exact_towns(self, blk, district_m, square_m, purity, max_relief, limit):
+    def _exact_towns(self, blk, district_m, square_m, purity, max_relief, limit,
+                     *, frontage=False):
         """An odd block window can test 184 m for a 176 m district.
 
         Before refusing a trunk window, measure the requested width at native
@@ -627,10 +628,25 @@ class Picker:
         sx, sz = self.loc.spawn
         score = (pure[ok] * 100 - relief[ok] * 3 - np.hypot(xs-sx, zs-sz) / 300.
                  + np.minimum(coast[ok], .25) * 40)
+        if frontage and len(xs) and len(self.loc):
+            # Estimate free plots around each square. Actual placement still
+            # checks every protected object, not just the nearest neighbour.
+            from scipy.spatial import cKDTree
+            tree = cKDTree(self.loc.xz)
+            score = np.zeros(len(xs))
+            for radius in (30., 50., 70.):
+                for angle in range(0, 360, 15):
+                    a = math.radians(angle)
+                    dist, ids = tree.query(np.column_stack((
+                        xs + radius*math.cos(a), zs + radius*math.sin(a))))
+                    score += dist > self.loc.standoff[ids] + 14.
+            order = np.lexsort((-zs, -xs, -score))
+        else:
+            order = np.argsort(-score, kind="stable")
         chosen = []
-        for k in np.argsort(-score, kind="stable"):
+        for k in order:
             x, z = float(xs[k]), float(zs[k])
-            if any(math.hypot(x-a, z-b) < 500. for a, b in chosen):
+            if not frontage and any(math.hypot(x-a, z-b) < 500. for a, b in chosen):
                 continue
             iz, ix = rows[k], cols[k]
             site = self._site("town", blk, iz // DECIMATE, ix // DECIMATE,

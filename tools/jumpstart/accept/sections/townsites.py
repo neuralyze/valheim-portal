@@ -922,6 +922,35 @@ def _frontage_world():
     return pm, field, picker, row
 
 
+def _case_town_keeps_both_streets_clear():
+    import math
+    pm, field, picker, row = _frontage_world()
+    field.h[:] = 35.
+    ly = pm.LY
+    town = ly.TownPlanner(picker, audit_rows=[row]).plan(
+        _candidate(0, 0, field.id), "junction", [("house", row["name"], 14)])
+    assert len(town["buildings"]) == 14, town["unplaced"]
+    for street in town["streets"]:
+        lane = (0., 0., math.dist(*street["nodes"]), 2 * ly.STREET_HALF_WIDTH_M,
+                street["bearing_deg"])
+        for b in town["buildings"]:
+            rect = (b["x"], b["z"], *b["footprint"], b["yaw_deg"])
+            assert ly.obb_gap(rect, lane) >= ly.VERGE_M, (b["id"], street["name"])
+    return []
+
+
+def _neuter_street_clearance():
+    planner = _plan().LY.TownPlanner
+    saved = planner.place
+
+    def ignore_streets(self, *args, **kwargs):
+        kwargs.pop("lanes", None)
+        return saved(self, *args, **kwargs)
+
+    planner.place = ignore_streets
+    return lambda: setattr(planner, "place", saved)
+
+
 def _case_frontage_fallback_finds_ground_the_sweeps_miss():
     pm, field, picker, row = _frontage_world()
     ly = pm.LY
@@ -2547,6 +2576,11 @@ register(Section(
              prior_state="a nearer field could erase a district without offering a competing candidate",
              neuter=_neuter_dedupe_to_global_field_ownership,
              neuters="dedupe uses global field ownership instead of actual duplicate candidates"),
+        Case("town_keeps_both_streets_clear", False,
+             _case_town_keeps_both_streets_clear,
+             prior_state="two houses intruded into the other street at the junction",
+             neuter=_neuter_street_clearance,
+             neuters="plot selection ignores both street ribbons"),
         Case("street_geometry_matches_walk_measurement", False,
              _case_street_geometry_matches_its_walk_measurement,
              prior_state="cross-street bearing and length were swapped after its profile was measured",

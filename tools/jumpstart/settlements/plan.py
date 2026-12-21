@@ -2138,6 +2138,35 @@ def declared_harbours(picker: S.Picker, seed: str, claims: "SiteClaims",
     return out
 
 
+def _town_layout(planner, pick, reach):
+    """Keep a complete layout or retry before committing any ground claims."""
+    spec, original = pick["spec"], pick["site"]
+    claims = planner.claims.claims
+    start = len(claims)
+    first = planner.plan(original, spec["id"], spec["spec"])
+    if not first["unplaced"] and all(s["walkable"] for s in first["streets"]):
+        return original, first
+    saved = claims[start:]
+    picker = planner.p
+
+    def districts():
+        if pick["declared_xz"] is None:
+            yield from picker._exact_towns(
+                picker.blocks[original.patch], 176., 24., .90, 20., 12, frontage=True)
+        yield original
+
+    for site in districts():
+        if not reach.verdict(site.patch, site.x, site.z, spec["road_priority"])["roaded"]:
+            continue
+        for pair in planner._walkable_pairs(site)[:4]:
+            del claims[start:]
+            trial = planner.plan(site, spec["id"], spec["spec"], bearings=pair)
+            if not trial["unplaced"]:
+                return site, trial
+    claims[start:] = saved
+    return original, first
+
+
 def build(picker: S.Picker, run_interior: bool = True,
           expect_towns: dict | None = None,
           expect_sites: dict | None = None,
@@ -2218,7 +2247,16 @@ def build(picker: S.Picker, run_interior: bool = True,
     }
     for pick in picks:
         spec, site = pick["spec"], pick["site"]
-        town = planner.plan(site, spec["id"], spec["spec"])
+        proposed = site
+        site, town = _town_layout(planner, pick, site_reach)
+        if site is not proposed:
+            rank = len(town_sites)
+            town_sites.append(site)
+            choice = plan["town_choice"]
+            choice["candidates"].append({"rank": rank, "xz": [site.x, site.z],
+                                         "patch": site.patch, "notes": site.notes})
+            choice["chosen"][spec["id"]].update(xz=[site.x, site.z], search_rank=rank)
+            pick.update(rank=rank, why=_measured_why(rank, site, seed, spec["id"]))
         f = picker.fields[site.patch]
         iz, ix = f.idx(site.x, site.z)
         town["why"] = pick["why"]
