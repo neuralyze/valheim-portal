@@ -2215,6 +2215,26 @@ def _published_profile_readings(legs, rd, profiles, alive, limits):
     return out
 
 
+def _reduce_conflict(core, closes):
+    """Drop redundant legs in reverse order, keeping the prefix's last leg.
+
+    If removing a block still leaves a conflict, every intermediate removal
+    must also leave one. Otherwise settle the right half first, exactly as
+    in the single-leg pass. Only indices to the right can shift.
+    """
+    def drop(start, stop):
+        if not closes(core[:start] + core[stop:]):
+            del core[start:stop]
+        elif stop - start > 1:
+            mid = (start + stop) // 2
+            drop(mid, stop)
+            drop(start, mid)
+
+    if len(core) > 1:
+        drop(0, len(core) - 1)
+    return core
+
+
 def _fit_place_budgets(places, set_lam, feasible):
     """Tighten contiguous groups, preserving the canonical greedy priority.
 
@@ -2515,12 +2535,8 @@ def _junction_joint(legs, pads, *, grade, batter_m, lattice_m,
                 lo_k = mid
             else:
                 hi_k = mid
-        core = list(order[:hi_k])
-        for q in reversed(order[:hi_k - 1]):
-            trial = [p for p in core if p != q]
-            if not closes(trial, tp, tu, lp, lu):
-                core = trial
-        return core
+        return _reduce_conflict(list(order[:hi_k]),
+                                lambda trial: closes(trial, tp, tu, lp, lu))
 
     def refuse(li, comp, bad, bounds, tp, tu):
         """THE REFUSAL, WITH ITS NUMBER.  Under the conflict scope the leg

@@ -170,6 +170,23 @@ CASE = {'points': [[0.0, 0.0],
 
 
 class ExactSelfJoinTests(unittest.TestCase):
+    def test_competing_conflicts_keep_reverse_priority(self):
+        calls = 0
+
+        def closes(members):
+            nonlocal calls
+            calls += 1
+            return 64 not in members or (0 not in members and 32 not in members)
+
+        self.assertEqual(R._reduce_conflict(list(range(65)), closes), [0, 64])
+        self.assertLess(calls, 20)
+
+    def test_conflict_preserves_essential_interior_legs(self):
+        required = {1, 4, 6}
+        self.assertEqual(R._reduce_conflict(list(range(7)),
+                                            lambda xs: not required.issubset(xs)),
+                         [1, 4, 6])
+
     def test_coupled_places_keep_earlier_junction_priority(self):
         budgets = [1.] * 65
         calls = 0
