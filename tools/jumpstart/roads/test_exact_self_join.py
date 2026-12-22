@@ -187,6 +187,22 @@ class ExactSelfJoinTests(unittest.TestCase):
                                             lambda xs: not required.issubset(xs)),
                          [1, 4, 6])
 
+    def test_closure_rechecks_readings_broken_by_a_required_move(self):
+        from scipy.sparse import csr_matrix
+        # Moving station 0 to meet the first reading breaks the initially
+        # satisfied difference reading, which must then move station 1 too.
+        rows = csr_matrix(([1., 1., -1.], ([0, 1, 1], [0, 0, 1])), shape=(8192, 2))
+        lower, upper = np.full(8192, -1.), np.ones(8192)
+        lower[0], upper[1] = .9, .1
+        for cap in (1., .6):
+            fit = R._exact_reading_profile(
+                np.zeros(2), np.zeros(2), np.array([1., cap]), [], rows,
+                lower, upper, closure_only=True)
+            if cap == 1.:
+                self.assertGreaterEqual(fit[1], .8 - 1e-9)
+            else:
+                self.assertIsNone(fit)
+
     def test_budget_probe_distinguishes_fixed_boundary_from_impossibility(self):
         from scipy.sparse import eye
         n = 256

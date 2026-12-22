@@ -1394,6 +1394,28 @@ def _exact_reading_profile(y0, lo, hi, chains, readings, lower, upper, *,
         if decision is not None:
             return candidate
         del rows
+    if closure_only and len(lower) >= 8192:
+        # Start with the rows the design actually violates. Minimizing movement
+        # keeps distant, omitted readings stable. An infeasible subset proves
+        # refusal; only a witness satisfying every row proves feasibility.
+        values = readings @ y0
+        active = (values < lower - 1e-9) | (values > upper + 1e-9)
+        for _ in range(4):
+            if active.sum() * 4 > len(active):
+                break
+            try:
+                proposal = _exact_reading_profile(
+                    y0, lo, hi, chains, readings[active], lower[active], upper[active])
+            except ValueError:
+                # A numerical failure in the relaxation is not a refusal.
+                break
+            if proposal is None:
+                return None
+            values = readings @ proposal
+            violated = (values < lower - 1e-9) | (values > upper + 1e-9)
+            if not violated.any():
+                return proposal
+            active |= violated
     matrix = vstack((readings, -readings, chain, -chain), format="csr")
     rhs = np.concatenate((upper, -lower, limits, limits))
     variable_bounds = list(zip(lo, hi))
