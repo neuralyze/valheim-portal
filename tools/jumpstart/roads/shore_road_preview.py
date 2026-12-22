@@ -447,14 +447,19 @@ class NativeShorePreview:
         terminal_search = TerminalSearch() if self._native_writer else None
         contact_cache = {} if self._native_writer else None
 
-        def build(**kwargs):
+        def build(*, _terminal_search=terminal_search, _bank_extension=None, **kwargs):
             old_path = sys.path[:]
             try:
                 joint = {}
+                # The contact cache assumes one search and one bank geometry.
+                # A contour retry must neither consume nor replace ordinary fits.
+                ordinary = _terminal_search is terminal_search and not _bank_extension
+                trial_edge = dict(edge, _bank_extension=_bank_extension) if _bank_extension else edge
                 record = kernel.build_segment(
-                    field, edge, corridor, self._known_pois,
+                    field, trial_edge, corridor, self._known_pois,
                     census=None, joint=joint, _profile_fit=profile_fit,
-                    _terminal_search=terminal_search, _contact_cache=contact_cache, **kwargs)
+                    _terminal_search=_terminal_search,
+                    _contact_cache=contact_cache if ordinary else None, **kwargs)
                 return record, joint
             finally:
                 sys.path[:] = old_path
