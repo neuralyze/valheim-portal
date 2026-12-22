@@ -3009,7 +3009,7 @@ def _bank_profile_contacts(edge, end, corr, original, extra_forbid):
     return out
 
 
-def _bank_contour(corr, start, goal, *, owners, width, grade):
+def _bank_contour(corr, start, goal, *, owners, width, grade, splice=None):
     """Propose a contour from an owned landing, never certify a profile.
 
     Keep one attainable height interval per cell. Discarding more expensive
@@ -3024,10 +3024,16 @@ def _bank_contour(corr, start, goal, *, owners, width, grade):
     half = routemod.footprint_half_m(width)
     budget = routemod.CUT_FILL_MAX - routemod.CLAMP_MARGIN_M
     floor = WATER_LEVEL + routemod.ROAD_FREEBOARD_M
-    lower = np.maximum(floor, corr.Hmax - budget)
-    upper = corr.Hmin + budget
-    lower[corr.water] = floor
-    upper[corr.water] = WATER_LEVEL + routemod.DECK_CLEARANCE_M + .5
+    if splice is None:
+        lower = np.maximum(floor, corr.Hmax - budget)
+        upper = corr.Hmin + budget
+        lower[corr.water] = floor
+        upper[corr.water] = WATER_LEVEL + routemod.DECK_CLEARANCE_M + .5
+    else:
+        # Keep a small sampling margin without spending the whole metre
+        # reserved for long searches. Native transverse fitting is final.
+        budget += .7
+        finish, centre, radius, price, reach = splice
 
     def search(a, b):
         if reverse:
@@ -3061,15 +3067,30 @@ def _bank_contour(corr, start, goal, *, owners, width, grade):
                     if parent and (i-parent[0])*(x-i) + (j-parent[1])*(z-j) <= 0:
                         continue
                     d = step * math.hypot(x-i, z-j)
-                    allowance = .70 * max(0., step * math.dist(a, p) - 2*half)
-                    low = max(lower[p], lo-grade*d, datum-allowance)
-                    high = min(upper[p], hi+grade*d, datum+allowance)
+                    penalty = 0.
+                    if splice is None:
+                        allowance = .70 * max(0., step * math.dist(a, p) - 2*half)
+                        bottom = max(lower[p], datum-allowance)
+                        top = min(upper[p], datum+allowance)
+                    else:
+                        offset = step * math.dist(centre, p)
+                        if offset > reach:
+                            continue
+                        penalty = price * max(0., 1. - offset/radius)
+                        if p == b:
+                            bottom = top = finish
+                        elif corr.water[p]:
+                            bottom, top = floor, WATER_LEVEL + routemod.DECK_CLEARANCE_M + .5
+                        else:
+                            bottom, top = max(floor, corr.Hmax[p]-budget), corr.Hmin[p]+budget
+                    low = max(bottom, lo-grade*d)
+                    high = min(top, hi+grade*d)
                     if low > high:
                         continue
                     edge = corr._step_cost(p, cell, d) if reverse else corr._step_cost(cell, p, d)
                     if edge is None:
                         continue
-                    value = cost + edge + d * max(0., 3. - (high-low))**2
+                    value = cost + edge + d * penalty + d * max(0., 3. - (high-low))**2
                     if p in best and best[p][0] <= value:
                         continue
                     best[p] = value, low, high
@@ -3077,7 +3098,74 @@ def _bank_contour(corr, start, goal, *, owners, width, grade):
                     heapq.heappush(front, (value + step * math.dist(p, b), value, p))
         return None
 
+    if splice is not None:
+        return search(corr.cell_of(*start), corr.cell_of(*goal))
     return corr._search(start, goal, search)
+
+
+def _local_contour(corr, road, water):
+    """Splice disjoint rim detours into the original pre-simplification trace."""
+    trace = (road.get("search_trace") or {}).get("nodes")
+    feet = water.get("_feet")
+    if not trace or not feet:
+        return None
+    points = np.asarray(trace)
+    stations = np.asarray(road["nodes"])
+    width = road["width_m"]
+    step = corr.cell_m
+    grade = routemod.GRADE[road["cls"]]
+    radius = 4 * width
+    path = list(map(tuple, trace))
+    # Price only this conflict inside each window. Keep the physical masks;
+    # earlier soft prices already chose the surrounding path.
+    local = copy.copy(corr)
+    local.guidance = None
+    changes = []
+    last = -1
+    heights = road["profile_y"]
+    for station in sorted(set(feet.values())):
+        point = stations[station]
+        index = int(np.argmin(np.sum((points-point)**2, axis=1)))
+        if index <= last:
+            continue
+        rims = [rim for rim, k in feet.items() if k == station]
+        causes = water["_causes"]
+        if any("poi" in causes.get(rim, ()) for rim in rims):
+            # Move the full shoulder away from the protected side by one cell.
+            delta = point - np.mean(rims, axis=0)
+            if not delta.any():
+                continue
+            shift = np.rint(delta / np.max(np.abs(delta))) * step
+            left, right = index, index + math.ceil(width/step)
+            if right >= len(path)-1 or left == 0:
+                continue
+            patch = list(map(tuple, points[left:right+1] + shift))
+        elif any("water_fill" in causes.get(rim, ()) for rim in rims):
+            relief = max((row["step_after_m"] for row in water["_rim_rows"]
+                          if tuple(row["rim_xz"]) in rims), default=0.)
+            steep = relief > grade * radius
+            span = math.ceil((radius * 2 if not steep else 3 * relief / grade) / step)
+            left, right = index-span, index+span
+            if left <= last or left < 0 or right >= len(path):
+                continue
+            begin, end = (heights[int(np.argmin(np.sum((stations-points[k])**2, axis=1)))]
+                          for k in (left, right))
+            patch = _bank_contour(
+                local, path[left], path[right], owners={"a": {"datum_y": begin}},
+                width=width, grade=grade,
+                splice=(end, corr.cell_of(*point), radius, 30. if steep else 5., 3*span*step))
+            if not patch:
+                continue
+        else:
+            continue
+        if patch != path[left:right+1]:
+            changes.append((left, right, patch))
+        last = right
+    if not changes:
+        return None
+    for left, right, patch in reversed(changes):
+        path[left:right+1] = patch
+    return path
 
 
 def _contour_rebuild(road, build):
@@ -3086,7 +3174,7 @@ def _contour_rebuild(road, build):
         return build
 
     def rebuild(**kw):
-        if (kw.get("fixed_pts") is not None
+        if (kw.get("fixed_pts") is not None or "_terminal_search" in kw
                 or (kw.get("extra_forbid") is None and kw.get("extra_guidance") is None)
                 or kw.get("bank_contacts_excluded") or kw.get("_bank_extension")):
             return build(**kw)
@@ -6277,6 +6365,37 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
                 report["stop"] = "constructor_or_plan_refused"
                 return
             candidate, reading, _ = got
+            if (seg.get("bank_contour") and _water_score(reading)
+                    and best["seg"] is candidate and reading.get("_feet")):
+                def local_search(grid, start, goal):
+                    def splice(a, b):
+                        path = _local_contour(grid, candidate, reading)
+                        if not path or grid.cell_of(*path[0]) != a or grid.cell_of(*path[-1]) != b:
+                            raise ValueError("no matching local bank detour")
+                        prev = a
+                        for pt in path[1:]:
+                            cell = grid.cell_of(*pt)
+                            distance = math.dist(prev, cell)
+                            if (not 0 < distance <= math.sqrt(2)
+                                    or grid._step_cost(prev, cell, distance * grid.cell_m) is None):
+                                raise ValueError("local bank detour outside routing domain")
+                            prev = cell
+                        return path
+                    return grid._search(start, goal, splice)
+
+                try:
+                    alt, state = build(**kw, _terminal_search=local_search)
+                except ValueError:
+                    pass
+                else:
+                    if (not refusal(alt) and not road_requirements.ground_grade_refusal(
+                            road_requirements.measure_ground_grade(alt), alt["cls"])):
+                        actual = read_water(alt, fld)
+                        if (not _water_score(actual)
+                                and actual.get("_judged", actual)["verdict"] == "CLEAR"):
+                            best.update(seg=alt, joint=state, ww=actual, by="local contour", kw=kw)
+                            report["stop"] = "clear"
+                            return
             if not _water_score(reading):
                 cases, stop, count = [(candidate, reading)], "clear", 0
             else:

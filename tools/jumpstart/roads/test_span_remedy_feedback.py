@@ -102,6 +102,24 @@ class SpanRemedyFeedbackTests(unittest.TestCase):
         self.assertNotEqual(alternate[0], a)
         self.assertEqual(alternate[-1], b)
 
+    def test_local_contour_keeps_ends_and_moves_away_from_each_refused_rim(self):
+        corr = _corridor()
+        trace = [(float(x), 0.) for x in range(-160, 161, 4)]
+        road = dict(cls="trunk", width_m=6., nodes=trace, profile_y=[80.]*len(trace),
+                    search_trace={"nodes": trace})
+        for side in (-1, 1):
+            fixed, wet = (-80, side*10), (80, side*8)
+            water = {"_feet": {fixed: 20, wet: 60},
+                     "_causes": {fixed: ["poi"], wet: ["water_fill"]},
+                     "_rim_rows": [{"rim_xz": wet, "step_after_m": 1.5}]}
+            path = net._local_contour(corr, road, water)
+            self.assertEqual((path[0], path[-1]), (trace[0], trace[-1]))
+            self.assertLess(path[20][1]*side, 0.)
+            self.assertNotIn(trace[60], path)
+            self.assertEqual(trace[20], (-80., 0.))
+            self.assertLessEqual(np.max(np.abs(np.diff(path, axis=0))), corr.cell_m)
+        self.assertIsNone(net._local_contour(corr, road, {"_feet": {}}))
+
     def assert_physical_unchanged(self, corr, before):
         for name, values in before.items():
             with self.subTest(physical_array=name):
