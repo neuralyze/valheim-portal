@@ -56,6 +56,19 @@ class SpanRemedyFeedbackTests(unittest.TestCase):
         bounds.update(lo=[30., None, 50.], hi=[36., None, 55.])
         self.assertEqual(net._grade_conflict(bounds, .11), (2, 0))
 
+    def test_joint_fringe_limits_only_the_raised_road_side(self):
+        road = dict(nodes=[[0., 0.], [2., 0.], [4., 0.]], is_bridge=[False]*3)
+        row = dict(rim_xz=[3, 2], taken_xz=[1, 2], taken_height_after_m=41.,
+                   rim_height_m=40., limit_m=.78)
+        water = dict(pad_steps=1, _drops={1: .5}, _rim_rows=[row],
+                     _causes={(3, 2): ["pad_future_fringe"]})
+        drops = net._joint_drops(road, water)
+        self.assertAlmostEqual(drops[0], .22 + net.WATER_CEILING_MARGIN_M)
+        self.assertEqual(drops[1], .5)
+        self.assertNotIn(2, drops)
+        row["taken_height_after_m"] = 39.
+        self.assertEqual(net._joint_drops(road, water), {1: .5})
+
     def test_departure_keeps_destination_and_checks_both_sides_of_split(self):
         grid = _corridor()
         trunk = [(-8., 0.), (-4., 0.), (0., 0.), (4., 0.)]

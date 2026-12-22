@@ -8268,6 +8268,25 @@ def junction_with_caps(segments: list[dict], joints: dict[str, dict],
     return jd
 
 
+def _joint_drops(road, water):
+    """Lower the road side of a raised pad fringe, never the protected pad."""
+    drops = water["_drops"]
+    if not water.get("pad_steps"):
+        return drops
+    nodes = np.asarray(road["nodes"])
+    drops = drops.copy()
+    for row in water["_rim_rows"]:
+        if "pad_future_fringe" not in water["_causes"].get(tuple(row["rim_xz"]), ()):
+            continue
+        excess = row["taken_height_after_m"] - row["rim_height_m"] - row["limit_m"]
+        if excess <= 0:
+            continue
+        k, _, _ = _foot(nodes, *row["taken_xz"])
+        for q in drop_stations(k, road["is_bridge"]):
+            drops[q] = max(drops.get(q, 0.), excess + WATER_CEILING_MARGIN_M)
+    return drops
+
+
 def water_after_joint(segments: list[dict], joints: dict[str, dict],
                       pads: list[dict], flds, judged: dict[str, list],
                       cache: dict) -> dict:
@@ -8297,7 +8316,7 @@ def water_after_joint(segments: list[dict], joints: dict[str, dict],
             if fw["verdict"] != "REFUSED":
                 continue
             j = joints[sid]
-            for k, d in fw["_drops"].items():
+            for k, d in _joint_drops(sg, fw).items():
                 cap = max(float(sg["profile_y"][k]) - d,
                           min(float(j["y0"][k]), float(j["hi"][k])))
                 if j["lo"][k] < j["hi"][k] and cap < j["hi"][k] - 1e-9:
