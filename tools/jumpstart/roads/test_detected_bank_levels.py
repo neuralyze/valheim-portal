@@ -41,6 +41,9 @@ class DetectedBankLevelTests(unittest.TestCase):
         self.assertEqual(list(N._nearby_landings(road, others)), [(dock, [21., 0.], 6.)])
         road["terminal_owners"] = landing("town", 10.)["terminal_owners"]
         self.assertEqual(list(N._nearby_landings(road, others)), [])
+        road["search_trace"] = {"nodes": [[0., 0.], [10., 0.], [20., 0.]]}
+        dock["terminal_owners"]["b"]["bank_xz"] = dock["terminal_owners"]["b"].pop("root_xz")
+        self.assertEqual(list(N._nearby_landings(road, others)), [(dock, [21., 0.], 6.)])
 
     def test_adjacent_legal_decks_choose_a_joinable_full_profile(self):
         s = np.arange(6, dtype=float)

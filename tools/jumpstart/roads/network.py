@@ -3383,21 +3383,62 @@ def _junction_conflicts(road, state, other, joints, pads):
 
 
 def _nearby_landings(road, segments):
-    """Only the detected bank can move, not a declared landing or a shared end."""
-    if road.get("terminal_owners"):
-        return
-    banks = [bank["xz"] for crossing in road["crossings"]
-             for bank in (crossing["bank_a"], crossing["bank_b"]) if bank.get("xz")]
-    if not banks:
-        return
+    """A declared end may keep its contact while the free interior detours."""
+    owned = road.get("terminal_owners")
+    if owned:
+        trace = (road.get("search_trace") or {}).get("nodes")
+        if not trace:
+            return
+        points = np.asarray(trace)
+    else:
+        banks = [bank["xz"] for crossing in road["crossings"]
+                 for bank in (crossing["bank_a"], crossing["bank_b"]) if bank.get("xz")]
+        if not banks:
+            return
     for other in segments:
         for owner in (other.get("terminal_owners") or {}).values():
             if owner.get("node") in (road["from"], road["to"]):
                 continue
-            root = owner.get("root_xz")
+            root = owner.get("root_xz") or owner.get("bank_xz")
+            if not root:
+                continue
             width = max(road["width_m"], other["width_m"])
-            if root and any(math.dist(bank, root) <= 3 * width for bank in banks):
+            if owned:
+                if np.any(np.sum((points - root)**2, axis=1) < (4 * width)**2):
+                    yield other, root, width
+            elif any(math.dist(bank, root) <= 3 * width for bank in banks):
                 yield other, root, width
+
+
+def _landing_splice(grid, road, root, radius):
+    """Rejoin the same alignment at its original heights outside the bank disc."""
+    trace = road["search_trace"]
+    if trace["grid"] != [grid.x0, grid.z0, grid.m, grid.cell_m]:
+        raise ValueError("different landing search grid")
+    path = list(map(tuple, trace["nodes"]))
+    hit = np.flatnonzero(np.sum((np.asarray(path) - root)**2, axis=1)
+                         < (radius + grid.cell_m)**2)
+    if not len(hit):
+        raise ValueError("landing outside trace")
+    margin = math.ceil(radius / grid.cell_m) + 2
+    left, right = int(hit[0])-margin, int(hit[-1])+margin
+    if left <= 0 or right >= len(path)-1:
+        raise ValueError("landing bypass would move a terminal")
+    stations = np.asarray(road["nodes"])
+    def height(point):
+        return road["profile_y"][int(np.argmin(np.sum((stations-point)**2, axis=1)))]
+
+    trial = copy.copy(grid)
+    block = adjacency_mask(grid, [(*root, radius)])
+    trial.forbid = block if grid.forbid is None else block | grid.forbid
+    patch = _bank_contour(
+        trial, path[left], path[right], owners={"a": {"datum_y": height(path[left])}},
+        width=road["width_m"], grade=routemod.GRADE[road["cls"]],
+        splice=(height(path[right]), grid.cell_of(*path[left]), radius, 0.,
+                (right-left) * grid.cell_m * 3))
+    if not patch or patch[0] != path[left] or patch[-1] != path[right]:
+        raise ValueError("unreachable landing bypass")
+    return path[:left] + patch + path[right+1:]
 
 
 def _landing_retry(road, segments, remedy, joints, pads, pois, seed):
@@ -3408,10 +3449,25 @@ def _landing_retry(road, segments, remedy, joints, pads, pois, seed):
         # Keep the successful water stand-off, trim and guidance. Starting from
         # a bare search can put the detour back through an already refused bank.
         retry = tracked_build(build, basis)
-        for radius in (2 * width, 3 * width):
-            mask = adjacency_mask(grid, [(*root, radius)])
+        owned = road.get("terminal_owners")
+        for radius in ((4 * width,) if owned else (2 * width, 3 * width)):
             try:
-                candidate, state = retry(extra_forbid=mask)
+                if owned:
+                    path = _landing_splice(grid, road, root, radius)
+
+                    def search(active, start, goal):
+                        if (active.nearest_allowed(*start) != active.cell_of(*path[0])
+                                or active.nearest_allowed(*goal) != active.cell_of(*path[-1])):
+                            raise ValueError("different landing contacts")
+                        return path
+
+                    candidate, state = retry(_terminal_search=search)
+                    if (candidate.get("terminal_owners") != owned
+                            or candidate["search_contacts"] != road["search_contacts"]):
+                        continue
+                else:
+                    mask = adjacency_mask(grid, [(*root, radius)])
+                    candidate, state = retry(extra_forbid=mask)
             except ValueError:
                 continue
             if (refusal(candidate) or road_requirements.ground_grade_refusal(
