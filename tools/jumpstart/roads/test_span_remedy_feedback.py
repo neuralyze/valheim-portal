@@ -49,6 +49,18 @@ def _physical_snapshot(corr):
 
 
 class SpanRemedyFeedbackTests(unittest.TestCase):
+    def test_join_rechecks_shared_suffix_in_current_mask(self):
+        grid = _corridor()
+        branch = [(-4., 0.), (0., 0.), (4., 4.), (8., 0.)]
+        trunk = [(0., -4.), (0., 0.), (4., 0.), (8., 0.)]
+        self.assertEqual(net._join_bank_trace(grid, branch, trunk),
+                         branch[:1] + trunk[1:])
+        grid.forbid[grid.cell_of(4., 0.)] = True
+        with self.assertRaisesRegex(ValueError, "routing domain"):
+            net._join_bank_trace(grid, branch, trunk)
+        with self.assertRaisesRegex(ValueError, "junction contacts"):
+            net._join_bank_trace(grid, branch, trunk[:-1])
+
     def test_owned_contour_avoids_unreachable_basin_in_either_direction(self):
         corr = _corridor(basin=True)
         start, end = (-160., 0.), (160., 0.)
