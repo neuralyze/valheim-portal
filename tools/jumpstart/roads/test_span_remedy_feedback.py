@@ -49,6 +49,29 @@ def _physical_snapshot(corr):
 
 
 class SpanRemedyFeedbackTests(unittest.TestCase):
+    def test_owned_contour_avoids_unreachable_basin_in_either_direction(self):
+        corr = _corridor(basin=True)
+        start, end = (-160., 0.), (160., 0.)
+        direct = corr.search(start, end)
+        self.assertLess(min(corr.H[corr.cell_of(*p)] for p in direct), 80.-160.*.11-7.)
+        for side, a, b in (("a", start, end), ("b", end, start)):
+            path = net._bank_contour(corr, a, b, owners={side: {"datum_y": 80.}},
+                                     width=6., grade=.10)
+            self.assertEqual((path[0], path[-1]), (a, b))
+            lo = hi = 80.
+            if side == "b":
+                path.reverse()
+            for p, q in zip(path, path[1:]):
+                cell = corr.cell_of(*q)
+                rise = .11 * np.linalg.norm(np.subtract(q, p))
+                lo = max(lo-rise, corr.Hmax[cell]-7.)
+                hi = min(hi+rise, corr.Hmin[cell]+7.)
+                self.assertLessEqual(lo, hi)
+        corr.forbid[:, corr.m//2] = True
+        with self.assertRaises(ValueError):
+            net._bank_contour(corr, start, end, owners={"a": {"datum_y": 80.}},
+                              width=6., grade=.10)
+
     def assert_physical_unchanged(self, corr, before):
         for name, values in before.items():
             with self.subTest(physical_array=name):

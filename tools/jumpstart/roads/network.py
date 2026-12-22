@@ -3009,6 +3009,77 @@ def _bank_profile_contacts(edge, end, corr, original, extra_forbid):
     return out
 
 
+def _bank_contour(corr, start, goal, *, owners, width, grade):
+    """Propose a contour from an owned landing, never certify a profile.
+
+    Keep one attainable height interval per cell. Discarding more expensive
+    arrivals is heuristic: failure must fall through to ordinary contacts.
+    Reverse expansion still prices the directed edge in travel order.
+    """
+    import heapq
+
+    reverse = "a" not in owners
+    datum = owners["b" if reverse else "a"]["datum_y"]
+    step = corr.cell_m
+    half = routemod.footprint_half_m(width)
+    budget = routemod.CUT_FILL_MAX - routemod.CLAMP_MARGIN_M
+    floor = WATER_LEVEL + routemod.ROAD_FREEBOARD_M
+    lower = np.maximum(floor, corr.Hmax - budget)
+    upper = corr.Hmin + budget
+    lower[corr.water] = floor
+    upper[corr.water] = WATER_LEVEL + routemod.DECK_CLEARANCE_M + .5
+
+    def search(a, b):
+        if reverse:
+            a, b = b, a
+        front = [(0., 0., a)]
+        best = {a: (0., datum, datum)}
+        previous = {}
+        closed = set()
+        while front:
+            _, cost, cell = heapq.heappop(front)
+            if cell in closed:
+                continue
+            if cell == b:
+                path = [corr.cell_world(*cell)]
+                while cell != a:
+                    cell = previous[cell]
+                    path.append(corr.cell_world(*cell))
+                if not reverse:
+                    path.reverse()
+                return path
+            closed.add(cell)
+            _, lo, hi = best[cell]
+            i, j = cell
+            parent = previous.get(cell)
+            for x in range(max(0, i-1), min(corr.m, i+2)):
+                for z in range(max(0, j-1), min(corr.m, j+2)):
+                    p = x, z
+                    if p in closed or corr.blocked(x, z):
+                        continue
+                    # Tight reversals buy fictitious climb before simplification.
+                    if parent and (i-parent[0])*(x-i) + (j-parent[1])*(z-j) <= 0:
+                        continue
+                    d = step * math.hypot(x-i, z-j)
+                    allowance = .70 * max(0., step * math.dist(a, p) - 2*half)
+                    low = max(lower[p], lo-grade*d, datum-allowance)
+                    high = min(upper[p], hi+grade*d, datum+allowance)
+                    if low > high:
+                        continue
+                    edge = corr._step_cost(p, cell, d) if reverse else corr._step_cost(cell, p, d)
+                    if edge is None:
+                        continue
+                    value = cost + edge + d * max(0., 3. - (high-low))**2
+                    if p in best and best[p][0] <= value:
+                        continue
+                    best[p] = value, low, high
+                    previous[p] = cell
+                    heapq.heappush(front, (value + step * math.dist(p, b), value, p))
+        return None
+
+    return corr._search(start, goal, search)
+
+
 def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                   land_only: bool = False,
                   fixed_pts: list | None = None, *,
@@ -3182,11 +3253,16 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
             builds["priced_context"] = context
             builds["priced_builds"] = {}
         builds = builds["priced_builds"]
+    contour = None
+    contour_tried = False
     while pending:
         ends = pending.popleft()
         state = {}
+        search = contour or route_search
+        contour = None
+        cacheable = builds is not None and search is route_search
         try:
-            if builds is not None:
+            if cacheable:
                 key = land_only, search_from, _terminal_contact_key(ends)
                 saved = builds.get(key)
             else:
@@ -3200,9 +3276,15 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                     extra_guidance=extra_guidance, ceiling=ceiling, trim=trim,
                     trim_applied=trim_applied, line_out=line_out,
                     _search_ends=ends if search_from is None else {"a": search_from, **ends},
-                    _profile_fit=_profile_fit, _route_search=route_search)
-                if builds is not None and len(builds) < 64:
+                    _profile_fit=_profile_fit, _route_search=search)
+                if cacheable and len(builds) < 64:
                     builds[key] = copy.deepcopy((result, state))
+            if search is not route_search:
+                measured = road_requirements.measure_ground_grade(result)
+                if (road_requirements.ground_grade_refusal(measured, edge["cls"])
+                        or span_worst(result) > MAX_BRIDGE_SPAN_M):
+                    continue
+                result["bank_contour"] = True
             # Recovery must not price a candidate that already lost its
             # owned landing: another profile cannot repair that geometry.
             landing_failure = None
@@ -3284,6 +3366,15 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                 if guidable_adjacency is None and _movable_overlap_foot(result, state) is not None:
                     guidable_adjacency = result, state
                 queue_banks(result, ends, adjacency)
+                if (not contour_tried and not shore_ends and extra_guidance is None
+                        and result.get("terminal_owners") and not bank_contacts_excluded):
+                    # Retry the same attachment before exhausting its neighbours.
+                    # This is a different search, not an ordinary cached chord.
+                    from functools import partial
+                    contour_tried = True
+                    contour = partial(_bank_contour, owners=result["terminal_owners"],
+                                      width=result["width_m"], grade=routemod.GRADE[edge["cls"]] - .01)
+                    pending.appendleft(ends)
                 continue
             # Only extend an ordinary search when the pad fit itself crossed
             # the authored grade, not when the terrain alone was overgrade.
