@@ -615,12 +615,45 @@ def _capped_boundary_arrangement(A, a_hint, B, b_hint, px, pz, bxz):
     return lines, circles, candidates
 
 
+def _possible_boundary_points(candidates, A, a_hint, B, b_hint, gap):
+    """Cull distant supporting-line intersections, never certify a foot.
+
+    A vertex on either bench must be within gap of the other bench.
+    Uncapped segments are a superset of eligible feet; leave final distances,
+    cap ownership, and tie breaking to the scalar projection.
+    """
+    if len(candidates) < 128:
+        return candidates
+    import numpy as np
+    points = list(candidates)
+    x, z = np.asarray(points, dtype=float).T
+    keep = np.ones(len(points), dtype=bool)
+    for rib, hint in ((A, a_hint), (B, b_hint)):
+        near = np.zeros(len(points), dtype=bool)
+        radius = rib["half_m"] + gap + 1e-7
+        nodes = rib["xz"]
+        for k in range(max(0, hint - 8), min(len(nodes) - 1, hint + 9)):
+            ax, az = nodes[k]
+            bx, bz = nodes[k + 1]
+            dx, dz = bx - ax, bz - az
+            length2 = dx * dx + dz * dz
+            if length2 <= 1e-12:
+                continue
+            t = ((x - ax) * dx + (z - az) * dz) / length2
+            np.clip(t, 0., 1., out=t)
+            near |= ((x - (ax + t * dx)) ** 2
+                     + (z - (az + t * dz)) ** 2 <= radius * radius)
+        keep &= near
+    return [points[i] for i in np.flatnonzero(keep)]
+
+
 def _capped_shared_point(A, a_hint, B, b_hint, px, pz, bxz):
     """An analytic point owned by both capped carriageways, or None."""
     arrangement = _capped_boundary_arrangement(A, a_hint, B, b_hint, px, pz, bxz)
     if arrangement is None:
         return None
     _lines, _circles, candidates = arrangement
+    candidates = _possible_boundary_points(candidates, A, a_hint, B, b_hint, 0.)
     qx, qz = shared_point(px, pz, *bxz, A["half_m"], B["half_m"])
     for x, z in sorted(candidates, key=lambda p: ((p[0] - qx) ** 2
                                                  + (p[1] - qz) ** 2, p)):
@@ -644,6 +677,7 @@ def _capped_near_pair(A, a_hint, B, b_hint, px, pz, bxz):
     if arrangement is None:
         return None
     lines, circles, candidates = arrangement
+    candidates = _possible_boundary_points(candidates, A, a_hint, B, b_hint, NEAR_MISS_M)
     caches = ({}, {})
     best, best_key = None, None
 
@@ -661,13 +695,16 @@ def _capped_near_pair(A, a_hint, B, b_hint, px, pz, bxz):
         distance = math.hypot(a[0] - b[0], a[1] - b[1])
         if distance > NEAR_MISS_M:
             return
-        fa, fb = foot(0, a), foot(1, b)
-        if fa is None or fb is None:
-            return
         anchor = math.hypot(a[0] - px, a[1] - pz) + math.hypot(
             b[0] - bxz[0], b[1] - bxz[1])
         key = (round(distance, 12), anchor, a, b)
-        if best_key is None or key < best_key:
+        if best_key is not None and key >= best_key:
+            return
+        fa = foot(0, a)
+        if fa is None:
+            return
+        fb = foot(1, b)
+        if fb is not None:
             best_key = key
             best = a, b, fa, fb, distance
 
