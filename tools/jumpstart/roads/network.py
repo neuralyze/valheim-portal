@@ -501,14 +501,15 @@ def crossing_windows(pts, s, detected: list[dict]):
     return free, windows
 
 
-def _extend_wet_banks(pts, s, detected, windows, low, extension):
-    """Move only submerged chord ends inland, never into the next crossing."""
+def _extend_wet_banks(pts, s, detected, windows, low, extension, clearance=0.):
+    """Move low chord ends inland without consuming the next crossing."""
+    threshold = WATER_LEVEL + clearance
     for i, (crossing, ia, ib, _, _) in enumerate(windows):
         first, last = crossing["stations"]
-        if low[ia] < WATER_LEVEL and ia:
+        if low[ia] < threshold and ia:
             limit = windows[i - 1][0]["stations"][1] + 2 if i else 0
             first = min(first, max(limit + 1, first - extension))
-        if low[ib] < WATER_LEVEL and ib < len(pts) - 1:
+        if low[ib] < threshold and ib < len(pts) - 1:
             limit = windows[i + 1][1] - 1 if i + 1 < len(windows) else len(pts) - 1
             last = max(last, min(limit - 1, last + extension))
         crossing["stations"] = [first, last]
@@ -4392,7 +4393,7 @@ def _build_segment_once(fld, edge: dict, corr: routemod.Corridor, pois: list,
             low, _, off = transverse_window(fld, provisional, width_m)
             if not off:
                 free, windows = _extend_wet_banks(
-                    pts, s, detected, windows, low, edge["_bank_extension"])
+                    pts, s, detected, windows, low, *edge["_bank_extension"])
         if fixed_pts is None:
             # Costs follow the actual searched trace, never its new chord.
             for crossing, first, last, _wa, _wb in windows:
@@ -6082,10 +6083,34 @@ def _dry_bank_detour(corr, road, reading, build, refusal, read):
     import profile_refit
     import ribbon
 
+    width = float(road["width_m"])
+    # A dry chord end can still leave its shoulder too close to water to
+    # descend from deck height. Try moving the seats before moving the road.
+    if road.get("bank_contour") and any(
+            "water_fill" in causes for causes in reading.get("_causes", {}).values()):
+        def contour(grid, start, goal):
+            return _bank_contour(grid, start, goal, owners=road["terminal_owners"],
+                                 width=width, grade=routemod.GRADE[road["cls"]] - .01)
+
+        setback = (math.ceil(width / STATION_M), routemod.DECK_CLEARANCE_M)
+        try:
+            trial, state = build(_terminal_search=contour, _bank_extension=setback)
+        except ValueError:
+            pass
+        else:
+            if (trial.get("terminal_owners") == road["terminal_owners"]
+                    and trial.get("search_contacts") == road["search_contacts"]
+                    and refusal(trial) is None
+                    and not road_requirements.ground_grade_refusal(
+                        road_requirements.measure_ground_grade(trial), road["cls"])):
+                measured = read(trial)
+                if (not _water_score(measured) and measured["_judged"]["verdict"] == "CLEAR"
+                        and not measured["arrival_failures"]):
+                    return trial, state, measured
+
     climb = _bank_climb_guidance(corr, road)
     if climb is None:
         return None
-    width = float(road["width_m"])
     clear = np.ones(corr.Hmax.shape, dtype=bool)
     # Include a full level landing, the carriageway and one routing cell
     # beyond the wet footprint. Rebuild all chord and span checks afterwards.
@@ -6103,7 +6128,8 @@ def _dry_bank_detour(corr, road, reading, build, refusal, read):
         distance = distance_transform_edt(clear) * corr.cell_m
         guide = climb + 180. * np.maximum(0., 1. - distance / (4 * width))
         try:
-            trial, state = build(extra_guidance=guide, _bank_extension=extension)
+            trial, state = build(extra_guidance=guide,
+                                 _bank_extension=(extension, 0.) if extension else None)
         except (ValueError, OverflowError):
             break
         if (trial.get("terminal_owners") != road["terminal_owners"]

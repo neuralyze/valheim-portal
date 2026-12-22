@@ -31,6 +31,17 @@ def _corridor():
 
 
 class ProtectedFeedbackTests(unittest.TestCase):
+    def test_dry_low_shoulder_moves_inland_but_high_bank_stays(self):
+        pts = [(float(i), 0.) for i in range(25)]
+        arc = np.arange(len(pts), dtype=float)
+        detected = [dict(stations=[7, 15])]
+        _, windows = net.crossing_windows(pts, arc, detected)
+        low = np.full(len(pts), net.WATER_LEVEL + 5.)
+        low[6] = net.WATER_LEVEL + 1.
+        net._extend_wet_banks(pts, arc, detected, windows, low, 2,
+                              net.routemod.DECK_CLEARANCE_M)
+        self.assertEqual(detected[0]["stations"], [5, 15])
+
     def test_submerged_chord_bank_extends_without_consuming_the_next_span(self):
         pts = [(float(i), 0.) for i in range(40)]
         arc = np.arange(len(pts), dtype=float)
