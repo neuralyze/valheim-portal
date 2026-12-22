@@ -2715,6 +2715,11 @@ def _pad_arrival_candidates(edge, which, destination, corr, fld, width_m,
     try:
         base = corr.nearest_allowed(*xz, 200.0)
         cells = arrival_geometry.arrival_ring_cells(xz, base, corr, mine, level)
+        if not cells:
+            # A broad search mask can hide the entire first ring. A longer
+            # spur must still clear every obstruction and reach the same datum.
+            cells = arrival_geometry.arrival_ring_cells(
+                xz, base, corr, mine, level, rings=3)
         out = []
         for cell in cells:
             point = corr.cell_world(*cell)

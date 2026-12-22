@@ -67,9 +67,9 @@ def ray_into_rect(ex: float, ez: float, ux: float, uz: float, rx: float,
 
 
 def arrival_ring_cells(xz, base, corr, pads, level: float,
-                       search_m: float = 200.0):
-    """The existing arrival ring, in nearest-replacement order, uncapped."""
-    ring = chord_slack_m(corr.cell_m) + corr.cell_m * math.sqrt(2.0)
+                       search_m: float = 200.0, *, rings: int = 1):
+    """Exterior cells within the requested bands, nearest replacement first."""
+    ring = rings * (chord_slack_m(corr.cell_m) + corr.cell_m * math.sqrt(2.0))
     i0, j0 = corr.cell_of(float(xz[0]), float(xz[1]))
     r = int(search_m / corr.cell_m)
     candidates = []

@@ -47,6 +47,20 @@ class PadArrivalProfileTests(unittest.TestCase):
         self.enterContext(patch.object(N, '_ARRIVAL_STARTS', {}))
         self.enterContext(patch.object(N, '_PLAN_PAD_KEEPOUTS', lambda: self.pads))
 
+    def test_wide_search_mask_still_requires_a_clear_spur(self):
+        point = (14.5, 20.5)
+        self.corr.forbid[:] = True
+        self.corr.forbid[self.corr.cell_of(*point)] = False
+        dest = dict(pad='terrace', datum_y=50.)
+
+        def choices():
+            return N._pad_arrival_candidates(
+                self.edge, 'b', dest, self.corr, self.field, 4., None)
+
+        self.assertEqual(choices(), [point])
+        self.corr.arrival_forbid[self.corr.cell_of(14.5, 17.5)] = True
+        self.assertEqual(choices(), [])
+
     def test_blocked_hall_approach_joins_only_a_clear_walkable_street(self):
         import json
         import tempfile
