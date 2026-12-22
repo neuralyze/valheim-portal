@@ -2489,16 +2489,25 @@ def _junction_joint(legs, pads, *, grade, batter_m, lattice_m,
         FIRST: breadth-first from `li`, neighbours in canonical order."""
         return connected(li, tight_adjacency)
 
+    # Conflict probes run only in stage one. A climb outside a subset
+    # cannot change its rows; tightening a reading invalidates all probes.
+    closure_cache = {}
+
     def closes(members, tp, tu, lp, lu) -> bool:
         """Does the system restricted to the live legs in `members` -- every
         other leg and every reading it takes part in set aside -- have a
         profile?  `attempt`'s own closure, nothing else."""
-        saved = list(alive)
         keep = set(members)
+        key = tuple((q, rung[q]) for q in sorted(keep) if alive[q])
+        if key in closure_cache:
+            return closure_cache[key]
+        saved = list(alive)
         for q in range(len(legs)):
             alive[q] = saved[q] and q in keep
         try:
-            return attempt(tp, tu, lp, lu, closure_only=True)[0] is not None
+            result = attempt(tp, tu, lp, lu, closure_only=True)[0] is not None
+            closure_cache[key] = result
+            return result
         finally:
             alive[:] = saved
 
@@ -2512,7 +2521,8 @@ def _junction_joint(legs, pads, *, grade, batter_m, lattice_m,
         if not alive[li]:
             li = next(q for q in range(len(legs)) if alive[q])
         order = connected(li, all_adjacency)
-        if closes(order, tp, tu, lp, lu):
+        # The caller just established that the full live system fails.
+        if len(order) < sum(alive) and closes(order, tp, tu, lp, lu):
             # An exact infeasibility has no fabricated empty station. The
             # old envelope's seed may belong to an unrelated valid component.
             seen = set(order)
@@ -2703,6 +2713,7 @@ def _junction_joint(legs, pads, *, grade, batter_m, lattice_m,
                     f"profile its own gate would refuse.")
             tp |= new_p
             tu |= new_u
+            closure_cache.clear()
             tightened += 1
 
     # STAGE ONE -- AGREEMENT, the hard part: every reading inside its own
