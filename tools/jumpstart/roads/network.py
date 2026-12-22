@@ -3564,6 +3564,92 @@ def _reverse_junction_retry(road, incoming, edge, grid, field, pois, census_pois
     return candidate, state
 
 
+def _arrival_trace(grid, start, goal, *, incoming, outgoing, width):
+    """Keep the bridge departure, then approach on the outbound road in reverse."""
+    back = min(len(incoming), math.ceil(40 * width / grid.cell_m))
+    turn = math.ceil(9 * width / grid.cell_m)
+    if (back < 2 or len(outgoing) <= turn or incoming[-1] != outgoing[0]
+            or grid.nearest_allowed(*start) != grid.cell_of(*incoming[0])
+            or grid.nearest_allowed(*goal) != grid.cell_of(*incoming[-1])):
+        raise ValueError("different shared arrival contacts")
+    link = grid.search(incoming[-back], outgoing[turn])
+    if link[0] != incoming[-back] or link[-1] != outgoing[turn]:
+        raise ValueError("shared arrival link snapped")
+    path = incoming[:-back] + link + outgoing[:turn][::-1]
+    for a, b in zip(path, path[1:]):
+        u, v = grid.cell_of(*a), grid.cell_of(*b)
+        d = math.dist(u, v)
+        if not 0 < d <= math.sqrt(2) or grid._step_cost(u, v, d * grid.cell_m) is None:
+            raise ValueError("shared arrival outside active routing domain")
+    return path
+
+
+def _arrival_retry(road, segments, remedy, joints, pads, pois, seed):
+    """Equal-priority departures may constrain an incoming bridge road too."""
+    field, grid, build, basis, refusal = remedy
+    trace = road.get("search_trace")
+    if not trace or not trace["nodes"] or "a" not in road.get("terminal_owners", {}):
+        return None
+    for other in segments:
+        branch = other.get("search_trace")
+        if (other["from"] != road["to"] or other["cls"] != road["cls"]
+                or not branch or not branch["nodes"] or branch["grid"] != trace["grid"]
+                or tuple(branch["nodes"][0]) != tuple(trace["nodes"][-1])
+                or other["writer_water"]["verdict"] != "CLEAR"
+                or not _junction_conflicts(road, joints[road["id"]], other, joints, pads)):
+            continue
+        incoming = list(map(tuple, trace["nodes"]))
+        outgoing = list(map(tuple, branch["nodes"]))
+        path = None
+
+        def search(active, start, goal):
+            nonlocal path
+            path = _arrival_trace(active, start, goal, incoming=incoming,
+                                  outgoing=outgoing, width=road["width_m"])
+            return path
+
+        retry = tracked_build(build, basis)
+        caps = {}
+        for _ in range(WATER_CEILING_ROUNDS + 1):
+            try:
+                candidate, state = retry(_terminal_search=search, ceiling=caps.copy() or None)
+            except ValueError:
+                break
+            if (candidate.get("terminal_owners") != road["terminal_owners"]
+                    or candidate.get("search_contacts") != road["search_contacts"]
+                    or refusal(candidate) or road_requirements.unpadded_resnap_refusal(candidate)
+                    or road_requirements.ground_grade_refusal(
+                        road_requirements.measure_ground_grade(candidate), candidate["cls"])):
+                break
+            water = writer_water(candidate, field)
+            if _water_score(water) or water["_judged"]["verdict"] != "CLEAR":
+                if not water["_feet"]:
+                    break
+                _lower_bank_caps(candidate, water, caps, routemod.GRADE[road["cls"]])
+                continue
+            if _junction_conflicts(candidate, state, other, joints, pads):
+                break
+            candidate["shared_approach"] = other["id"]
+            if not candidate.get("search_trace"):
+                candidate["search_trace"] = {"source": "shared_arrival", "grid": trace["grid"],
+                                             "nodes": path, "guidance_paid_cost": None}
+            candidate["writer_water"] = {**road["writer_water"], **water_public(water),
+                                         **judged_public(water), "remedy": "shared arrival"}
+            candidate["write_gate"] = write_gate(candidate, pois, seed)
+            zones = zones_of_segment(candidate)
+            candidate["zones_carriageway"] = sorted(map(list, zones))
+            candidate["zdo_cost"] = len(zones)
+            return candidate, state, retry.used[id(candidate)]
+    return None
+
+
+def _lower_bank_caps(road, water, caps, grade):
+    floor = road["native_profile_model"]["inputs"]["lo"]
+    for k in set(water["_feet"].values()):
+        for j in range(max(0, k-2), min(len(floor), k+3)):
+            caps[j] = max(float(floor[j]), road["profile_y"][j] - 5 * grade)
+
+
 def _shared_bank_approach(edge, corr, segments, build, refusal, fld, *, departure=None):
     """Rebuild a common approach, including its grade, on this leg's own terms."""
     if specmod.NODES[edge["a"]].get("kind") != "abutment":
@@ -3636,10 +3722,7 @@ def _shared_bank_approach(edge, corr, segments, build, refusal, fld, *, departur
             guide = guide + cost
             path = None
             continue
-        floor = road["native_profile_model"]["inputs"]["lo"]
-        for k in set(water["_feet"].values()):
-            for j in range(max(0, k-2), min(len(floor), k+3)):
-                caps[j] = max(float(floor[j]), road["profile_y"][j] - 5 * grade)
+        _lower_bank_caps(road, water, caps, grade)
     return None
 
 
@@ -13305,6 +13388,13 @@ def main(*, plan_state: dict | None = None) -> int:
                 water_judged[lid] = list(segments[i]["profile_y"])
                 if not road.get("terminal_owners"):
                     break
+            arrival = _arrival_retry(segments[i], segments, remedies[lid], joints,
+                                     jd_pads, pois, SEED)
+            if arrival and not needs_survey(arrival[0]):
+                segments[i], joints[lid], basis = arrival
+                old = remedies[lid]
+                remedies[lid] = (*old[:3], basis, old[4])
+                water_judged[lid] = list(segments[i]["profile_y"])
             if segments[i] is not road:
                 continue
         if not road.get("search_trace") or road.get("terminal_owners") or joints[lid].get("pinned"):
