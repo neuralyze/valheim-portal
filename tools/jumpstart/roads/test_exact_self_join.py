@@ -170,6 +170,21 @@ CASE = {'points': [[0.0, 0.0],
 
 
 class ExactSelfJoinTests(unittest.TestCase):
+    def test_coupled_places_keep_earlier_junction_priority(self):
+        budgets = [1.] * 65
+        calls = 0
+
+        def feasible():
+            nonlocal calls
+            calls += 1
+            return budgets[2] + budgets[61] >= .501 and budgets[32] >= .25
+
+        R._fit_place_budgets(range(len(budgets)), budgets.__setitem__, feasible)
+        expected = [0.] * len(budgets)
+        expected[32], expected[61] = .25, 129 / 256
+        self.assertEqual(budgets, expected)
+        self.assertLess(calls, len(budgets))
+
     def fixture(self):
         points = np.asarray(CASE['points'], float)
         s, lo, hi, y0 = (np.asarray(CASE[key], float) for key in ('s', 'lo', 'hi', 'y0'))

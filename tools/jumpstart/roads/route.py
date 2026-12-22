@@ -2215,6 +2215,38 @@ def _published_profile_readings(legs, rd, profiles, alive, limits):
     return out
 
 
+def _fit_place_budgets(places, set_lam, feasible):
+    """Tighten contiguous groups, preserving the canonical greedy priority.
+
+    If a group closes at zero, so does every prefix with later constraints
+    relaxed. Otherwise settle the left half before testing the right.
+    """
+    def fit(start, stop):
+        for i in range(start, stop):
+            set_lam(places[i], 0.)
+        if feasible():
+            return
+        if stop - start == 1:
+            lo, hi = 0., 1.
+            for _ in range(8):
+                mid = (lo + hi) / 2
+                set_lam(places[start], mid)
+                if feasible():
+                    hi = mid
+                else:
+                    lo = mid
+            set_lam(places[start], hi)
+            return
+        split = (start + stop) // 2
+        for i in range(split, stop):
+            set_lam(places[i], 1.)
+        fit(start, split)
+        fit(split, stop)
+
+    if places:
+        fit(0, len(places))
+
+
 def _junction_joint(legs, pads, *, grade, batter_m, lattice_m,
                     depends_on) -> dict:
     own = "each_legs_own_bounds_and_branches" in depends_on
@@ -2741,24 +2773,7 @@ def _junction_joint(legs, pads, *, grade, batter_m, lattice_m,
     def set_lam(members, v):
         for kind, k in members:
             (lam_p if kind == "p" else lam_u)[k] = v
-    for members in places:
-        set_lam(members, 0.0)
-    if not feasible():
-        for members in places:
-            set_lam(members, 1.0)
-        for members in places:
-            set_lam(members, 0.0)
-            if feasible():
-                continue
-            lo_l, hi_l = 0.0, 1.0
-            for _ in range(8):
-                mid = 0.5 * (lo_l + hi_l)
-                set_lam(members, mid)
-                if feasible():
-                    hi_l = mid
-                else:
-                    lo_l = mid
-            set_lam(members, hi_l)
+    _fit_place_budgets(places, set_lam, feasible)
     tp2, tu2, lp2, lu2 = modes()
     y = solve(tp2.copy(), tu2.copy(), lp2, lu2, climb=False)
     if y is None:
