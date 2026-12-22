@@ -6449,8 +6449,9 @@ def _dry_bank_detour(corr, road, reading, build, refusal, read):
     width = float(road["width_m"])
     # A dry chord end can still leave its shoulder too close to water to
     # descend from deck height. Try moving the seats before moving the road.
-    if road.get("bank_contour") and any(
-            "water_fill" in causes for causes in reading.get("_causes", {}).values()):
+    # The landing datum belongs to the terminal, even on a conventional
+    # alignment. It does not depend on which search first reached the bank.
+    if any("water_fill" in causes for causes in reading.get("_causes", {}).values()):
         def contour(grid, start, goal):
             return _bank_contour(grid, start, goal, owners=road["terminal_owners"],
                                  width=width, grade=routemod.GRADE[road["cls"]] - .01)
