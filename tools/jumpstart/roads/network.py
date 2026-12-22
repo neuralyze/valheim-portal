@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import pickle
 from collections import OrderedDict
 from functools import partial
 import copy
@@ -3692,19 +3693,16 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
     if (fixed_pts is not None or ceiling is not None or trim is not None
             or trim_applied or line_out is not None):
         _contact_cache = None
-    builds = _contact_cache
-    if builds is not None and (extra_forbid is not None or extra_guidance is not None):
-        # A soft-water round tries several exclusions at the same price.
-        # Keep just the latest priced round alongside the unpriced catalogue.
-        # The caller can change a grid in place between builds.
+    if _contact_cache is not None:
+        # The bank catalogue can exceed 150 pairs and pricing can alternate.
+        # Budget the actual snapshots, not a prefix of the contact queue.
+        if not _contact_cache:
+            _contact_cache.update(builds=OrderedDict(), size=0)
+        builds = _contact_cache["builds"]
         context = tuple(
             None if grid is None else
             (grid.shape, grid.dtype.str, hashlib.sha256(np.ascontiguousarray(grid)).digest())
             for grid in (extra_forbid, extra_guidance))
-        if builds.get("priced_context") != context:
-            builds["priced_context"] = context
-            builds["priced_builds"] = {}
-        builds = builds["priced_builds"]
     contour = None
     contour_tried = False
     while pending:
@@ -3712,15 +3710,14 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
         state = {}
         search = contour or route_search
         contour = None
-        cacheable = builds is not None and search is route_search
+        cacheable = _contact_cache is not None and search is route_search
         try:
             if cacheable:
-                key = land_only, search_from, _terminal_contact_key(ends)
-                saved = builds.get(key)
-            else:
-                saved = None
-            if saved is not None:
-                result, state = copy.deepcopy(saved)
+                key = context, land_only, search_from, _terminal_contact_key(ends)
+            if cacheable and key in builds:
+                builds.move_to_end(key)
+                # Private in-memory bytes only. Each consumer mutates its own fit.
+                result, state = pickle.loads(builds[key])
             else:
                 result = _build_with_chord_clearance(
                     fld, edge, corr, pois, land_only, fixed_pts, census=census,
@@ -3729,8 +3726,14 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                     trim_applied=trim_applied, line_out=line_out,
                     _search_ends=ends if search_from is None else {"a": search_from, **ends},
                     _profile_fit=_profile_fit, _route_search=search)
-                if cacheable and len(builds) < 64:
-                    builds[key] = copy.deepcopy((result, state))
+                if cacheable:
+                    snapshot = pickle.dumps((result, state), protocol=5)
+                    limit = 64 * 1024 * 1024
+                    if len(snapshot) <= limit:
+                        while _contact_cache["size"] + len(snapshot) > limit:
+                            _contact_cache["size"] -= len(builds.popitem(last=False)[1])
+                        builds[key] = snapshot
+                        _contact_cache["size"] += len(snapshot)
             if search is not route_search:
                 measured = road_requirements.measure_ground_grade(result)
                 if (road_requirements.ground_grade_refusal(measured, edge["cls"])

@@ -144,6 +144,30 @@ class WaterBankContactsTests(unittest.TestCase):
             run(guide, hard)
             self.assertGreater(construct.call_count, calls)
 
+    def test_revisited_price_catalogue_reuses_late_contacts_and_refusals(self):
+        field, corr, edge, _ = self.fixture()
+        cache = {}
+        guide = np.ones_like(corr.soft)
+
+        def search(price):
+            guide[0, 0] = price
+            return N.build_segment(field, edge, corr, [], census=None, joint={},
+                                   extra_guidance=guide, _contact_cache=cache)
+
+        with redirect_stdout(StringIO()), patch.object(
+                N, '_build_with_chord_clearance', wraps=N._build_with_chord_clearance
+        ) as construct:
+            expected = [search(price) for price in range(24)]
+            first_pass = construct.call_count
+            self.assertGreater(first_pass, 64)
+            for price, original in enumerate(expected):
+                replay = search(price)
+                self.assertEqual(replay['search_contacts'], original['search_contacts'])
+                self.assertEqual(replay['profile_y'], original['profile_y'])
+                self.assertEqual(replay['terminal_profile_reroute'],
+                                 original['terminal_profile_reroute'])
+            self.assertEqual(construct.call_count, first_pass)
+
     def test_water_refusal_advances_native_contact_without_moving_landing(self):
         field, corr, edge, pads = self.fixture()
         before = _physical_snapshot(corr)
