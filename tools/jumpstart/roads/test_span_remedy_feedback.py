@@ -72,6 +72,36 @@ class SpanRemedyFeedbackTests(unittest.TestCase):
             net._bank_contour(corr, start, end, owners={"a": {"datum_y": 80.}},
                               width=6., grade=.10)
 
+    def test_water_mask_rebuild_keeps_bank_grade_but_not_old_route(self):
+        corr = _corridor(basin=True)
+        a, b = (-160., 0.), (160., 0.)
+        road = dict(bank_contour=True, cls="trunk", width_m=6.,
+                    terminal_owners={"a": {"datum_y": 80.}},
+                    search_contacts={"a": a, "b": (156., 0.)})
+
+        def build(*, extra_forbid, _terminal_search=None):
+            local = copy.copy(corr)
+            local.forbid = corr.forbid | extra_forbid
+            return (_terminal_search(local, a, b) if _terminal_search
+                    else local.search(a, b))
+
+        rebuild = net._contour_rebuild(road, build)
+        for side in (-1, 1):
+            mask = np.zeros_like(corr.forbid)
+            mask[(np.arange(corr.m) - corr.m//2)*side > 0, :] = True
+            path = rebuild(extra_forbid=mask)
+            self.assertTrue(all(not mask[corr.cell_of(*p)] for p in path))
+            self.assertGreater(max(-side*z for x, z in path), 40.)
+            self.assertEqual((path[0], path[-1]), (a, b))
+
+        # With the original attachment closed the ordinary search must still
+        # have its other contacts, never route through the forbidden cell.
+        mask = np.zeros_like(corr.forbid)
+        mask[corr.cell_of(*a)] = True
+        alternate = rebuild(extra_forbid=mask)
+        self.assertNotEqual(alternate[0], a)
+        self.assertEqual(alternate[-1], b)
+
     def assert_physical_unchanged(self, corr, before):
         for name, values in before.items():
             with self.subTest(physical_array=name):

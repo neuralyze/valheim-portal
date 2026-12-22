@@ -3080,6 +3080,38 @@ def _bank_contour(corr, start, goal, *, owners, width, grade):
     return corr._search(start, goal, search)
 
 
+def _contour_rebuild(road, build):
+    """Keep a successful bank search under new water masks, not its old path."""
+    if not road.get("bank_contour"):
+        return build
+
+    def rebuild(**kw):
+        if (kw.get("fixed_pts") is not None
+                or (kw.get("extra_forbid") is None and kw.get("extra_guidance") is None)
+                or kw.get("bank_contacts_excluded") or kw.get("_bank_extension")):
+            return build(**kw)
+        contacts = road["search_contacts"]
+
+        def search(corr, start, goal):
+            # Contacts record snapped cells. The other, unowned endpoint
+            # can legitimately snap elsewhere under this new mask.
+            if any(corr.nearest_allowed(*(start if end == "a" else goal))
+                   != corr.cell_of(*contacts[end]) for end in road["terminal_owners"]):
+                raise ValueError("different bank attachment in contour retry")
+            return _bank_contour(corr, start, goal, owners=road["terminal_owners"],
+                                 width=road["width_m"], grade=routemod.GRADE[road["cls"]] - .01)
+
+        # A different contact may yield a relaxed profile before the original
+        # contact is even tried. Exhaust this proposal separately, then give
+        # the ordinary builder its entire catalogue back on failure.
+        try:
+            return build(_terminal_search=search, **kw)
+        except ValueError:
+            return build(**kw)
+
+    return rebuild
+
+
 def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
                   land_only: bool = False,
                   fixed_pts: list | None = None, *,
@@ -6296,8 +6328,14 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
     bank_retry, bank_count = None, 0
     if _water_score(best["ww"]) and _read_bank_contacts(best["seg"]) is not None:
         original_best = best["seg"]
-        bank_retry, bank_count, _cases = contact_context(
-            original_best, best["ww"], dict(best["kw"]), "optional", compose=True)
+        original_water, original_kw = best["ww"], dict(best["kw"])
+        if original_best.get("bank_contour"):
+            # A hard water stand-off can cover the only graded connector.
+            # Try its existing paid-water remedy before changing contacts.
+            soft_water(original_best, original_water, original_kw)
+        if _water_score(best["ww"]):
+            bank_retry, bank_count, _cases = contact_context(
+                original_best, original_water, original_kw, "optional", compose=True)
         if best["seg"] is not original_best:
             t_note = None
     # A fit at a steeper rung can hide the need to go around both a ridge
@@ -11547,7 +11585,7 @@ def main(*, plan_state: dict | None = None) -> int:
             corr, free_forbids[key], build,
             free_arrival_forbid=free_arrival_forbids[key],
             water=lambda rec, j, b: water_route(
-                fld_p, corr, rec, j, build=b, dry_banks=True,
+                fld_p, corr, rec, j, build=_contour_rebuild(rec, b), dry_banks=True,
                 refusal=lambda c: plan_refusal(c, pois, SEED, fld=fld_p,
                                                coverage=False)),
             refusal=lambda c: plan_refusal(c, pois, SEED, fld=fld_p,
@@ -11973,7 +12011,8 @@ def main(*, plan_state: dict | None = None) -> int:
 
         def build_leg(*, extra_forbid=None, extra_guidance=None, trim=None, ceiling=None,
                       fixed_pts=None, trim_applied=False, bank_contacts_excluded=None,
-                      _pad_contacts=None, _bank_extension=0, _edge=edge, _fld=fld_p, _corr=corridors[key],
+                      _pad_contacts=None, _bank_extension=0, _terminal_search=None,
+                      _edge=edge, _fld=fld_p, _corr=corridors[key],
                       _retry=seg.get("land_only_retry"),
                       _reprice=seg.get("span_reprice"),
                       _adj=seg.get("adjacency_reroute"),
@@ -11988,6 +12027,9 @@ def main(*, plan_state: dict | None = None) -> int:
             if _adj is not None:
                 prior = adjacency_guidance(_corr, _adj["hints"])
                 guide = prior if guide is None else prior + guide
+            search_options = {} if _bank_extension else retry_memo or {}
+            if _terminal_search is not None:
+                search_options = {"_terminal_search": _terminal_search}
             rec = at_water_price(
                 _corr, None if _reprice is None else _reprice["factor"],
                 lambda: build_segment(_fld, _edge, _corr, pois + census_pois,
@@ -11998,7 +12040,7 @@ def main(*, plan_state: dict | None = None) -> int:
                                       trim=trim, trim_applied=trim_applied,
                                       ceiling=ceiling,
                                       bank_contacts_excluded=bank_contacts_excluded,
-                                      _pad_contacts=_pad_contacts, **({} if _bank_extension else retry_memo or {})))
+                                      _pad_contacts=_pad_contacts, **search_options))
             if _retry is not None:
                 rec["land_only_retry"] = _retry
             if _reprice is not None:
@@ -12008,6 +12050,7 @@ def main(*, plan_state: dict | None = None) -> int:
             if _drowned is not None:
                 rec["drowned_terminus"] = _drowned
             return rec, j
+        build_leg = _contour_rebuild(seg, build_leg)
         leg_build = tracked_build(keep_trim(build_leg, base_trim), None)
         seg, joint = water_route(
             fld_p, corridors[key], seg, joint, build=leg_build, dry_banks=True,
