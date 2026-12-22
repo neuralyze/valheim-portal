@@ -134,6 +134,24 @@ class RoadRequirementTests(unittest.TestCase):
                 if status == 'REFUSED':
                     self.assertIn('46.52 m', rows[0]['why'])
 
+    def test_owned_connector_must_reach_bank_not_inland_search_cell(self):
+        for end, key, index in (('start', 'a', 0), ('goal', 'b', -1)):
+            seg = road('approach', 'east', 'west')
+            node = seg['from' if index == 0 else 'to']
+            bank = seg['nodes'][index]
+            inland = [10., 0.]
+            seg['terminal_reach'] = dict(end=end, node=node, requested_xz=bank,
+                                         snapped_xz=inland)
+            owner = dict(node=node, bank_xz=bank, crossing_id='river')
+            seg['terminal_owners'] = {key: owner}
+            self.assertIsNone(requirements.unpadded_resnap_refusal(seg))
+            emitted = list(seg['nodes'])
+            emitted[index] = inland
+            self.assertIn('10.00 m', requirements.unpadded_resnap_refusal(
+                seg, emitted_nodes=emitted))
+            owner['node'] = 'other'
+            self.assertIn('10.00 m', requirements.unpadded_resnap_refusal(seg))
+
     def test_relaxed_trunk_profile_cannot_serve_trunk_but_can_serve_spur(self):
         steep = road('local', 'town', 'near', profile_y=[32., 34.4],
                      grade_limit=0.25, grade_max_measured=0.05)

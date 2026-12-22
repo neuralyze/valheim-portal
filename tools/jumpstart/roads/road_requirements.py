@@ -110,8 +110,8 @@ def ground_grade_refusal(measured: float | None, required: str) -> str | None:
 def unpadded_resnap_refusal(seg: dict, *, emitted_nodes=None) -> str | None:
     """An emergency search snap is not the named terminal's level footprint.
 
-    A recorded pad approach has its own physical arrival gate. Without one,
-    the emitted end must still touch the original eligible search contact.
+    A pad has its own arrival gate. An owned bridge connector must reach
+    the requested bank itself; its first eligible grid cell is inland.
     """
     reach = seg.get("terminal_reach")
     if reach is None:
@@ -127,7 +127,12 @@ def unpadded_resnap_refusal(seg: dict, *, emitted_nodes=None) -> str | None:
         if arrivals.get(node, {}).get("pads"):
             return None
         nodes = seg["nodes"] if emitted_nodes is None else emitted_nodes
-        gap = math.dist(reach["snapped_xz"], nodes[index])
+        target = reach["snapped_xz"]
+        owner = (seg.get("terminal_owners") or {}).get("a" if index == 0 else "b")
+        if owner and owner.get("node") == node and owner.get("crossing_id"):
+            if math.dist(owner["bank_xz"], reach["requested_xz"]) <= 1e-6:
+                target = owner["bank_xz"]
+        gap = math.dist(target, nodes[index])
         limit = footprint_half_m(float(seg["width_m"]))
     except (KeyError, TypeError, ValueError, IndexError):
         return "missing or invalid re-snapped terminal footprint evidence"

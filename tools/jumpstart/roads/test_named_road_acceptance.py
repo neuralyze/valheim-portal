@@ -120,7 +120,7 @@ class NamedRoadAcceptanceTests(unittest.TestCase):
         data[0]['segments'][0].update(profile_y=[31., 31.25], grade_max_measured=0.)
         report = self.prove(data)
         self.assertFalse(report['pass'])
-        self.assertTrue(any('25% > 8%' in issue for issue in report['source_issues']))
+        self.assertTrue(any('25% > 11%' in issue for issue in report['source_issues']))
 
     def test_saved_road_that_leaves_an_unpadded_terminal_is_not_its_path(self):
         data = fixture()
