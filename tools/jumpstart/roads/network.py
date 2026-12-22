@@ -7155,6 +7155,64 @@ def _bank_climb_retry(fld, corr, seg, build, refusal, read_water, prior_water):
     return None
 
 
+def _unfold_climb(grid, start, goal, *, search, road, foot):
+    """Replan the tight return bend without losing the earlier grade repair."""
+    trace = search(grid, start, goal)
+    points = np.asarray(trace)
+    centre = int(np.argmin(np.sum((points - foot)**2, axis=1)))
+    width = road["width_m"]
+    span = math.ceil(64 * width / grid.cell_m)
+    left, right = max(0, centre - span), min(len(trace) - 1, centre + span)
+    stations = np.asarray(road["nodes"])
+    begin, end = (road["profile_y"][int(np.argmin(np.sum((stations - points[k])**2, axis=1)))]
+                  for k in (left, right))
+    local = copy.copy(grid)
+    local.guidance = None
+    grade = routemod.GRADE[road["cls"]]
+    patch = _bank_contour(
+        local, trace[left], trace[right], owners={"a": {"datum_y": begin}},
+        width=width, grade=grade, climb_grade=grade,
+        splice=(end, grid.cell_of(*foot), 4 * width, 8., 3 * span * grid.cell_m))
+    if not patch:
+        raise ValueError("no reachable contour through the return bend")
+    return trace[:left] + patch + trace[right+1:]
+
+
+def _climb_rim_retry(fld, corr, road, rebuild, refusal, measure):
+    """Keep the measured trims while moving first the interior, then remaining rims."""
+    trim = _built_trim(road, {})
+    contacts = road["search_contacts"]
+    prior = road["writer_water"]
+    width = road["width_m"]
+    radius = 3 * width + corr.cell_m / 2
+    rims = []
+    water = measure(road, fld)
+    for interior in (True, False):
+        added = [(*p, radius if interior else 4 * width) for p in water["_feet"]
+                 if not interior or all(math.dist(p, v) > 5 * radius for v in contacts.values())]
+        if not added:
+            continue
+        rims.extend(added)
+        try:
+            road, state = rebuild(extra_forbid=adjacency_mask(corr, rims), trim=trim)
+        except ValueError:
+            return None
+        if (road.get("search_contacts") != contacts or refusal(road)
+                or road_requirements.ground_grade_refusal(
+                    road_requirements.measure_ground_grade(road), road["cls"])):
+            return None
+        water = measure(road, fld)
+        if (not _water_score(water) and not water["arrival_failures"]
+                and water["_judged"]["verdict"] == "CLEAR"):
+            road["writer_water"] = {
+                **water_public(water), **judged_public(water),
+                "depends_on": list(routemod.WALKED_WET_DEPENDS_ON),
+                "as_routed": prior["as_routed"], "tried": prior["tried"],
+                "remedy": "climb contour + rim clearance", "climb_rims": rims}
+            return road, state
+    return None
+
+
 def _climb_water_retry(fld, corr, seg, build, refusal, read_water):
     """Repair the original climb, then avoid successive measured unsafe rims."""
     inputs = profile_contract.read_native_profile_model(seg)["inputs"]
@@ -7162,6 +7220,7 @@ def _climb_water_retry(fld, corr, seg, build, refusal, read_water):
     if pair is None:
         return None
     search = partial(_grade_splice, road=seg, pair=pair)
+    unfolded = False
     rims = []
     for _ in range(3):
         mask = adjacency_mask(corr, rims) if rims else None
@@ -7170,7 +7229,7 @@ def _climb_water_retry(fld, corr, seg, build, refusal, read_water):
             extra = kw.get("extra_forbid")
             if mask is not None:
                 kw["extra_forbid"] = mask if extra is None else mask | extra
-            if (extra is None and kw.get("extra_guidance") is None
+            if ((unfolded or (extra is None and kw.get("extra_guidance") is None))
                     and kw.get("fixed_pts") is None and kw.get("_terminal_search") is None):
                 kw["_terminal_search"] = search
             return build(**kw)
@@ -7181,6 +7240,20 @@ def _climb_water_retry(fld, corr, seg, build, refusal, read_water):
             return None
         if trial.get("search_contacts") != seg["search_contacts"] or refusal(trial):
             return None
+        if (not unfolded and trial.get("grade_relaxed_by") == "self_adjacency"
+                and trial["grade_max_measured"] > routemod.GRADE[trial["cls"]] + 1e-6):
+            foot = _movable_overlap_foot(trial, state)
+            if foot is not None:
+                bend = partial(_unfold_climb, search=search, road=trial, foot=foot)
+                try:
+                    alt, fit = build(_terminal_search=bend, extra_forbid=mask)
+                except ValueError:
+                    pass
+                else:
+                    if (alt.get("search_contacts") == seg["search_contacts"] and not refusal(alt)
+                            and not road_requirements.ground_grade_refusal(
+                                road_requirements.measure_ground_grade(alt), alt["cls"])):
+                        search, trial, state, unfolded = bend, alt, fit, True
         road, state = _water_route_once(fld, corr, trial, state, build=rebuild,
                                         refusal=refusal, _read_water=read_water)
         water = road["writer_water"]
@@ -7192,6 +7265,10 @@ def _climb_water_retry(fld, corr, seg, build, refusal, read_water):
             water["remedy"] = "climb contour + " + water["remedy"]
             water["climb_rims"] = rims
             return road, state
+        if unfolded and road.get("water_trim"):
+            retry = _climb_rim_retry(fld, corr, road, rebuild, refusal, read_water or writer_water)
+            if retry is not None:
+                return retry
         point = water.get("worst_at")
         if point is None or any(math.dist(point, rim[:2]) <= rim[2] for rim in rims):
             return None
