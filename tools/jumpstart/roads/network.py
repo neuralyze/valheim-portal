@@ -7030,6 +7030,50 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
     return out, best["joint"]
 
 
+def _climb_water_retry(fld, corr, seg, build, refusal, read_water):
+    """Repair the original climb, then avoid successive measured unsafe rims."""
+    inputs = profile_contract.read_native_profile_model(seg)["inputs"]
+    pair = _grade_conflict(inputs, routemod.GRADE[seg["cls"]])
+    if pair is None:
+        return None
+    search = partial(_grade_splice, road=seg, pair=pair)
+    rims = []
+    for _ in range(3):
+        mask = adjacency_mask(corr, rims) if rims else None
+
+        def rebuild(**kw):
+            extra = kw.get("extra_forbid")
+            if mask is not None:
+                kw["extra_forbid"] = mask if extra is None else mask | extra
+            if (extra is None and kw.get("extra_guidance") is None
+                    and kw.get("fixed_pts") is None and kw.get("_terminal_search") is None):
+                kw["_terminal_search"] = search
+            return build(**kw)
+
+        try:
+            trial, state = rebuild()
+        except ValueError:
+            return None
+        if trial.get("search_contacts") != seg["search_contacts"] or refusal(trial):
+            return None
+        road, state = _water_route_once(fld, corr, trial, state, build=rebuild,
+                                        refusal=refusal, _read_water=read_water)
+        water = road["writer_water"]
+        if water["verdict"] == "CLEAR":
+            if (road.get("search_contacts") != seg["search_contacts"] or refusal(road)
+                    or road_requirements.ground_grade_refusal(
+                        road_requirements.measure_ground_grade(road), road["cls"])):
+                return None
+            water["remedy"] = "climb contour + " + water["remedy"]
+            water["climb_rims"] = rims
+            return road, state
+        point = water.get("worst_at")
+        if point is None or any(math.dist(point, rim[:2]) <= rim[2] for rim in rims):
+            return None
+        rims.append((*point, 3 * seg["width_m"]))
+    return None
+
+
 def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
                 build, refusal, _read_water=None, dry_banks=False) -> tuple[dict, dict]:
     """Keep the ordinary result unless a measured grade/deck detour fully clears."""
@@ -7040,6 +7084,13 @@ def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
     contacts = road.get("search_contacts")
     measure = road_requirements.measure_ground_grade
     grade_refusal = road_requirements.ground_grade_refusal
+    if (_WET_REMEDY == "alignment" and seg.get("native_profile_model")
+            and seg.get("search_contacts") and not seg.get("terminal_owners")
+            and grade_refusal(measure(road), road["cls"])
+            and grade_refusal(measure(seg), seg["cls"])):
+        retry = _climb_water_retry(fld, corr, seg, build, refusal, _read_water)
+        if retry is not None:
+            return retry
     if (not residual or not contacts or detected_deck_rejection(road) is None
             or grade_refusal(measure(road), road["cls"]) is None):
         return result
