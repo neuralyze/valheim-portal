@@ -3410,7 +3410,23 @@ def _nearby_landings(road, segments):
                 yield other, root, width
 
 
-def _landing_splice(grid, road, root, radius):
+def _landing_windows(grid, road, root, width):
+    yield root, 4 * width, None
+    if not road.get("crossings"):
+        return
+    points = np.asarray(road["search_trace"]["nodes"])
+    k = int(np.argmin(np.sum((points - root)**2, axis=1)))
+    tangent = points[min(k + 1, len(points)-1)] - points[max(k - 1, 0)]
+    length = np.linalg.norm(tangent)
+    if length:
+        # Slide the exclusion along the road to clear the approach without
+        # forcing a long uphill loop through the opposite shoulder.
+        shift = tangent * (2 * grid.cell_m / length)
+        for centre in (root + shift, root - shift):
+            yield centre, 3 * width + grid.cell_m / 4, 3
+
+
+def _landing_splice(grid, road, root, radius, margin=None):
     """Rejoin the same alignment at its original heights outside the bank disc."""
     trace = road["search_trace"]
     if trace["grid"] != [grid.x0, grid.z0, grid.m, grid.cell_m]:
@@ -3420,7 +3436,8 @@ def _landing_splice(grid, road, root, radius):
                          < (radius + grid.cell_m)**2)
     if not len(hit):
         raise ValueError("landing outside trace")
-    margin = math.ceil(radius / grid.cell_m) + 2
+    if margin is None:
+        margin = math.ceil(radius / grid.cell_m) + 2
     left, right = int(hit[0])-margin, int(hit[-1])+margin
     if left <= 0 or right >= len(path)-1:
         raise ValueError("landing bypass would move a terminal")
@@ -3441,19 +3458,22 @@ def _landing_splice(grid, road, root, radius):
     return path[:left] + patch + path[right+1:]
 
 
-def _landing_retry(road, segments, remedy, joints, pads, pois, seed):
+def _landing_retry(road, segments, remedy, joints, pads, pois, seed, cleared):
     field, grid, build, basis, refusal = remedy
     for other, root, width in _nearby_landings(road, segments):
-        if not _junction_conflicts(road, joints[road["id"]], other, joints, pads):
+        if tuple(root) in cleared or not _junction_conflicts(
+                road, joints[road["id"]], other, joints, pads):
             continue
         # Keep the successful water stand-off, trim and guidance. Starting from
         # a bare search can put the detour back through an already refused bank.
         retry = tracked_build(build, basis)
         owned = road.get("terminal_owners")
-        for radius in ((4 * width,) if owned else (2 * width, 3 * width)):
+        windows = (_landing_windows(grid, road, root, width) if owned else
+                   ((root, 2 * width, None), (root, 3 * width, None)))
+        for centre, radius, margin in windows:
             try:
                 if owned:
-                    path = _landing_splice(grid, road, root, radius)
+                    path = _landing_splice(grid, road, centre, radius, margin)
 
                     def search(active, start, goal):
                         if (active.nearest_allowed(*start) != active.cell_of(*path[0])
@@ -3478,6 +3498,14 @@ def _landing_retry(road, segments, remedy, joints, pads, pois, seed):
             if (_water_score(water) or water["_judged"]["verdict"] != "CLEAR"
                     or _junction_conflicts(candidate, state, other, joints, pads)):
                 continue
+            if any(_junction_conflicts(candidate, state, prior, joints, pads)
+                   for prior in cleared.values()):
+                continue
+            if owned:
+                candidate["search_trace"] = {
+                    "source": "landing_splice", "grid": road["search_trace"]["grid"],
+                    "nodes": path, "guidance_paid_cost": None}
+            cleared[tuple(root)] = other
             candidate["writer_water"] = {**road["writer_water"], **water_public(water),
                                          "remedy": "fixed landing stand-off"}
             candidate["write_gate"] = write_gate(candidate, pois, seed)
@@ -13129,13 +13157,19 @@ def main(*, plan_state: dict | None = None) -> int:
     for i, road in enumerate(segments):
         lid = road["id"]
         if lid in remedies and not joints[lid].get("pinned"):
-            detour = _landing_retry(road, segments, remedies[lid], joints, jd_pads,
-                                    pois, SEED)
-            if detour and not needs_survey(detour[0]):
+            cleared = {}
+            while True:
+                detour = _landing_retry(segments[i], segments, remedies[lid], joints,
+                                        jd_pads, pois, SEED, cleared)
+                if not detour or needs_survey(detour[0]):
+                    break
                 segments[i], joints[lid], basis = detour
                 old = remedies[lid]
                 remedies[lid] = (*old[:3], basis, old[4])
                 water_judged[lid] = list(segments[i]["profile_y"])
+                if not road.get("terminal_owners"):
+                    break
+            if segments[i] is not road:
                 continue
         if not road.get("search_trace") or road.get("terminal_owners") or joints[lid].get("pinned"):
             continue
