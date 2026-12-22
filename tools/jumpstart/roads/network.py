@@ -3382,10 +3382,6 @@ def _reverse_junction_trace(grid, road, incoming):
 def _junction_conflicts(road, state, other, joints, pads):
     grade, batter, lattice = writer_batter()
     legs = junction_legs([road, other], {road["id"]: state, other["id"]: joints[other["id"]]})
-    # A relaxed fit can hide the very conflict a detour must resolve.
-    # Probe at the routed grades without changing the full solver's inputs.
-    for leg in legs:
-        leg["ladder"] = [leg["rung"]]
     return routemod.junction_datums(
         legs, pads, grade=grade, batter_m=batter, lattice_m=lattice,
         depends_on=_JUNCTION_DATUM_DEPENDS_ON)["refused"]
@@ -8456,7 +8452,11 @@ def pad_participants() -> tuple[list[dict], list[str]]:
 
 
 def junction_legs(segments: list[dict], joints: dict[str, dict]) -> list[dict]:
-    """Each routed leg in the shape `route.junction_datums` takes."""
+    """Use the same routed grade for conflict probes and network publication.
+
+    A steeper fit only hides the conflict until named-road admission. Leave
+    the original profile model intact and let the network try another link.
+    """
     return [{"id": sg["id"], "cls": sg["cls"], "pri": sg["pri"],
              "width_m": float(sg["width_m"]), "nodes": sg["nodes"],
              "is_bridge": sg["is_bridge"], "y0": joints[sg["id"]]["y0"],
@@ -8472,7 +8472,7 @@ def junction_legs(segments: list[dict], joints: dict[str, dict]) -> list[dict]:
              "spans": joints[sg["id"]]["spans"],
              "cand": joints[sg["id"]]["cand"],
              "rung": joints[sg["id"]]["rung"],
-             "ladder": joints[sg["id"]]["ladder"],
+             "ladder": [joints[sg["id"]]["rung"]],
              "arrival_readings": joints[sg["id"]].get("arrival_readings", [])}
             for sg in segments]
 
@@ -8554,10 +8554,6 @@ def apply_junction_datums(segments: list[dict], joints: dict[str, dict],
             sg.update(profile_stats(y, j["s"], j["t"], j["tw_lo"],
                                     j["tw_hi"], j["free"]))
             sg["profile_y"] = [float(q) for q in y]
-        if v["rung"] != j["rung"]:
-            sg["grade_limit"] = v["rung"]
-            sg["grade_relaxed_to"] = v["rung"]
-            sg["grade_relaxed_by"] = "junction"
         published = res.get("native_profile_readings", {}).get(sid)
         if published is None:
             sg.pop("native_profile_model", None)
