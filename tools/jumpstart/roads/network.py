@@ -7300,6 +7300,88 @@ def _climb_rim_retry(fld, corr, road, rebuild, refusal, measure):
     return None
 
 
+def _coastal_climb_retry(fld, corr, seg, build, refusal, measure, prior):
+    """Fit a dry climb between a water-bound fill and the opposite hillside."""
+    if not prior.get("water_fill_clips") or not prior.get("worst_at") or seg["crossings"]:
+        return None
+    from scipy.ndimage import distance_transform_edt
+
+    grade = routemod.GRADE[seg["cls"]]
+    width = seg["width_m"]
+    end, k = min((("a", 0), ("b", -1)),
+                 key=lambda item: math.dist(seg["nodes"][item[1]], prior["worst_at"]))
+    batter, _, pitch = writer_batter()
+    # Propose a lower approach from the constricted end. These are search
+    # bounds only; the original terrain and endpoint contracts judge every fit.
+    clearance = distance_transform_edt(~corr.water) * corr.cell_m - width / 2
+    upper = WATER_LEVEL + batter * clearance - routemod.CUT_FILL_MAX
+    datum = max(WATER_LEVEL + routemod.ROAD_FREEBOARD_M, seg["profile_y"][k] - width)
+    path = None
+
+    def search(grid, start, goal):
+        nonlocal path
+        limited = copy.copy(grid)
+        limited.Hmin = np.minimum(grid.Hmin, upper)
+        path = _bank_contour(limited, start, goal, owners={end: {"datum_y": datum}},
+                             width=width, grade=grade, climb_grade=grade)
+        if not path:
+            raise ValueError("no dry coastal contour")
+        return path
+
+    caps = None
+    for attempt in range(3):
+        try:
+            road, state = build(_terminal_search=search, extra_forbid=corr.water, ceiling=caps)
+        except ValueError:
+            return None
+        if (road.get("search_contacts") != seg["search_contacts"] or road["crossings"]
+                or refusal(road) or road_requirements.unpadded_resnap_refusal(road)
+                or road_requirements.ground_grade_refusal(
+                    road_requirements.measure_ground_grade(road), road["cls"])):
+            return None
+        water = measure(road, fld)
+        if not _water_score(water) and water["_judged"]["verdict"] == "CLEAR":
+            road["writer_water"] = {
+                **water_public(water), **judged_public(water),
+                "depends_on": list(routemod.WALKED_WET_DEPENDS_ON),
+                "as_routed": prior["as_routed"], "tried": prior["tried"],
+                "remedy": "dry coastal contour"}
+            return road, state
+        if attempt == 0:
+            if not water["_drops"]:
+                return None
+            low, _, feasible = routemod._close_bounds(
+                state["lo"], state["hi"], grade * np.diff(state["s"]), (), (), ())
+            if not feasible:
+                return None
+            # A full drop can expose a cliff on the uphill side. Reserve some
+            # runout, then move laterally if the water side still does not fit.
+            caps = {i: max(low[i], road["profile_y"][i] - .625 * drop)
+                    for i, drop in water["_drops"].items()}
+        elif attempt == 1:
+            rim = water.get("worst_at")
+            station = water["_feet"].get(tuple(rim)) if rim is not None else None
+            if station is None:
+                return None
+            centre = np.asarray(road["nodes"][station])
+            direction = centre - rim
+            distance = np.linalg.norm(direction)
+            if not distance:
+                return None
+            raw = np.asarray(path)
+            taper = np.maximum(0., 1. - np.linalg.norm(raw-centre, axis=1) / (4 * width))
+            taper[[0, -1]] = 0.
+            moved = raw + taper[:, None] * min(pitch, corr.cell_m / 4) * direction / distance
+            if any(corr.cell_of(*a) != corr.cell_of(*b) for a, b in zip(raw, moved)):
+                return None
+
+            def search(grid, start, goal):
+                if _route_crosses_forbid(grid, moved, corr.water):
+                    raise ValueError("coastal shift crosses active mask")
+                return list(map(tuple, moved))
+    return None
+
+
 def _climb_water_retry(fld, corr, seg, build, refusal, read_water):
     """Repair the original climb, then avoid successive measured unsafe rims."""
     inputs = profile_contract.read_native_profile_model(seg)["inputs"]
@@ -7405,6 +7487,9 @@ def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
                                       road["writer_water"])
         else:
             retry = _climb_water_retry(fld, corr, seg, build, refusal, _read_water)
+            if retry is None and road["writer_water"]["verdict"] == "REFUSED":
+                retry = _coastal_climb_retry(fld, corr, seg, build, refusal,
+                                              _read_water or writer_water, road["writer_water"])
         if retry is not None:
             return retry
     if (not residual or not contacts or detected_deck_rejection(road) is None
