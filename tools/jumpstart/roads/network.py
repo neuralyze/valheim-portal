@@ -3298,54 +3298,67 @@ def _local_contour(corr, road, water):
     return path
 
 
-def _join_bank_trace(grid, path, trunk):
-    """Use a shared suffix only where both searches meet on the same grid."""
-    if path[-1] != trunk[-1]:
+def _join_bank_trace(grid, path, trunk, *, departure=False):
+    """Join at the first common cell on arrival, the last on departure."""
+    if not departure and path[-1] != trunk[-1]:
         raise ValueError("different junction contacts")
     index = {point: k for k, point in enumerate(trunk)}
-    for i, point in enumerate(path[:-1]):
-        if point not in index:
+    indices = range(len(path)-1, 0, -1) if departure else range(len(path)-1)
+    for i in indices:
+        j = index.get(path[i])
+        if j is None or (departure and not j):
             continue
-        j = index[point]
-        for a, b in zip(trunk[j:], trunk[j+1:]):
+        joined = trunk[:j] + path[i:] if departure else path[:i] + trunk[j:]
+        for a, b in zip(joined, joined[1:]):
             u, v = grid.cell_of(*a), grid.cell_of(*b)
             d = math.dist(u, v)
             if (not 0 < d <= math.sqrt(2)
                     or grid._step_cost(u, v, d * grid.cell_m) is None):
                 raise ValueError("shared approach outside active routing domain")
-        return path[:i] + trunk[j:]
+        return joined
     raise ValueError("no shared approach before the junction")
 
 
-def _shared_bank_approach(edge, corr, segments, build, refusal, fld):
+def _shared_bank_approach(edge, corr, segments, build, refusal, fld, *, departure=None):
     """Rebuild a common approach, including its grade, on this leg's own terms."""
     if specmod.NODES[edge["a"]].get("kind") != "abutment":
         return None
-    prior = next((r for r in segments if r["to"] == edge["b"]
+    endpoint, node = ("from", edge["a"]) if departure else ("to", edge["b"])
+    prior = next((r for r in segments if r[endpoint] == node
                   and r["cls"] == edge["cls"] and r.get("search_trace")
-                  and r.get("writer_water", {}).get("verdict") == "CLEAR"), None)
+                  and r.get("writer_water", {}).get("verdict") == "CLEAR"
+                  and (not departure or r["search_trace"]["grid"] ==
+                       departure["search_trace"]["grid"])), None)
     if prior is None:
         return None
-    contacts = _bank_approach_contacts(edge, "a", corr, None)
-    if not contacts:
-        return None
-    from scipy.ndimage import distance_transform_edt
     trunk = list(map(tuple, prior["search_trace"]["nodes"]))
-    contact = contacts[0]
     width = float(edge.get("width_m") or WIDTH_M[edge["cls"]])
-    guide = distance_transform_edt(~corr.water)
-    guide *= -corr.cell_m
-    guide += 5 * width
-    np.maximum(guide, 0., out=guide)
-    guide *= 5.
+    if departure:
+        branch = list(map(tuple, departure["search_trace"]["nodes"]))
+        origin, destination = trunk[0], branch[-1]
+        guide = None
+    else:
+        contacts = _bank_approach_contacts(edge, "a", corr, None)
+        if not contacts:
+            return None
+        from scipy.ndimage import distance_transform_edt
+        contact = contacts[0]
+        origin, destination = contact["xz"], trunk[-1]
+        guide = distance_transform_edt(~corr.water)
+        guide *= -corr.cell_m
+        guide += 5 * width
+        np.maximum(guide, 0., out=guide)
+        guide *= 5.
     grade = routemod.GRADE[edge["cls"]]
     path = None
 
     def search(grid, start, goal):
         nonlocal path
-        if (grid.nearest_allowed(*start) != grid.cell_of(*contact["xz"])
-                or grid.nearest_allowed(*goal) != grid.cell_of(*trunk[-1])):
+        if (grid.nearest_allowed(*start) != grid.cell_of(*origin)
+                or grid.nearest_allowed(*goal) != grid.cell_of(*destination)):
             raise ValueError("different shared approach contacts")
+        if departure:
+            return _join_bank_trace(grid, branch, trunk, departure=True)
         if path is None:
             line = _bank_contour(grid, start, goal, owners={"a": contact["owner"]},
                                  width=width, grade=grade - .01)
@@ -3368,7 +3381,7 @@ def _shared_bank_approach(edge, corr, segments, build, refusal, fld):
             return road, state
         if not water["_feet"]:
             return None
-        if not caps and water["_keepout"]:
+        if not departure and not caps and water["_keepout"]:
             # Leave room for the full batter before lowering a water-bound lip.
             ii, jj = np.ogrid[:corr.m, :corr.m]
             x, z = corr.cell_world(ii, jj)
@@ -12426,6 +12439,15 @@ def main(*, plan_state: dict | None = None) -> int:
         seg, joint = water_route(
             fld_p, corridors[key], seg, joint, build=leg_build, dry_banks=True,
             refusal=lambda cand: plan_refusal(cand, pois, SEED, fld=fld_p))
+        if (seg["writer_water"]["verdict"] != "CLEAR" and seg.get("search_trace")
+                and "a" in seg.get("terminal_owners", {})):
+            refuse = lambda cand: plan_refusal(cand, pois, SEED, fld=fld_p)
+            joined = _shared_bank_approach(
+                edge, corridors[key], segments, leg_build, refuse, fld_p, departure=seg)
+            if joined is not None:
+                seg, joint = water_route(
+                    fld_p, corridors[key], *joined, build=leg_build, dry_banks=True,
+                    refusal=refuse)
         if seg["writer_water"].get("pad_steps") and not seg.get("terminal_owners"):
             # Move the pad contact without discarding the detour that cleared
             # the rest of the road. If that confines every exit, try afresh.

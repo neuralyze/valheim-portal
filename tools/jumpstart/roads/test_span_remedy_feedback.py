@@ -56,6 +56,18 @@ class SpanRemedyFeedbackTests(unittest.TestCase):
         bounds.update(lo=[30., None, 50.], hi=[36., None, 55.])
         self.assertEqual(net._grade_conflict(bounds, .11), (2, 0))
 
+    def test_departure_keeps_destination_and_checks_both_sides_of_split(self):
+        grid = _corridor()
+        trunk = [(-8., 0.), (-4., 0.), (0., 0.), (4., 0.)]
+        branch = [(-4., 4.), (0., 0.), (4., 4.), (8., 4.)]
+        self.assertEqual(net._join_bank_trace(grid, branch, trunk, departure=True),
+                         trunk[:2] + branch[1:])
+        for point in (trunk[1], branch[2]):
+            grid.forbid[grid.cell_of(*point)] = True
+            with self.assertRaisesRegex(ValueError, "routing domain"):
+                net._join_bank_trace(grid, branch, trunk, departure=True)
+            grid.forbid[grid.cell_of(*point)] = False
+
     def test_join_rechecks_shared_suffix_in_current_mask(self):
         grid = _corridor()
         branch = [(-4., 0.), (0., 0.), (4., 4.), (8., 0.)]
