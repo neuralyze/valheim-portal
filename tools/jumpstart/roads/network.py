@@ -4139,12 +4139,89 @@ def build_segment(fld, edge: dict, corr: routemod.Corridor, pois: list,
             joint.clear()
             joint.update(state)
         return result
+    if (len(required) == 1 and not measured_contacts and not shore_ends
+            and fixed_pts is None and _terminal_search is None and not preferred
+            and not land_only and not trim and not trim_applied and ceiling is None
+            and extra_forbid is None and extra_guidance is None and search_from is None
+            and not bank_contacts_excluded and _profile_fit is None):
+        end, dest = next(iter(required.items()))
+        if edge[end] not in _NODE_ANCHORS:
+            recovered = _exhausted_pad_climb(
+                fld, edge, corr, pois, census, end, dest, candidates[end, dest["pad"]])
+            if recovered is not None:
+                result, state = recovered
+                if joint is not None:
+                    joint.clear()
+                    joint.update(state)
+                return result
     # Keep the earliest usable witness in the same contact order as the
     # unguided search. A later refusal must not hide a movable alignment.
     cause = first_guidable_refusal or last_owned_refusal or first_refusal
     raise ValueError(
         f"{edge['id']}: eligible terminal attachment search exhausted after "
         f"{len(attempts)} full-line refusal(s); {first_refusal}") from cause
+
+
+def _exhausted_pad_climb(fld, edge, corr, pois, census, end, dest, points):
+    """Search downhill from the pad when ordinary arrival fits are infeasible."""
+    if not points:
+        return None
+    from scipy.ndimage import distance_transform_edt
+
+    width = float(edge.get("width_m") or WIDTH_M[edge["cls"]])
+    grade = routemod.GRADE[edge["cls"]]
+    guide = distance_transform_edt(~corr.water)
+    guide *= -corr.cell_m
+    guide += 7 * width
+    np.maximum(guide, 0., out=guide)
+    guide *= 5.
+
+    def search(grid, a, b):
+        path = _bank_contour(grid, a, b, owners={end: dest}, width=width,
+                             grade=grade, climb_grade=grade)
+        if not path:
+            raise ValueError("no grade-safe pad contour")
+        return path
+
+    def rebuild(**kw):
+        state = {}
+        kw["_terminal_search"] = search
+        kw.setdefault("_pad_contacts", {end: points[0]})
+        road = build_segment(fld, edge, corr, pois, census=census, joint=state,
+                             extra_guidance=guide, **kw)
+        return road, state
+
+    def refused(road):
+        return (road.get("terminal_owners") or span_worst(road) > MAX_BRIDGE_SPAN_M
+                or road_requirements.ground_grade_refusal(
+                    road_requirements.measure_ground_grade(road), edge["cls"])
+                or plan_refusal(road, pois, SEED, fld=fld, coverage=False))
+
+    mask = None
+    for attempt in range(2):
+        try:
+            road, state = rebuild(extra_forbid=mask)
+        except ValueError:
+            return None
+        if refused(road):
+            return None
+        water = writer_water(road, fld)
+        if water["pad_steps"] and water["steps"] == water["pad_steps"]:
+            retry = _pad_spur_setback(road, rebuild, refused,
+                                      lambda r: writer_water(r, fld), {"extra_forbid": mask})
+            if retry:
+                road, state, water, _ = retry
+        if not _water_score(water) and water["_judged"]["verdict"] == "CLEAR":
+            walks = _PLAN_PAD_KEEPOUTS().arrival_walks(road)
+            if any(w["end"].lower() == end and w["nums"]["destination"] == dest["pad"]
+                   and w["datum"] == dest["datum_y"] for w in walks):
+                return road, state
+        placed = [(x, z, 5 * width) for (x, z), causes in water["_causes"].items()
+                  if "placed" in causes]
+        if attempt or not placed:
+            break
+        mask = adjacency_mask(corr, placed)
+    return None
 
 
 def _build_with_chord_clearance(fld, edge: dict, corr: routemod.Corridor, pois: list,
