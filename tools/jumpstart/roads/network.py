@@ -1776,7 +1776,7 @@ def tracked_build(build, base: dict | None):
 
     def wrapped(*, extra_forbid=None, extra_guidance=None, trim=None, ceiling=None,
                 fixed_pts=None, trim_applied=False, bank_contacts_excluded=None,
-                _bank_extension=0):
+                _bank_extension=0, _terminal_search=None):
         b_ef, b_tr = base.get("extra_forbid"), base.get("trim")
         ef = (extra_forbid if b_ef is None else b_ef if extra_forbid is None
               else b_ef | extra_forbid)
@@ -1793,6 +1793,9 @@ def tracked_build(build, base: dict | None):
         extension = _bank_extension or base.get("_bank_extension", 0)
         if extension and fixed_pts is None:
             contact_kw["_bank_extension"] = extension
+        # A splice belongs to this attempt, not to the next joint regrade.
+        if _terminal_search is not None:
+            contact_kw["_terminal_search"] = _terminal_search
         rec, j = build(extra_forbid=ef, extra_guidance=eg, trim=tr,
                        ceiling=ceiling, fixed_pts=fixed_pts,
                        trim_applied=trim_applied, **contact_kw)

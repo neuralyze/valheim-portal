@@ -102,6 +102,25 @@ class SpanRemedyFeedbackTests(unittest.TestCase):
         self.assertNotEqual(alternate[0], a)
         self.assertEqual(alternate[-1], b)
 
+    def test_tracked_retry_uses_local_search_only_for_this_attempt(self):
+        corr = _corridor(basin=True)
+        a, b = (-160., 0.), (160., 0.)
+
+        def build(*, _terminal_search=None, **kw):
+            path = (_terminal_search(corr, a, b) if _terminal_search
+                    else corr.search(a, b))
+            return {"nodes": path}, {}
+
+        def bypass(grid, start, goal):
+            return net._bank_contour(grid, start, goal, owners={"a": {"datum_y": 80.}},
+                                     width=6., grade=.10)
+
+        tracked = net.tracked_build(build, None)
+        road, _ = tracked(_terminal_search=bypass)
+        self.assertGreater(max(abs(z) for x, z in road["nodes"]), 40.)
+        ordinary, _ = net.tracked_build(build, tracked.used[id(road)])()
+        self.assertEqual(ordinary["nodes"], corr.search(a, b))
+
     def test_local_contour_keeps_ends_and_moves_away_from_each_refused_rim(self):
         corr = _corridor()
         trace = [(float(x), 0.) for x in range(-160, 161, 4)]
