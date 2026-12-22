@@ -3190,6 +3190,49 @@ def _dry_pad_climb(initial, corr, fld, build, refusal):
     return initial
 
 
+def _grade_conflict(inputs, grade):
+    """Return the floor and ceiling stations with the largest missing rise."""
+    worst = 1e-6
+    pair = None
+    s = inputs["s"]
+    for sign in (1, -1):
+        top = -math.inf
+        for k in (range(len(s)) if sign == 1 else reversed(range(len(s)))):
+            offset = sign * grade * s[k]
+            low, high = inputs["lo"][k], inputs["hi"][k]
+            if low is not None and low + offset > top:
+                top, source = low + offset, k
+            if high is not None and top - offset - high > worst:
+                worst = top - offset - high
+                pair = source, k
+    return pair
+
+
+def _grade_splice(grid, start, goal, road, pair):
+    """Keep the water-safe trace outside the climb and refit between its shoulders."""
+    trace = grid.search(start, goal)
+    points = np.asarray(trace)
+    stations = np.asarray(road["nodes"])
+    width = road["width_m"]
+    grade = routemod.GRADE[road["cls"]]
+    # Allow a full turn on either side of the limiting interval.
+    margin = math.ceil(20 * width / grid.cell_m)
+    i, j = sorted(int(np.argmin(np.sum((points-stations[k])**2, axis=1))) for k in pair)
+    left, right = max(0, i-margin), min(len(trace)-1, j+margin)
+    if left == right:
+        raise ValueError("no climb interval on this alignment")
+    begin, end = (road["profile_y"][int(np.argmin(np.sum((stations-points[k])**2, axis=1)))]
+                  for k in (left, right))
+    patch = _bank_contour(
+        grid, trace[left], trace[right], owners={"a": {"datum_y": begin}},
+        width=width, grade=grade,
+        splice=(end, grid.cell_of(*stations[pair[0]]), 3*width, 8.,
+                3*(right-left)*grid.cell_m))
+    if not patch:
+        raise ValueError("no reachable contour through the grade conflict")
+    return trace[:left] + patch + trace[right+1:]
+
+
 def _local_contour(corr, road, water):
     """Splice disjoint rim detours into the original pre-simplification trace."""
     trace = (road.get("search_trace") or {}).get("nodes")
@@ -6677,6 +6720,31 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
                 trial, state, reading, kw = setback
                 best.update(seg=trial, joint=state, ww=reading, kw=kw, by="pad spur setback")
                 t_note = None
+    road = best["seg"]
+    if (not _water_score(best["ww"]) and best["kw"].get("extra_forbid") is not None
+            and best["kw"].get("fixed_pts") is None and not road.get("terminal_owners")
+            and road.get("native_profile_model") and road.get("search_contacts")
+            and road_requirements.ground_grade_refusal(
+                road_requirements.measure_ground_grade(road), road["cls"])):
+        inputs = profile_contract.read_native_profile_model(road)["inputs"]
+        pair = _grade_conflict(inputs, routemod.GRADE[road["cls"]])
+        if pair is not None:
+            search = partial(_grade_splice, road=road, pair=pair)
+            try:
+                trial, state = build(**dict(best["kw"], _terminal_search=search))
+            except ValueError as exc:
+                tried.append({"by": "grade splice", "unbuildable": str(exc)[:200]})
+            else:
+                if (trial.get("search_contacts") == road["search_contacts"]
+                        and trial.get("terminal_owners") == road.get("terminal_owners")
+                        and refusal(trial) is None
+                        and not road_requirements.ground_grade_refusal(
+                            road_requirements.measure_ground_grade(trial), trial["cls"])):
+                    reading = read_water(trial, fld)
+                    if (not _water_score(reading) and not reading.get("arrival_failures")
+                            and reading.get("_judged", reading)["verdict"] == "CLEAR"):
+                        best.update(seg=trial, joint=state, ww=reading, by="grade splice")
+                        t_note = None
     out = best["seg"]
     if best["ww"].get("collar") is False:
         out["connection_collar"] = False

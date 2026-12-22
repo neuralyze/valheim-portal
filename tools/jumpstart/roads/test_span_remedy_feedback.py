@@ -49,6 +49,13 @@ def _physical_snapshot(corr):
 
 
 class SpanRemedyFeedbackTests(unittest.TestCase):
+    def test_grade_conflict_finds_either_travel_direction_across_free_stations(self):
+        bounds = dict(s=[0., 10., 100.], lo=[50., None, 30.], hi=[55., None, 36.])
+        self.assertEqual(net._grade_conflict(bounds, .11), (0, 2))
+        self.assertIsNone(net._grade_conflict(bounds, .14))
+        bounds.update(lo=[30., None, 50.], hi=[36., None, 55.])
+        self.assertEqual(net._grade_conflict(bounds, .11), (2, 0))
+
     def test_join_rechecks_shared_suffix_in_current_mask(self):
         grid = _corridor()
         branch = [(-4., 0.), (0., 0.), (4., 4.), (8., 0.)]
