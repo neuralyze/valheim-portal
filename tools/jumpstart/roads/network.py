@@ -3382,6 +3382,10 @@ def _reverse_junction_trace(grid, road, incoming):
 def _junction_conflicts(road, state, other, joints, pads):
     grade, batter, lattice = writer_batter()
     legs = junction_legs([road, other], {road["id"]: state, other["id"]: joints[other["id"]]})
+    # A relaxed fit can hide the very conflict a detour must resolve.
+    # Probe at the routed grades without changing the full solver's inputs.
+    for leg in legs:
+        leg["ladder"] = [leg["rung"]]
     return routemod.junction_datums(
         legs, pads, grade=grade, batter_m=batter, lattice_m=lattice,
         depends_on=_JUNCTION_DATUM_DEPENDS_ON)["refused"]
