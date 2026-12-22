@@ -3356,6 +3356,71 @@ def _join_bank_trace(grid, path, trunk, *, departure=False):
     raise ValueError("no shared approach before the junction")
 
 
+def _reverse_junction_trace(grid, road, incoming):
+    """Follow an incoming road backwards until the departing branch splits."""
+    branch = road.get("search_trace")
+    trunk = incoming.get("search_trace")
+    if (not branch or not trunk or branch["grid"] != trunk["grid"]
+            or road["from"] != incoming["to"]
+            or branch["nodes"][0] != trunk["nodes"][-1]):
+        return None
+    path = list(map(tuple, branch["nodes"]))
+    try:
+        joined = _join_bank_trace(grid, path, list(map(tuple, reversed(trunk["nodes"]))),
+                                  departure=True)
+    except ValueError:
+        return None
+    return joined if joined != path else None
+
+
+def _reverse_junction_retry(road, incoming, edge, grid, field, pois, census_pois,
+                            census, joints, pads, seed):
+    path = _reverse_junction_trace(grid, road, incoming)
+    if not path:
+        return None
+    grade, batter, lattice = writer_batter()
+
+    def conflicts(segment, state):
+        legs = junction_legs([segment, incoming],
+                             {segment["id"]: state, incoming["id"]: joints[incoming["id"]]})
+        return routemod.junction_datums(
+            legs, pads, grade=grade, batter_m=batter, lattice_m=lattice,
+            depends_on=_JUNCTION_DATUM_DEPENDS_ON)["refused"]
+
+    if not conflicts(road, joints[road["id"]]):
+        return None
+
+    def search(active, start, goal):
+        if (active.nearest_allowed(*start) != active.cell_of(*path[0])
+                or active.nearest_allowed(*goal) != active.cell_of(*path[-1])):
+            raise ValueError("different shared junction contacts")
+        return path
+
+    state = {}
+    try:
+        candidate = build_segment(field, edge, grid, pois + census_pois,
+                                  _terminal_search=search, census=census, joint=state)
+    except ValueError:
+        return None
+    if (plan_refusal(candidate, pois, seed, fld=field)
+            or road_requirements.ground_grade_refusal(
+                road_requirements.measure_ground_grade(candidate), candidate["cls"])
+            or road_requirements.unpadded_resnap_refusal(candidate)):
+        return None
+    water = writer_water(candidate, field)
+    if (_water_score(water) or water["_judged"]["verdict"] != "CLEAR"
+            or conflicts(candidate, state)):
+        return None
+    candidate["shared_approach"] = incoming["id"]
+    candidate["writer_water"] = {**road["writer_water"], **water_public(water),
+                                 "remedy": "reverse shared approach"}
+    candidate["write_gate"] = write_gate(candidate, pois, seed)
+    zones = zones_of_segment(candidate)
+    candidate["zones_carriageway"] = sorted(map(list, zones))
+    candidate["zdo_cost"] = len(zones)
+    return candidate, state
+
+
 def _shared_bank_approach(edge, corr, segments, build, refusal, fld, *, departure=None):
     """Rebuild a common approach, including its grade, on this leg's own terms."""
     if specmod.NODES[edge["a"]].get("kind") != "abutment":
@@ -12802,6 +12867,37 @@ def main(*, plan_state: dict | None = None) -> int:
         water_judged[lid] = list(candidate["profile_y"])
 
     jd_pads, jd_pads_missing = pad_participants()
+    junction_probes = {}
+    for i, road in enumerate(segments):
+        lid = road["id"]
+        if not road.get("search_trace") or road.get("terminal_owners") or joints[lid].get("pinned"):
+            continue
+        edge = next((e for e in edges if e["id"] == lid), None)
+        if edge is None:
+            continue
+        for incoming in segments:
+            if (incoming["to"] != road["from"]
+                    or (incoming["pri"], -incoming["width_m"]) >= (road["pri"], -road["width_m"])):
+                continue
+            retry = _reverse_junction_retry(
+                road, incoming, edge, corridors[corridor_for(road["patch"], road["cls"])],
+                _measurement_field(flds, road), pois, census_pois, census, joints, jd_pads, SEED)
+            if retry:
+                proposal = retry[0]
+                if census is not None and band_deficit(proposal["nodes"], census):
+                    junction_probes[lid] = {
+                        "verdict": "SERVABLE", "patch": proposal["patch"],
+                        "nodes": proposal["nodes"], "length_m": proposal["length_m"],
+                        "stations": len(proposal["nodes"]),
+                        "stations_unread": proposal["census"]["stations_uncensused"]}
+                    continue
+                junction_probes.pop(lid, None)
+                segments[i], joints[lid] = retry
+                water_judged[lid] = list(segments[i]["profile_y"])
+                if lid in remedies:
+                    old = remedies[lid]
+                    remedies[lid] = (*old[:3], {}, old[4])
+                break
     water_cache: dict = {}
     gate_before: dict = {}
 
@@ -12873,6 +12969,8 @@ def main(*, plan_state: dict | None = None) -> int:
                 print(f"{rec['id']:22s} REFUSED (kept: provisional line, for "
                       f"the census to read): {rej['why']}")
                 continue
+            if rec["id"] in junction_probes:
+                rej["census_probe"] = junction_probes[rec["id"]]
             rejected.append({"id": rec["id"], **rej})
             print(f"{rec['id']:22s} REJECTED: {rej['why']}")
         gone = {r["id"] for r in jd["refused"]} - kept_refused

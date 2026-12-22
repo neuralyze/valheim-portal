@@ -68,6 +68,20 @@ class SpanRemedyFeedbackTests(unittest.TestCase):
                 net._join_bank_trace(grid, branch, trunk, departure=True)
             grid.forbid[grid.cell_of(*point)] = False
 
+    def test_reverse_junction_respects_contact_and_departure_mask(self):
+        grid = _corridor()
+        road = {"from": "hill", "search_trace": dict(
+            grid=[4], nodes=[(0., 0.), (0., 4.), (4., 4.), (8., 4.)])}
+        incoming = {"to": "hill", "search_trace": dict(
+            grid=[4], nodes=[(4., 4.), (4., 0.), (0., 0.)])}
+        self.assertEqual(net._reverse_junction_trace(grid, road, incoming),
+                         [(0., 0.), (4., 0.), (4., 4.), (8., 4.)])
+        grid.forbid[grid.cell_of(4., 0.)] = True
+        self.assertIsNone(net._reverse_junction_trace(grid, road, incoming))
+        grid.forbid[grid.cell_of(4., 0.)] = False
+        incoming["search_trace"]["nodes"][-1] = (0., -4.)
+        self.assertIsNone(net._reverse_junction_trace(grid, road, incoming))
+
     def test_join_rechecks_shared_suffix_in_current_mask(self):
         grid = _corridor()
         branch = [(-4., 0.), (0., 0.), (4., 4.), (8., 0.)]
