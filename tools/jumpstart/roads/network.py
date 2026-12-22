@@ -7030,6 +7030,69 @@ def _water_route_once(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
     return out, best["joint"]
 
 
+def _bank_climb_retry(fld, corr, seg, build, refusal, read_water, prior_water):
+    """Keep a bridge contact fixed while moving the climb off unsafe shores."""
+    from scipy.ndimage import distance_transform_edt
+
+    owners = seg["terminal_owners"]
+    end = next(iter(owners))
+    free = "b" if end == "a" else "a"
+    width = seg["width_m"]
+    grade = routemod.GRADE[seg["cls"]]
+    guide = distance_transform_edt(~corr.water)
+    guide *= -corr.cell_m
+    guide += 5 * width
+    np.maximum(guide, 0., out=guide)
+    guide *= 5.
+
+    def search(grid, start, goal):
+        point = start if end == "a" else goal
+        if grid.nearest_allowed(*point) != grid.cell_of(*seg["search_contacts"][end]):
+            raise ValueError("different climb attachment")
+        return _bank_contour(grid, start, goal, owners=owners, width=width,
+                             grade=grade - .005, climb_grade=grade)
+
+    rims = []
+    measure = read_water or writer_water
+    for _ in range(4):
+        mask = adjacency_mask(corr, rims) if rims else None
+        worst = None
+        for trim in (0, *WATER_TRIM_STATIONS):
+            try:
+                road, state = build(_terminal_search=search, extra_guidance=guide,
+                                    extra_forbid=mask, trim={free: trim} if trim else None)
+            except ValueError:
+                if not trim:
+                    return None
+                continue
+            if (road.get("terminal_owners") != owners
+                    or road.get("search_contacts") != seg["search_contacts"]
+                    or refusal(road) or road_requirements.ground_grade_refusal(
+                        road_requirements.measure_ground_grade(road), road["cls"])):
+                if not trim:
+                    return None
+                continue
+            water = measure(road, fld)
+            if not _water_score(water) and water["_judged"]["verdict"] == "CLEAR":
+                road["writer_water"] = {
+                    **water_public(water), **judged_public(water),
+                    "depends_on": list(routemod.WALKED_WET_DEPENDS_ON),
+                    "as_routed": prior_water["as_routed"],
+                    "remedy": "bank climb contour", "climb_rims": rims,
+                    "tried": prior_water["tried"]}
+                return road, state
+            worst = water.get("worst_at")
+            if worst is None:
+                return None
+            endpoint = road["nodes"][-1 if free == "b" else 0]
+            if math.dist(endpoint, worst) > 3 * width:
+                break
+        if any(math.dist(worst, rim[:2]) <= rim[2] for rim in rims):
+            return None
+        rims.append((*worst, 3 * width))
+    return None
+
+
 def _climb_water_retry(fld, corr, seg, build, refusal, read_water):
     """Repair the original climb, then avoid successive measured unsafe rims."""
     inputs = profile_contract.read_native_profile_model(seg)["inputs"]
@@ -7085,10 +7148,16 @@ def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
     measure = road_requirements.measure_ground_grade
     grade_refusal = road_requirements.ground_grade_refusal
     if (_WET_REMEDY == "alignment" and seg.get("native_profile_model")
-            and seg.get("search_contacts") and not seg.get("terminal_owners")
+            and seg.get("search_contacts") and (not seg.get("terminal_owners")
+                or (len(seg["terminal_owners"]) == 1
+                    and road["writer_water"]["verdict"] == "REFUSED"))
             and grade_refusal(measure(road), road["cls"])
             and grade_refusal(measure(seg), seg["cls"])):
-        retry = _climb_water_retry(fld, corr, seg, build, refusal, _read_water)
+        if seg.get("terminal_owners"):
+            retry = _bank_climb_retry(fld, corr, seg, build, refusal, _read_water,
+                                      road["writer_water"])
+        else:
+            retry = _climb_water_retry(fld, corr, seg, build, refusal, _read_water)
         if retry is not None:
             return retry
     if (not residual or not contacts or detected_deck_rejection(road) is None
