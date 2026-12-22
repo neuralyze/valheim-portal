@@ -30,6 +30,18 @@ class DetectedBankLevelTests(unittest.TestCase):
         low["crossings"][0]["legal_deck_y_interval"][1] = 33.
         self.assertEqual(N._shared_bank_targets([low, high]), {})
 
+    def test_only_free_banks_detour_around_unrelated_fixed_landings(self):
+        road = {"from": "town", "to": "ridge", "width_m": 6.,
+                "crossings": [{"bank_a": {"xz": [10., 0.]}, "bank_b": {}}]}
+        def landing(node, x):
+            return {"width_m": 4., "terminal_owners": {
+                "b": {"node": node, "root_xz": [x, 0.]}}}
+        dock = landing("dock", 21.)
+        others = [landing("town", 10.), landing("far", 50.), dock]
+        self.assertEqual(list(N._nearby_landings(road, others)), [(dock, [21., 0.], 6.)])
+        road["terminal_owners"] = landing("town", 10.)["terminal_owners"]
+        self.assertEqual(list(N._nearby_landings(road, others)), [])
+
     def test_adjacent_legal_decks_choose_a_joinable_full_profile(self):
         s = np.arange(6, dtype=float)
         terrain = np.array([33.7] * 3 + [32.5] * 3)

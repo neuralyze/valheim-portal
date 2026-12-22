@@ -3374,21 +3374,70 @@ def _reverse_junction_trace(grid, road, incoming):
     return joined if joined != path else None
 
 
+def _junction_conflicts(road, state, other, joints, pads):
+    grade, batter, lattice = writer_batter()
+    legs = junction_legs([road, other], {road["id"]: state, other["id"]: joints[other["id"]]})
+    return routemod.junction_datums(
+        legs, pads, grade=grade, batter_m=batter, lattice_m=lattice,
+        depends_on=_JUNCTION_DATUM_DEPENDS_ON)["refused"]
+
+
+def _nearby_landings(road, segments):
+    """Only the detected bank can move, not a declared landing or a shared end."""
+    if road.get("terminal_owners"):
+        return
+    banks = [bank["xz"] for crossing in road["crossings"]
+             for bank in (crossing["bank_a"], crossing["bank_b"]) if bank.get("xz")]
+    if not banks:
+        return
+    for other in segments:
+        for owner in (other.get("terminal_owners") or {}).values():
+            if owner.get("node") in (road["from"], road["to"]):
+                continue
+            root = owner.get("root_xz")
+            width = max(road["width_m"], other["width_m"])
+            if root and any(math.dist(bank, root) <= 3 * width for bank in banks):
+                yield other, root, width
+
+
+def _landing_retry(road, segments, remedy, joints, pads, pois, seed):
+    field, grid, build, basis, refusal = remedy
+    for other, root, width in _nearby_landings(road, segments):
+        if not _junction_conflicts(road, joints[road["id"]], other, joints, pads):
+            continue
+        # Keep the successful water stand-off, trim and guidance. Starting from
+        # a bare search can put the detour back through an already refused bank.
+        retry = tracked_build(build, basis)
+        for radius in (2 * width, 3 * width):
+            mask = adjacency_mask(grid, [(*root, radius)])
+            try:
+                candidate, state = retry(extra_forbid=mask)
+            except ValueError:
+                continue
+            if (refusal(candidate) or road_requirements.ground_grade_refusal(
+                    road_requirements.measure_ground_grade(candidate), candidate["cls"])
+                    or road_requirements.unpadded_resnap_refusal(candidate)):
+                continue
+            water = writer_water(candidate, field)
+            if (_water_score(water) or water["_judged"]["verdict"] != "CLEAR"
+                    or _junction_conflicts(candidate, state, other, joints, pads)):
+                continue
+            candidate["writer_water"] = {**road["writer_water"], **water_public(water),
+                                         "remedy": "fixed landing stand-off"}
+            candidate["write_gate"] = write_gate(candidate, pois, seed)
+            zones = zones_of_segment(candidate)
+            candidate["zones_carriageway"] = sorted(map(list, zones))
+            candidate["zdo_cost"] = len(zones)
+            return candidate, state, retry.used[id(candidate)]
+    return None
+
+
 def _reverse_junction_retry(road, incoming, edge, grid, field, pois, census_pois,
                             census, joints, pads, seed):
     path = _reverse_junction_trace(grid, road, incoming)
     if not path:
         return None
-    grade, batter, lattice = writer_batter()
-
-    def conflicts(segment, state):
-        legs = junction_legs([segment, incoming],
-                             {segment["id"]: state, incoming["id"]: joints[incoming["id"]]})
-        return routemod.junction_datums(
-            legs, pads, grade=grade, batter_m=batter, lattice_m=lattice,
-            depends_on=_JUNCTION_DATUM_DEPENDS_ON)["refused"]
-
-    if not conflicts(road, joints[road["id"]]):
+    if not _junction_conflicts(road, joints[road["id"]], incoming, joints, pads):
         return None
 
     def search(active, start, goal):
@@ -3410,7 +3459,7 @@ def _reverse_junction_retry(road, incoming, edge, grid, field, pois, census_pois
         return None
     water = writer_water(candidate, field)
     if (_water_score(water) or water["_judged"]["verdict"] != "CLEAR"
-            or conflicts(candidate, state)):
+            or _junction_conflicts(candidate, state, incoming, joints, pads)):
         return None
     candidate["shared_approach"] = incoming["id"]
     candidate["writer_water"] = {**road["writer_water"], **water_public(water),
@@ -12871,8 +12920,28 @@ def main(*, plan_state: dict | None = None) -> int:
 
     jd_pads, jd_pads_missing = pad_participants()
     junction_probes = {}
+
+    def needs_survey(proposal):
+        if census is None or not band_deficit(proposal["nodes"], census):
+            return False
+        junction_probes[proposal["id"]] = {
+            "verdict": "SERVABLE", "patch": proposal["patch"],
+            "nodes": proposal["nodes"], "length_m": proposal["length_m"],
+            "stations": len(proposal["nodes"]),
+            "stations_unread": proposal["census"]["stations_uncensused"]}
+        return True
+
     for i, road in enumerate(segments):
         lid = road["id"]
+        if lid in remedies and not joints[lid].get("pinned"):
+            detour = _landing_retry(road, segments, remedies[lid], joints, jd_pads,
+                                    pois, SEED)
+            if detour and not needs_survey(detour[0]):
+                segments[i], joints[lid], basis = detour
+                old = remedies[lid]
+                remedies[lid] = (*old[:3], basis, old[4])
+                water_judged[lid] = list(segments[i]["profile_y"])
+                continue
         if not road.get("search_trace") or road.get("terminal_owners") or joints[lid].get("pinned"):
             continue
         edge = next((e for e in edges if e["id"] == lid), None)
@@ -12887,12 +12956,7 @@ def main(*, plan_state: dict | None = None) -> int:
                 _measurement_field(flds, road), pois, census_pois, census, joints, jd_pads, SEED)
             if retry:
                 proposal = retry[0]
-                if census is not None and band_deficit(proposal["nodes"], census):
-                    junction_probes[lid] = {
-                        "verdict": "SERVABLE", "patch": proposal["patch"],
-                        "nodes": proposal["nodes"], "length_m": proposal["length_m"],
-                        "stations": len(proposal["nodes"]),
-                        "stations_unread": proposal["census"]["stations_uncensused"]}
+                if needs_survey(proposal):
                     continue
                 junction_probes.pop(lid, None)
                 segments[i], joints[lid] = retry
