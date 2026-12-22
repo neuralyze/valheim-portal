@@ -13,6 +13,15 @@ import ribbon as R
 
 
 class PadArrivalProfileTests(unittest.TestCase):
+    def test_setback_reaches_past_spur_but_not_shared_or_bridge_terrain(self):
+        road = {"from": "west", "to": "east", "nodes": [(i, 0) for i in range(50)],
+                "is_bridge": [i == 43 for i in range(50)]}
+        with patch.dict(N._NODE_ANCHORS, {"west": (0, 0)}, clear=True):
+            self.assertEqual(list(N._pad_setback_cuts(road, "a", 2, 0)), [1, 2])
+            self.assertEqual(list(N._pad_setback_cuts(road, "b", 2, 1)), [2, 3, 4, 5, 6])
+        with patch.dict(N._NODE_ANCHORS, clear=True):
+            self.assertEqual(max(N._pad_setback_cuts(road, "a", 2, 0)), 30)
+
     def setUp(self):
         n = 128
         axis = np.arange(n, dtype=float) - n / 2 + .5

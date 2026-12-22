@@ -1778,7 +1778,7 @@ def tracked_build(build, base: dict | None):
 
     def wrapped(*, extra_forbid=None, extra_guidance=None, trim=None, ceiling=None,
                 fixed_pts=None, trim_applied=False, bank_contacts_excluded=None,
-                _bank_extension=0, _terminal_search=None):
+                _bank_extension=0, _terminal_search=None, _pad_contacts=None):
         b_ef, b_tr = base.get("extra_forbid"), base.get("trim")
         ef = (extra_forbid if b_ef is None else b_ef if extra_forbid is None
               else b_ef | extra_forbid)
@@ -1798,10 +1798,15 @@ def tracked_build(build, base: dict | None):
         # A splice belongs to this attempt, not to the next joint regrade.
         if _terminal_search is not None:
             contact_kw["_terminal_search"] = _terminal_search
+        contacts = _pad_contacts or base.get("_pad_contacts")
+        if contacts and fixed_pts is None:
+            contact_kw["_pad_contacts"] = contacts
         rec, j = build(extra_forbid=ef, extra_guidance=eg, trim=tr,
                        ceiling=ceiling, fixed_pts=fixed_pts,
                        trim_applied=trim_applied, **contact_kw)
         used[id(rec)] = {"extra_forbid": ef, "extra_guidance": eg, "trim": tr}
+        if contacts:
+            used[id(rec)]["_pad_contacts"] = contacts
         if extension:
             used[id(rec)]["_bank_extension"] = extension
         return rec, j
@@ -6245,8 +6250,28 @@ def _pad_writer_retry(road, corr, fld, build, refusal):
         return candidate, state, {end: point}
 
 
+def _pad_setback_cuts(road, end, added, start):
+    """Try the spur first. Only an unshared arrival may retreat onto the road."""
+    yield from range(start + 1, added + 1)
+    node = road["from" if end == "a" else "to"]
+    if _NODE_ANCHORS.get(node) is not None:
+        return
+    from accept.sections import settlements as gate
+    nodes = road["nodes"]
+    direction = 1 if end == "a" else -1
+    i = 0 if end == "a" else len(nodes) - 1
+    distance = 0.
+    for cut in range(start + 1, start + len(nodes) - 1):
+        distance += math.dist(nodes[i], nodes[i + direction])
+        if distance > gate.ARRIVAL_REACH_M or road["is_bridge"][i]:
+            break
+        i += direction
+        if cut > added and not road["is_bridge"][i]:
+            yield cut
+
+
 def _pad_spur_setback(road, build, refusal, read, base):
-    """Shorten only the added pad spur, leaving the shared junction intact."""
+    """Retreat from a cliff only while the same pad walks remain safe."""
     if road.get("terminal_owners") or not road.get("search_contacts"):
         return
     ends = road.get("pad_edge", {}).get("arrival", {}).get("ends", {})
@@ -6254,9 +6279,16 @@ def _pad_spur_setback(road, build, refusal, read, base):
         spur = ends.get(node, {})
         if not spur.get("pads"):
             continue
-        start = (base.get("trim") or {}).get(end, 0)
-        for cut in range(start + 1, spur["added_stations"] + 1):
-            kw = {**base, "trim": {**(base.get("trim") or {}), end: cut}}
+        from crossing_search import TerminalSearch
+        search = TerminalSearch()
+        trim = _built_trim(road, base)
+        # A fresh snap may silently select a different pad face before the
+        # trim is applied. Keep the other end's normal pocket search intact.
+        contacts = {**(base.get("_pad_contacts") or {}),
+                    end: tuple(road["search_contacts"][end])}
+        for cut in _pad_setback_cuts(road, end, spur["added_stations"], trim[end]):
+            kw = {**base, "trim": {**trim, end: cut}, "_pad_contacts": contacts,
+                  "_terminal_search": search}
             try:
                 candidate, state = build(**kw)
             except (ValueError, OverflowError):
@@ -6266,14 +6298,16 @@ def _pad_spur_setback(road, build, refusal, read, base):
                     or road_requirements.ground_grade_refusal(
                         road_requirements.measure_ground_grade(candidate), road["cls"])):
                 continue
-            station = 0 if end == "a" else len(candidate["nodes"]) - 1
             inputs = profile_contract.read_native_profile_model(candidate)["inputs"]
-            if not set(spur["pads"]).issubset(
-                    r["pad"] for r in inputs["arrival_readings"] if r["station"] == station):
+            arrivals = {(r["station"], r["pad"]) for r in inputs["arrival_readings"]}
+            if any((station, pad) not in arrivals
+                   for station, name in ((0, road["from"]), (len(candidate["nodes"]) - 1, road["to"]))
+                   for pad in ends.get(name, {}).get("pads", ())):
                 continue
             reading = read(candidate)
             if (not _water_score(reading) and not reading["arrival_failures"]
                     and reading["_judged"]["verdict"] == "CLEAR"):
+                del kw["_terminal_search"]
                 return candidate, state, reading, kw
 
 
