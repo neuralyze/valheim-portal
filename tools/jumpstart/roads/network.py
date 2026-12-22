@@ -2562,6 +2562,37 @@ def _ground_cap_bounds(fld, pts, free, width_m, abut_windows, low, high):
                 high[k] = max(high[k], h)
 
 
+def _shared_bank_targets(segments):
+    """Prefer a neighbouring deck's higher datum at a common surveyed bank."""
+    banks = {}
+    for road in segments:
+        for span in road["crossings"]:
+            if not span.get("single_H_both_banks"):
+                continue
+            for side in ("bank_a", "bank_b"):
+                bank = span[side]
+                if bank.get("detected_xz") is not None:
+                    banks.setdefault(tuple(bank["detected_xz"]), []).append(
+                        (road, span, bank))
+    targets = {}
+    for group in banks.values():
+        for road, span, bank in group:
+            low, high = span["legal_deck_y_interval"]
+            for other, deck, end in group:
+                if other is road:
+                    continue
+                height = deck["required_deck_y"]
+                if not (span["required_deck_y"] < height and low <= height <= high):
+                    continue
+                if math.dist(bank["xz"], end["xz"]) > (
+                        road["width_m"] + other["width_m"]) / 2:
+                    continue
+                choices = targets.setdefault(road["id"], {})
+                key = span["crossing_id"]
+                choices[key] = max(height, choices.get(key, height))
+    return targets
+
+
 def _choose_bank_levels(lo, hi, held, s, choices, ladder):
     """Choose new detected decks together, before their heights become owned.
 
@@ -4686,6 +4717,11 @@ def _build_segment_once(fld, edge: dict, corr: routemod.Corridor, pois: list,
     # way it answers terrain: re-profile (a landing at the turn, the legs
     # carrying the climb it gave up) at the lowest rung that can, or return
     # the line REFUSED with its number for `main` to reject.
+    if targets := edge.get("_shared_bank_targets"):
+        for choice in level_choices:
+            target = targets.get(choice["crossing"]["crossing_id"])
+            if target is not None and choice["lower_y"] <= target <= choice["upper_y"]:
+                choice["preferred_y"] = target
     heights = _choose_bank_levels(lo, hi, held, s, level_choices, ladder)
     for index, choice in enumerate(level_choices):
         # An impossible whole-line choice remains a physical refusal; retain
@@ -12725,6 +12761,46 @@ def main(*, plan_state: dict | None = None) -> int:
     # are solved as one system (route.JUNCTION_DATUM_DEPENDS_ON); a leg no
     # joint profile can satisfy is REJECTED with its number, exactly as the
     # write gate and the self-adjacency rejections above are.
+    # A detected bank is still a design choice here. Rebuild the whole
+    # profile before ownership is sealed, never edit an emitted deck.
+    targets = _shared_bank_targets(segments)
+    for i, road in enumerate(segments):
+        lid = road["id"]
+        if lid not in targets or road.get("terminal_owners") or joints[lid].get("pinned"):
+            continue
+        edge = next((e for e in edges if e["id"] == lid), None)
+        if edge is None:
+            continue
+        field = _measurement_field(flds, road)
+        grid = corridors[corridor_for(road["patch"], road["cls"])]
+        state = {}
+        try:
+            candidate = build_segment(
+                field, dict(edge, _shared_bank_targets=targets[lid]), grid,
+                pois + census_pois, fixed_pts=road["nodes"], census=census, joint=state)
+        except ValueError:
+            continue
+        if (not np.array_equal(candidate["nodes"], road["nodes"])
+                or plan_refusal(candidate, pois, SEED, fld=field)
+                or road_requirements.ground_grade_refusal(
+                    road_requirements.measure_ground_grade(candidate), candidate["cls"])):
+            continue
+        levels = {c["crossing_id"]: c["required_deck_y"] for c in candidate["crossings"]}
+        if any(levels.get(k) != y for k, y in targets[lid].items()):
+            continue
+        water = writer_water(candidate, field)
+        if _water_score(water) or water["_judged"]["verdict"] != "CLEAR":
+            continue
+        for key in ("census_adopted", "water_trim", "search_trace", "search_contacts",
+                    "zones_carriageway", "zdo_cost"):
+            if key in road:
+                candidate[key] = road[key]
+        candidate["write_gate"] = write_gate(candidate, pois, SEED)
+        candidate["writer_water"] = {**road["writer_water"], **water_public(water),
+                                     "remedy": "shared bank datum"}
+        segments[i], joints[lid] = candidate, state
+        water_judged[lid] = list(candidate["profile_y"])
+
     jd_pads, jd_pads_missing = pad_participants()
     water_cache: dict = {}
     gate_before: dict = {}

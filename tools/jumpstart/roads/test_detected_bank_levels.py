@@ -15,6 +15,21 @@ class DetectedBankLevelTests(unittest.TestCase):
         return dict(first=first, last=last, lower_y=low, upper_y=high,
                     preferred_y=preferred)
 
+    def test_common_bank_height_requires_overlap_and_legal_interval(self):
+        def road(name, z, height):
+            return dict(id=name, width_m=6., crossings=[dict(
+                crossing_id=name + "-span", single_H_both_banks=True,
+                bank_a=dict(detected_xz=[10., 0.], xz=[10., z]), bank_b={},
+                required_deck_y=height, legal_deck_y_interval=[height, 36.])])
+
+        low, high = road("low", 0., 32.5), road("high", 4., 33.5)
+        expected = {"low": {"low-span": 33.5}}
+        self.assertEqual(N._shared_bank_targets([low, high]), expected)
+        self.assertEqual(N._shared_bank_targets([high, low]), expected)
+        self.assertEqual(N._shared_bank_targets([low, road("far", 8., 34.)]), {})
+        low["crossings"][0]["legal_deck_y_interval"][1] = 33.
+        self.assertEqual(N._shared_bank_targets([low, high]), {})
+
     def test_adjacent_legal_decks_choose_a_joinable_full_profile(self):
         s = np.arange(6, dtype=float)
         terrain = np.array([33.7] * 3 + [32.5] * 3)
