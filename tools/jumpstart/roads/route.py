@@ -1312,8 +1312,54 @@ def _reading_matrix(columns, weights, size):
     return out
 
 
+def _local_budget_probe(witness, lo, hi, rows, lower, upper):
+    """Prove a budget trial locally or leave it to the full solver.
+
+    Only the reading limits change between place trials. Freeze the previous
+    witness outside the affected stations for a sufficient feasibility test.
+    Failure with those pins proves nothing: drop every boundary row and test
+    the relaxed interior before declaring infeasibility.
+    """
+    if not (np.all(witness >= lo - 1e-9) and np.all(witness <= hi + 1e-9)):
+        return None, None
+    values = rows @ witness
+    broken = (values < lower - 1e-9) | (values > upper + 1e-9)
+    if not broken.any():
+        return True, witness
+    stations = np.unique(rows[broken].indices)
+    if not len(stations):
+        return False, None
+    from scipy.ndimage import maximum_filter1d
+    active = np.zeros(len(witness), dtype=bool)
+    active[stations] = True
+    active = maximum_filter1d(active, 65)
+    if active.sum() * 2 >= len(active):
+        return None, None
+    local = rows[:, active]
+    counts = np.diff(local.indptr)
+    touches = counts > 0
+    interior = touches & (counts == np.diff(rows.indptr))
+    part = local[touches]
+    old = witness[active]
+    offset = values[touches] - part @ old
+    fit = _exact_reading_profile(
+        old, lo[active], hi[active], [], part,
+        lower[touches] - offset, upper[touches] - offset, closure_only=True)
+    if fit is not None:
+        candidate = witness.copy()
+        candidate[active] = fit
+        actual = rows @ candidate
+        if np.all(actual >= lower - 1e-9) and np.all(actual <= upper + 1e-9):
+            return True, candidate
+    elif _exact_reading_profile(
+            old, lo[active], hi[active], [], local[interior],
+            lower[interior], upper[interior], closure_only=True) is None:
+        return False, None
+    return None, None
+
+
 def _exact_reading_profile(y0, lo, hi, chains, readings, lower, upper, *,
-                           closure_only=False, coupled_readings=0):
+                           closure_only=False, coupled_readings=0, budget_witness=None):
     """Fit actual interpolated readings, not sufficient station envelopes.
 
     A reading is a sparse row of station weights with its original lower and
@@ -1340,6 +1386,14 @@ def _exact_reading_profile(y0, lo, hi, chains, readings, lower, upper, *,
         (np.tile([-1., 1.], len(ii)),
          (np.repeat(np.arange(len(ii)), 2),
           np.column_stack((ii, ii + 1)).ravel())), shape=(len(ii), size)).tocsr()
+    if closure_only and budget_witness is not None:
+        rows = vstack((readings, chain), format="csr")
+        decision, candidate = _local_budget_probe(
+            budget_witness, lo, hi, rows, np.concatenate((lower, -limits)),
+            np.concatenate((upper, limits)))
+        if decision is not None:
+            return candidate
+        del rows
     matrix = vstack((readings, -readings, chain, -chain), format="csr")
     rhs = np.concatenate((upper, -lower, limits, limits))
     variable_bounds = list(zip(lo, hi))
@@ -2376,8 +2430,10 @@ def _junction_joint(legs, pads, *, grade, batter_m, lattice_m,
     # rounded report rows cannot reconstruct these interpolated constraints.
     last_native_limits = None
 
+    budget_witness = None
+
     def attempt(tp, tu, lp, lu, closure_only=False):
-        nonlocal last_native_limits
+        nonlocal last_native_limits, budget_witness
         # A leg's own native safety margin is not a negotiable junction
         # budget. Keeping an old near-boundary reading must not spend it.
         tp = tp | (P["la"] == P["lb"])
@@ -2471,8 +2527,10 @@ def _junction_joint(legs, pads, *, grade, batter_m, lattice_m,
             upper = np.concatenate((upper, uh[live_u]))
         y = _exact_reading_profile(
             y0, exact_lo, exact_hi, chains, readings, lower, upper,
-            closure_only=closure_only)
+            closure_only=closure_only, budget_witness=budget_witness)
         if y is not None:
+            if closure_only and budget_witness is not None:
+                budget_witness = y
             if not closure_only:
                 last_native_limits = (pa.copy(), ul.copy() if len(gu) else
                                       np.zeros(0), uh.copy() if len(gu)
@@ -2800,6 +2858,10 @@ def _junction_joint(legs, pads, *, grade, batter_m, lattice_m,
     def set_lam(members, v):
         for kind, k in members:
             (lam_p if kind == "p" else lam_u)[k] = v
+    # Only stage two holds leg membership, rungs and own bounds fixed.
+    # Never substitute a feasibility witness for the final optimized fit.
+    if len(y1) >= 256:
+        budget_witness = y1
     _fit_place_budgets(places, set_lam, feasible)
     tp2, tu2, lp2, lu2 = modes()
     y = solve(tp2.copy(), tu2.copy(), lp2, lu2, climb=False)

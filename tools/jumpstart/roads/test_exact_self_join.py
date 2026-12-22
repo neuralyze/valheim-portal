@@ -187,6 +187,29 @@ class ExactSelfJoinTests(unittest.TestCase):
                                             lambda xs: not required.issubset(xs)),
                          [1, 4, 6])
 
+    def test_budget_probe_distinguishes_fixed_boundary_from_impossibility(self):
+        from scipy.sparse import eye
+        n = 256
+        y = np.zeros(n)
+        lo, hi = y - 1., y + 1.
+        rows = eye(n, format="csr")
+        lower = lo.copy()
+        lower[80] = .45
+        chains = [(0, n, np.arange(n) * .1)]
+        fit = R._exact_reading_profile(
+            y, lo, hi, chains, rows, lower, hi, closure_only=True, budget_witness=y)
+        self.assertGreaterEqual(fit[80], .45 - 1e-9)
+        np.testing.assert_array_equal(fit[150:], y[150:])
+        # A flat chain has to move outside the local window as well.
+        chains = [(0, n, y)]
+        fit = R._exact_reading_profile(
+            y, lo, hi, chains, rows, lower, hi, closure_only=True, budget_witness=y)
+        self.assertTrue(np.all(fit >= .45 - 1e-9))
+        upper = hi.copy()
+        upper[81] = .2
+        self.assertIsNone(R._exact_reading_profile(
+            y, lo, hi, chains, rows, lower, upper, closure_only=True, budget_witness=y))
+
     def test_coupled_places_keep_earlier_junction_priority(self):
         budgets = [1.] * 65
         calls = 0
