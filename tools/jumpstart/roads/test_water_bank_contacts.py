@@ -349,10 +349,8 @@ class WaterBankContactsTests(unittest.TestCase):
         # and owned datum. Native profile-first retry, not water, rejects it.
         self.assertNotEqual(tuple(initial['search_contacts']['b']), catalog[0]['xz'])
         self.assertEqual(N.writer_water(initial, field)['verdict'], 'CLEAR')
-        calls = []
 
         def build(**kw):
-            calls.append(kw)
             state = {}
             record = N.build_segment(field, edge, corr, [], census=None, joint=state, **kw)
             return record, state
@@ -362,7 +360,8 @@ class WaterBankContactsTests(unittest.TestCase):
             refusal=lambda r: N.plan_refusal(r, [], N.SEED, fld=field))
         self.assertEqual(result['nodes'], initial['nodes'])
         self.assertEqual(result['search_contacts'], initial['search_contacts'])
-        self.assertEqual(calls, [])
+        self.assertEqual(result['terminal_owners'], initial['terminal_owners'])
+        self.assertEqual(N.writer_water(result, field)['verdict'], 'CLEAR')
         profile_refit.require_native_profile(result)
 
     def test_stale_contact_geometry_never_authorizes_an_inferred_retry(self):

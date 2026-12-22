@@ -7198,6 +7198,19 @@ def _bank_climb_retry(fld, corr, seg, build, refusal, read_water, prior_water):
         return _bank_contour(grid, start, goal, owners=owners, width=width,
                              grade=grade - .005, climb_grade=grade)
 
+    def rejected(candidate):
+        if (candidate.get("terminal_owners") != owners
+                or candidate.get("search_contacts") != seg["search_contacts"]):
+            return "changed bank attachment"
+        return refusal(candidate) or road_requirements.ground_grade_refusal(
+            road_requirements.measure_ground_grade(candidate), seg["cls"])
+
+    def guided_build(*, extra_guidance=None, **kw):
+        if kw.get("fixed_pts") is None:
+            kw["_terminal_search"] = search
+        return build(extra_guidance=guide if extra_guidance is None else guide + extra_guidance,
+                     **kw)
+
     rims = []
     measure = read_water or writer_water
     for _ in range(4):
@@ -7211,13 +7224,21 @@ def _bank_climb_retry(fld, corr, seg, build, refusal, read_water, prior_water):
                 if not trim:
                     return None
                 continue
-            if (road.get("terminal_owners") != owners
-                    or road.get("search_contacts") != seg["search_contacts"]
-                    or refusal(road) or road_requirements.ground_grade_refusal(
-                        road_requirements.measure_ground_grade(road), road["cls"])):
+            if rejected(road):
                 if not trim:
                     return None
                 continue
+            # A water-safe alignment can still be too steep. Reapply the
+            # writer's full standoff to the grade-safe contour, not the
+            # original route, before trying individual rim exclusions.
+            if not rims and not trim and prior_water["verdict"] == "CLEAR":
+                fitted, fit = _water_route_once(
+                    fld, corr, road, state, build=guided_build, refusal=rejected,
+                    _read_water=read_water)
+                if fitted["writer_water"]["verdict"] == "CLEAR" and not rejected(fitted):
+                    fitted["writer_water"]["remedy"] = (
+                        "bank climb contour + " + fitted["writer_water"]["remedy"])
+                    return fitted, fit
             water = measure(road, fld)
             if not _water_score(water) and water["_judged"]["verdict"] == "CLEAR":
                 road["writer_water"] = {
@@ -7474,9 +7495,7 @@ def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
     measure = road_requirements.measure_ground_grade
     grade_refusal = road_requirements.ground_grade_refusal
     if (_WET_REMEDY == "alignment" and seg.get("native_profile_model")
-            and seg.get("search_contacts") and (not seg.get("terminal_owners")
-                or (len(seg["terminal_owners"]) == 1
-                    and road["writer_water"]["verdict"] == "REFUSED"))
+            and seg.get("search_contacts") and len(seg.get("terminal_owners") or {}) <= 1
             and grade_refusal(measure(road), road["cls"])
             and grade_refusal(measure(seg), seg["cls"])):
         if seg.get("terminal_owners"):
