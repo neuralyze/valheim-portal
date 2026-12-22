@@ -3012,7 +3012,8 @@ def _bank_profile_contacts(edge, end, corr, original, extra_forbid):
     return out
 
 
-def _bank_contour(corr, start, goal, *, owners, width, grade, splice=None):
+def _bank_contour(corr, start, goal, *, owners, width, grade, splice=None,
+                  climb_grade=None):
     """Propose a contour from an owned landing, never certify a profile.
 
     Keep one attainable height interval per cell. Discarding more expensive
@@ -3090,6 +3091,24 @@ def _bank_contour(corr, start, goal, *, owners, width, grade, splice=None):
                     high = min(top, hi+grade*d)
                     if low > high:
                         continue
+                    if climb_grade is not None and step * math.dist(a, p) < 500.:
+                        # On a steep approach, the next turn can fold back onto
+                        # a bench at an incompatible height. Screen nearby legs
+                        # of this path; the native lattice still judges the fit.
+                        ancestor = parent
+                        while ancestor is not None:
+                            run = step * math.dist(ancestor, p)
+                            if run > 55.:
+                                break
+                            if run < 39.:
+                                _, alo, ahi = best[ancestor]
+                                margin = max(climb_grade * run, .55 * (run - 2*half - 3.))
+                                low, high = max(low, alo-margin), min(high, ahi+margin)
+                                if low > high:
+                                    break
+                            ancestor = previous.get(ancestor)
+                        if low > high:
+                            continue
                     edge = corr._step_cost(p, cell, d) if reverse else corr._step_cost(cell, p, d)
                     if edge is None:
                         continue
@@ -3104,6 +3123,71 @@ def _bank_contour(corr, start, goal, *, owners, width, grade, splice=None):
     if splice is not None:
         return search(corr.cell_of(*start), corr.cell_of(*goal))
     return corr._search(start, goal, search)
+
+
+def _dry_pad_climb(initial, corr, fld, build, refusal):
+    """An overlong dry clamp gap needs climbing distance, not dearer water."""
+    road, _ = initial
+    if (road.get("terminal_owners") or not road.get("search_contacts")
+            or not any(c["span_m"] > MAX_BRIDGE_SPAN_M
+                       and c.get("why_terrain_failed") == "clamp_exceeded"
+                       and c.get("gap_min_y", -math.inf) > WATER_LEVEL
+                       for c in road.get("crossings", ()))):
+        return initial
+    pads = _PLAN_PAD_KEEPOUTS()
+    walks = pads.arrival_walks(road)
+    if len(walks) != 1:
+        return initial
+    walk = walks[0]
+    end = walk["end"].lower()
+    other = "b" if end == "a" else "a"
+    edge = {"a": road["from"], "b": road["to"]}
+    if edge[end] in _NODE_ANCHORS:
+        return initial
+    datum = float(walk["datum"])
+    dest = {"pad": walk["nums"]["destination"], "datum_y": datum}
+    width = road["width_m"]
+    points = _pad_arrival_candidates(edge, end, dest, corr, fld, width, None)
+    if not points:
+        return initial
+    from scipy.ndimage import distance_transform_edt
+    guide = distance_transform_edt(~corr.water)
+    guide *= -corr.cell_m
+    guide += 6 * width
+    np.maximum(guide, 0., out=guide)
+    guide *= 5.
+    grade = routemod.GRADE[road["cls"]]
+    # Prefer contacts with the most vertical clearance for the level cap.
+    def clearance(point):
+        cell = corr.cell_of(*point)
+        return max(corr.Hmax[cell] - datum, datum - corr.Hmin[cell])
+
+    for point in sorted(points, key=clearance):
+        def search(grid, a, b):
+            if grid.nearest_allowed(*(a if end == "a" else b)) != grid.cell_of(*point):
+                raise ValueError("different climb attachment")
+            return _bank_contour(grid, a, b, owners={end: dest}, width=width,
+                                 grade=grade * .875, climb_grade=grade)
+
+        try:
+            candidate, state = build(guide, _pad_contacts={end: point},
+                                     _terminal_search=search)
+        except ValueError:
+            continue
+        if (tuple(candidate["search_contacts"][end]) != point
+                or candidate["search_contacts"][other] != road["search_contacts"][other]
+                or refusal(candidate) or road_requirements.ground_grade_refusal(
+                    road_requirements.measure_ground_grade(candidate), road["cls"])):
+            continue
+        arrivals = pads.arrival_walks(candidate)
+        if (len(arrivals) != 1 or arrivals[0]["end"] != walk["end"]
+                or arrivals[0]["nums"]["destination"] != dest["pad"]
+                or arrivals[0]["datum"] != datum):
+            continue
+        candidate["dry_pad_climb"] = {"pad": dest["pad"], "end": end,
+                                      "original_span_m": span_worst(road)}
+        return candidate, state
+    return initial
 
 
 def _local_contour(corr, road, water):
@@ -5097,7 +5181,7 @@ def _bank_climb_guidance(corr, road):
     return None
 
 
-def _route_with_grade(corr, one, refusal, *, grade_build=None):
+def _route_with_grade(corr, one, refusal, *, grade_build=None, climb_field=None):
     """Try the bank climb before paying for individual overgrade overlaps."""
     grade_build = one if grade_build is None else grade_build
     bank_tried = False
@@ -5106,6 +5190,9 @@ def _route_with_grade(corr, one, refusal, *, grade_build=None):
         nonlocal bank_tried
         initial = one(guidance)
         road, _ = initial
+        if guidance is None and climb_field is not None:
+            initial = _dry_pad_climb(initial, corr, climb_field, grade_build, refusal)
+            road, _ = initial
         if (guidance is None and road.get("terminal_owners")
                 and self_adjacency_rejection(road) is not None):
             bank_tried = True
@@ -11664,17 +11751,18 @@ def main(*, plan_state: dict | None = None) -> int:
             ef = kw.pop("extra_forbid", None)
             eg = kw.pop("extra_guidance", None)
 
-            def one(extra_guidance=None):
+            def one(extra_guidance=None, **options):
                 jo: dict = {}
                 guide = (extra_guidance if eg is None else eg
                          if extra_guidance is None else eg + extra_guidance)
                 return (build_segment(fld_p, edge, corr, pois + census_pois,
                                       census=census, joint=jo,
-                                      extra_forbid=ef, extra_guidance=guide, **kw), jo)
+                                      extra_forbid=ef, extra_guidance=guide, **kw, **options), jo)
             if kw.get("fixed_pts") is None:
-                rec, j = _route_with_grade(corr, one,
-                    lambda cand: plan_refusal(cand, pois, SEED, fld=fld_p,
-                                               coverage=False))
+                def refuse(cand):
+                    return plan_refusal(cand, pois, SEED, fld=fld_p, coverage=False)
+                fresh = ef is None and eg is None and not kw.keys() - {"trim"}
+                rec, j = _route_with_grade(corr, one, refuse, climb_field=fld_p if fresh else None)
             else:
                 rec, j = adjacency_reroute(corr, one)
             if span_worst(rec) > MAX_BRIDGE_SPAN_M:
@@ -12014,19 +12102,18 @@ def main(*, plan_state: dict | None = None) -> int:
         try:
             fld_p = _measurement_field(flds, dict(edge, patch=patch))
             def first(*, trim=None, _fld=fld_p, _k=key, _e=edge):
-                def one(extra_guidance=None, *, line=searched):
+                def one(extra_guidance=None, *, line=searched, **options):
                     jo: dict = {}
                     return (build_segment(_fld, _e,
                                           corridors[_k], pois + census_pois,
                                           census=census, joint=jo, trim=trim,
                                           line_out=line,
-                                          extra_guidance=extra_guidance), jo)
+                                          extra_guidance=extra_guidance, **options), jo)
                 corr = corridors[_k]
+                def refuse(cand):
+                    return plan_refusal(cand, pois, SEED, fld=_fld, coverage=False)
                 return _route_with_grade(
-                    corr, one,
-                    lambda cand: plan_refusal(cand, pois, SEED, fld=_fld,
-                                               coverage=False),
-                    grade_build=lambda guide: one(guide, line=None))
+                    corr, one, refuse, grade_build=partial(one, line=None), climb_field=_fld)
             # A drowned footprint at a terminus is the terminal trim's to
             # serve, not a refusal ahead of it (DROWNED_TRIM_DEPENDS_ON).
             seg, joint, base_trim = build_past_drowned(first)
@@ -12178,7 +12265,6 @@ def main(*, plan_state: dict | None = None) -> int:
             fld_p, corridors[key], seg, joint, build=leg_build, dry_banks=True,
             refusal=lambda cand: plan_refusal(cand, pois, SEED, fld=fld_p))
         if seg["writer_water"].get("pad_steps") and not seg.get("terminal_owners"):
-            from functools import partial
             # Move the pad contact without discarding the detour that cleared
             # the rest of the road. If that confines every exit, try afresh.
             context = leg_build.used.get(id(seg)) or {}

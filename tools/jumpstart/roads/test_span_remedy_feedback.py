@@ -102,6 +102,15 @@ class SpanRemedyFeedbackTests(unittest.TestCase):
         self.assertNotEqual(alternate[0], a)
         self.assertEqual(alternate[-1], b)
 
+    def test_climb_from_either_end_stays_above_dry_basin(self):
+        corr = _corridor(basin=True)
+        a, b = (-160., 0.), (160., 0.)
+        for end in ("a", "b"):
+            path = net._bank_contour(corr, a, b, owners={end: {"datum_y": 80.}},
+                                     width=4., grade=.105, climb_grade=.12)
+            self.assertEqual((path[0], path[-1]), (a, b))
+            self.assertGreater(min(corr.H[corr.cell_of(*p)] for p in path), 55.)
+
     def test_tracked_retry_uses_local_search_only_for_this_attempt(self):
         corr = _corridor(basin=True)
         a, b = (-160., 0.), (160., 0.)
