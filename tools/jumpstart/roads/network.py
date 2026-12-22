@@ -7279,6 +7279,27 @@ def _climb_water_retry(fld, corr, seg, build, refusal, read_water):
 def water_route(fld, corr: routemod.Corridor, seg: dict, joint: dict, *,
                 build, refusal, _read_water=None, dry_banks=False) -> tuple[dict, dict]:
     """Keep the ordinary result unless a measured grade/deck detour fully clears."""
+    # A folded line has no native model yet. Unfold it before water trims
+    # discard the original climb, and retain the overlap prices on rebuilds.
+    if (_WET_REMEDY == "alignment" and not seg.get("native_profile_model")
+            and seg.get("search_contacts") and not seg.get("terminal_owners")
+            and self_adjacency_rejection(seg) is not None
+            and road_requirements.ground_grade_refusal(
+                road_requirements.measure_ground_grade(seg), seg["cls"])):
+        opened, _ = adjacency_reroute(
+            corr, lambda guide: build(extra_guidance=guide), initial=(seg, joint))
+        if (opened.get("native_profile_model") and opened.get("adjacency_reroute")
+                and opened.get("search_contacts") == seg["search_contacts"]
+                and not refusal(opened)):
+            prior = adjacency_guidance(corr, opened["adjacency_reroute"]["hints"])
+
+            def guided(*, extra_guidance=None, **kw):
+                guide = prior if extra_guidance is None else prior + extra_guidance
+                return build(extra_guidance=guide, **kw)
+
+            retry = _climb_water_retry(fld, corr, opened, guided, refusal, _read_water)
+            if retry is not None:
+                return retry
     result = _water_route_once(fld, corr, seg, joint, build=build, refusal=refusal,
                                _read_water=_read_water, dry_banks=dry_banks)
     road, _ = result
